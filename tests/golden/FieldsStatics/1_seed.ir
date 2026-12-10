@@ -1,0 +1,6 @@
+body seed () -> int access=static
+  seq
+    assign field static demo.FieldsStatics.counter : int
+      const 1  ty=int  bci=0
+    return
+      const 42  ty=int  bci=4

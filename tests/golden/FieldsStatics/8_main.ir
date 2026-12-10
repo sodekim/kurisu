@@ -1,0 +1,79 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        fieldget static demo.FieldsStatics.counter : int  ty=int  bci=3
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=15
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=9
+        fieldget static demo.FieldsStatics.seeded : int  ty=int  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=24
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=18
+        fieldget static demo.FieldsStatics.other : int  ty=int  bci=21
+    expr
+      invoke static demo.FieldsStatics.bump() -> void  ty=void  bci=27
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=36
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=30
+        fieldget static demo.FieldsStatics.counter : int  ty=int  bci=33
+    expr
+      invoke static demo.FieldsStatics.writeCounter(int) -> void  ty=void  bci=40
+        const 5  ty=int  bci=39
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=43
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=49
+        local x2.0  ty=java.io.PrintStream  bci=43
+        invoke static demo.FieldsStatics.readCounter() -> int  ty=int  bci=46
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=57
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=52
+        const 99  ty=int  bci=55
+    expr
+      invoke virtual java.io.PrintStream.println(long) -> void  ty=void  bci=66
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=60
+        const 1234L  ty=long  bci=63
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=74
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=69
+        const "field"  ty=java.lang.String  bci=72
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=82
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=77
+        const 70  ty=int  bci=80
+    expr
+      invoke virtual java.io.PrintStream.println(double) -> void  ty=void  bci=91
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=85
+        const 3.5  ty=double  bci=88
+    decl x1.0 : demo.FieldsStatics
+      invoke special demo.FieldsStatics.<init>() -> void  ty=demo.FieldsStatics  bci=98
+        new demo.FieldsStatics  ty=demo.FieldsStatics  bci=94
+    expr
+      invoke virtual demo.FieldsStatics.setValue(int) -> void  ty=void  bci=105
+        local x1.0  ty=demo.FieldsStatics  bci=102
+        const 9  ty=int  bci=103
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=108
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=115
+        local x3.0  ty=java.io.PrintStream  bci=108
+        invoke virtual demo.FieldsStatics.getValue() -> int  ty=int  bci=112
+          local x1.0  ty=demo.FieldsStatics  bci=111
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=118
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=125
+        local x4.0  ty=java.io.PrintStream  bci=118
+        invoke virtual demo.FieldsStatics.addBase() -> int  ty=int  bci=122
+          local x1.0  ty=demo.FieldsStatics  bci=121
+    assign field virtual demo.FieldsStatics.label : java.lang.String
+      local x1.0  ty=demo.FieldsStatics  bci=128
+      const "tag"  ty=java.lang.String  bci=129
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=141
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=134
+        fieldget virtual demo.FieldsStatics.label : java.lang.String  ty=java.lang.String  bci=138
+          local x1.0  ty=demo.FieldsStatics  bci=137
+    return

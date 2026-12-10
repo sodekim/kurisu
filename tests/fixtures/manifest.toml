@@ -23,3 +23,21 @@ src = "java/MemberInput/MemberInput.java"
 main = "MemberInput$Inner"
 exit = 5
 code = ""
+
+[[case]]
+name = "FieldsStatics"
+kind = "semantic"
+src = "java/FieldsStatics/FieldsStatics.java"
+main = "demo.FieldsStatics"
+stdout = "java/FieldsStatics/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "StringsCesu8"
+kind = "semantic"
+src = "java/StringsCesu8/StringsCesu8.java"
+main = "demo.StringsCesu8"
+stdout = "java/StringsCesu8/expected.txt"
+exit = 0
+code = ""

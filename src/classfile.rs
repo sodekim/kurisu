@@ -561,8 +561,79 @@ fn constant_from_literal(literal: &LiteralConstant<'_>) -> Constant {
         LiteralConstant::Long(value) => Constant::Long(*value),
         LiteralConstant::Double(value) => Constant::Double(*value),
         LiteralConstant::String(value) => Constant::String(Arc::from(&**value)),
-        LiteralConstant::StringBytes(bytes) => Constant::StringRaw(Arc::from(*bytes)),
+        LiteralConstant::StringBytes(bytes) => decode_string_bytes(bytes),
     }
+}
+
+/// Decode a JVM `CONSTANT_Utf8` value that is used as a Java string literal.
+///
+/// `cesu8` handles the normal case (including CESU-8 surrogate pairs and the
+/// modified NUL encoding). Unpaired surrogates are valid UTF-16 constants but
+/// not valid UTF-8, so they fall back to a permissive MUTF-8 decoder that keeps
+/// each code unit. Well-formedness is still checked; only genuinely malformed
+/// bytes become `StringRaw` (and therefore `Unrepresentable` downstream).
+fn decode_string_bytes(bytes: &[u8]) -> Constant {
+    if let Ok(text) = cesu8::from_java_cesu8(bytes) {
+        return Constant::String(Arc::from(&*text));
+    }
+    match decode_utf16_units(bytes) {
+        Some(units) => Constant::StringUtf16(Arc::from(units.into_boxed_slice())),
+        None => Constant::StringRaw(Arc::from(bytes)),
+    }
+}
+
+fn decode_utf16_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let first = *bytes.get(index)?;
+        match first {
+            0x00..=0x7f => {
+                units.push(u16::from(first));
+                index += 1;
+            }
+            0xc0 => {
+                if *bytes.get(index + 1)? != 0x80 {
+                    return None;
+                }
+                units.push(0);
+                index += 2;
+            }
+            0xc1..=0xdf => {
+                let second = *bytes.get(index + 1)?;
+                if !is_continuation(second) {
+                    return None;
+                }
+                let unit = (u16::from(first & 0x1f) << 6) | u16::from(second & 0x3f);
+                if unit < 0x80 {
+                    return None;
+                }
+                units.push(unit);
+                index += 2;
+            }
+            0xe0..=0xef => {
+                let second = *bytes.get(index + 1)?;
+                let third = *bytes.get(index + 2)?;
+                if !is_continuation(second) || !is_continuation(third) {
+                    return None;
+                }
+                let unit = (u16::from(first & 0x0f) << 12)
+                    | (u16::from(second & 0x3f) << 6)
+                    | u16::from(third & 0x3f);
+                if unit < 0x800 {
+                    return None;
+                }
+                units.push(unit);
+                index += 3;
+            }
+            _ => return None,
+        }
+    }
+    Some(units)
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0xc0 == 0x80
 }
 
 fn convert_handler(entry: &ExceptionTableEntry<'_>) -> HandlerView {
@@ -596,4 +667,50 @@ fn local_var_type(entry: &LocalVariableTypeEntry<'_>) -> LocalVarTypeEntry {
 
 fn flags(bits: u16) -> AccessFlags {
     AccessFlags::from_bits_truncate(bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cafebabe::constant_pool::LiteralConstant;
+
+    fn decode(bytes: &[u8]) -> Constant {
+        constant_from_literal(&LiteralConstant::StringBytes(bytes))
+    }
+
+    #[test]
+    fn decodes_cesu8_surrogate_pairs_to_scalars() {
+        // U+10401 encoded as a CESU-8 surrogate pair.
+        assert_eq!(
+            decode(&[0xed, 0xa0, 0x81, 0xed, 0xb0, 0x81]),
+            Constant::String(Arc::from("\u{10401}"))
+        );
+    }
+
+    #[test]
+    fn decodes_unpaired_surrogates_as_utf16_units() {
+        assert_eq!(
+            decode(&[0xed, 0xa0, 0x80]),
+            Constant::StringUtf16(Arc::from(vec![0xd800].into_boxed_slice()))
+        );
+        assert_eq!(
+            decode(&[0x41, 0xed, 0xbf, 0xbf]),
+            Constant::StringUtf16(Arc::from(vec![0x41, 0xdfff].into_boxed_slice()))
+        );
+    }
+
+    #[test]
+    fn decodes_modified_utf8_nul() {
+        assert_eq!(
+            decode(&[0x61, 0xc0, 0x80, 0x62]),
+            Constant::String(Arc::from("a\u{0}b"))
+        );
+    }
+
+    #[test]
+    fn malformed_string_bytes_fall_back_to_raw() {
+        let constant = decode(&[0x80, 0x41]);
+        assert!(matches!(constant, Constant::StringRaw(_)));
+        assert!(constant.java_literal().is_none());
+    }
 }

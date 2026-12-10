@@ -1,0 +1,201 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=5
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        const "kurisu"  ty=java.lang.String  bci=3
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=16
+        local x1.0  ty=java.io.PrintStream  bci=8
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=13
+          const "kurisu"  ty=java.lang.String  bci=11
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=19
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=27
+        local x2.0  ty=java.io.PrintStream  bci=19
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=24
+          const "q:\" b:\\ t:\t n:\n r:\r bs:\b ff:\f end"  ty=java.lang.String  bci=22
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=30
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=39
+        local x3.0  ty=java.io.PrintStream  bci=30
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=36
+          const "q:\" b:\\ t:\t n:\n r:\r bs:\b ff:\f end"  ty=java.lang.String  bci=33
+          const 2  ty=int  bci=35
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=42
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=52
+        local x4.0  ty=java.io.PrintStream  bci=42
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=49
+          const "q:\" b:\\ t:\t n:\n r:\r bs:\b ff:\f end"  ty=java.lang.String  bci=45
+          const 6  ty=int  bci=47
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=55
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=63
+        local x5.0  ty=java.io.PrintStream  bci=55
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=60
+          const "\u00e9\u4e16\u754c"  ty=java.lang.String  bci=58
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=66
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=75
+        local x6.0  ty=java.io.PrintStream  bci=66
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=72
+          const "\u00e9\u4e16\u754c"  ty=java.lang.String  bci=69
+          const 0  ty=int  bci=71
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=78
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=87
+        local x7.0  ty=java.io.PrintStream  bci=78
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=84
+          const "\u00e9\u4e16\u754c"  ty=java.lang.String  bci=81
+          const 1  ty=int  bci=83
+    decl x8.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=90
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=99
+        local x8.0  ty=java.io.PrintStream  bci=90
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=96
+          const "\u00e9\u4e16\u754c"  ty=java.lang.String  bci=93
+          const 2  ty=int  bci=95
+    decl x9.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=102
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=110
+        local x9.0  ty=java.io.PrintStream  bci=102
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=107
+          const "\ud83d\ude00\ud83d\ude03"  ty=java.lang.String  bci=105
+    decl x10.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=113
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=122
+        local x10.0  ty=java.io.PrintStream  bci=113
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=119
+          const "\ud83d\ude00\ud83d\ude03"  ty=java.lang.String  bci=116
+          const 0  ty=int  bci=118
+    decl x11.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=125
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=134
+        local x11.0  ty=java.io.PrintStream  bci=125
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=131
+          const "\ud83d\ude00\ud83d\ude03"  ty=java.lang.String  bci=128
+          const 1  ty=int  bci=130
+    decl x12.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=137
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=146
+        local x12.0  ty=java.io.PrintStream  bci=137
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=143
+          const "\ud83d\ude00\ud83d\ude03"  ty=java.lang.String  bci=140
+          const 2  ty=int  bci=142
+    decl x13.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=149
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=158
+        local x13.0  ty=java.io.PrintStream  bci=149
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=155
+          const "\ud83d\ude00\ud83d\ude03"  ty=java.lang.String  bci=152
+          const 3  ty=int  bci=154
+    decl x14.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=161
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=169
+        local x14.0  ty=java.io.PrintStream  bci=161
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=166
+          const "pre\ud800post"  ty=java.lang.String  bci=164
+    decl x15.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=172
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=181
+        local x15.0  ty=java.io.PrintStream  bci=172
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=178
+          const "pre\ud800post"  ty=java.lang.String  bci=175
+          const 0  ty=int  bci=177
+    decl x16.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=184
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=193
+        local x16.0  ty=java.io.PrintStream  bci=184
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=190
+          const "pre\ud800post"  ty=java.lang.String  bci=187
+          const 3  ty=int  bci=189
+    decl x17.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=196
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=205
+        local x17.0  ty=java.io.PrintStream  bci=196
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=202
+          const "pre\ud800post"  ty=java.lang.String  bci=199
+          const 4  ty=int  bci=201
+    decl x18.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=208
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=216
+        local x18.0  ty=java.io.PrintStream  bci=208
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=213
+          const ""  ty=java.lang.String  bci=211
+    decl x19.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=219
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=227
+        local x19.0  ty=java.io.PrintStream  bci=219
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=224
+          const "a\u0000b\u007f"  ty=java.lang.String  bci=222
+    decl x20.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=230
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=239
+        local x20.0  ty=java.io.PrintStream  bci=230
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=236
+          const "a\u0000b\u007f"  ty=java.lang.String  bci=233
+          const 1  ty=int  bci=235
+    decl x21.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=242
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=251
+        local x21.0  ty=java.io.PrintStream  bci=242
+        invoke static demo.StringsCesu8.codeAt(java.lang.String, int) -> int  ty=int  bci=248
+          const "a\u0000b\u007f"  ty=java.lang.String  bci=245
+          const 3  ty=int  bci=247
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=259
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=254
+        const 10  ty=int  bci=257
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=267
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=262
+        const 39  ty=int  bci=265
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=275
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=270
+        const 55296  ty=int  bci=273
+    decl x22.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=278
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=286
+        local x22.0  ty=java.io.PrintStream  bci=278
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=283
+          const "inline\u00e9"  ty=java.lang.String  bci=281
+    decl x23.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=289
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=297
+        local x23.0  ty=java.io.PrintStream  bci=289
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=294
+          const "inline\ud83d\ude00"  ty=java.lang.String  bci=292
+    decl x24.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=300
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=308
+        local x24.0  ty=java.io.PrintStream  bci=300
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=305
+          const "ctrl\u0001\u007f"  ty=java.lang.String  bci=303
+    return

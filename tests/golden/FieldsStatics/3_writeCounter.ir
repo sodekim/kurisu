@@ -1,0 +1,5 @@
+body writeCounter (int) -> void access=static
+  seq
+    assign field static demo.FieldsStatics.counter : int
+      local x0.0  ty=int  bci=0
+    return
