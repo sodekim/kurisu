@@ -124,10 +124,8 @@ body nameLength (java.lang.String) -> int access=static
     case 3:
       assign x1.0
         local x16.0  ty=int  bci=148
-      assign x1.0
-        binop add  ty=int  bci=148
-          local x1.0  ty=int  bci=148
-          const 4  ty=int  bci=148
+      assign x1.0 op=add
+        const 4  ty=int  bci=148
       decl x19.0 : int
         local x1.0  ty=int  bci=151
       assign x21.0

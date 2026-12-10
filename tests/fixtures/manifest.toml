@@ -126,6 +126,86 @@ exit = 0
 code = ""
 
 [[case]]
+name = "CtorChain"
+kind = "semantic"
+src = "java/CtorChain/CtorChain.java"
+main = "demo.CtorChain"
+stdout = "java/CtorChain/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FieldInitFinal"
+kind = "semantic"
+src = "java/FieldInitFinal/FieldInitFinal.java"
+main = "demo.FieldInitFinal"
+stdout = "java/FieldInitFinal/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "Enum"
+kind = "semantic"
+src = "java/Enum/Enum.java"
+main = "demo.Enum"
+stdout = "java/Enum/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumComplex"
+kind = "semantic"
+src = "java/Enum/EnumComplex.java"
+main = "demo.EnumComplex"
+stdout = "java/Enum/expected-complex.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumApi"
+kind = "reject"
+src = "java/Enum/EnumApi.java"
+main = "demo.EnumApi"
+exit = 4
+code = "Unrepresentable"
+
+[[case]]
+name = "CtorHeadOpaque"
+kind = "semantic"
+src = "java/CtorHeadOpaque/CtorHeadOpaque.java"
+main = "demo.CtorHeadOpaque"
+stdout = "java/CtorHeadOpaque/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "LambdaCapture"
+kind = "semantic"
+src = "java/LambdaCapture/LambdaCapture.java"
+main = "demo.LambdaCapture"
+stdout = "java/LambdaCapture/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "MethodRefs"
+kind = "semantic"
+src = "java/MethodRefs/MethodRefs.java"
+main = "demo.MethodRefs"
+stdout = "java/MethodRefs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ArraysVarargs"
+kind = "semantic"
+src = "java/ArraysVarargs/ArraysVarargs.java"
+main = "demo.ArraysVarargs"
+stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "TryCatch"
 kind = "semantic"
 src = "java/TryCatch/TryCatch.java"

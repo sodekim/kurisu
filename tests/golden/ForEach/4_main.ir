@@ -3,20 +3,10 @@ body main (java.lang.String[]) -> void access=public static
     decl x2.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
     decl x3.0 : int[]
-      newarray int[]  ty=int[]  bci=4
-        const 3  ty=int  bci=3
-    assign array
-      local x3.0  ty=int[]  bci=4
-      const 0  ty=int  bci=7
-      const 1  ty=int  bci=8
-    assign array
-      local x3.0  ty=int[]  bci=4
-      const 1  ty=int  bci=11
-      const 2  ty=int  bci=12
-    assign array
-      local x3.0  ty=int[]  bci=4
-      const 2  ty=int  bci=15
-      const 3  ty=int  bci=16
+      arrayinit int[]  ty=int[]  bci=4
+        const 1  ty=int  bci=8
+        const 2  ty=int  bci=12
+        const 3  ty=int  bci=16
     expr
       invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
         local x2.0  ty=java.io.PrintStream  bci=0
@@ -51,20 +41,10 @@ body main (java.lang.String[]) -> void access=public static
     decl x8.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=76
     decl x9.0 : java.lang.String[]
-      newarray java.lang.String[]  ty=java.lang.String[]  bci=80
-        const 3  ty=int  bci=79
-    assign array
-      local x9.0  ty=java.lang.String[]  bci=80
-      const 0  ty=int  bci=84
-      const "a"  ty=java.lang.String  bci=85
-    assign array
-      local x9.0  ty=java.lang.String[]  bci=80
-      const 1  ty=int  bci=89
-      const "b"  ty=java.lang.String  bci=90
-    assign array
-      local x9.0  ty=java.lang.String[]  bci=80
-      const 2  ty=int  bci=94
-      const "c"  ty=java.lang.String  bci=95
+      arrayinit java.lang.String[]  ty=java.lang.String[]  bci=80
+        const "a"  ty=java.lang.String  bci=85
+        const "b"  ty=java.lang.String  bci=90
+        const "c"  ty=java.lang.String  bci=95
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=101
         local x8.0  ty=java.io.PrintStream  bci=76

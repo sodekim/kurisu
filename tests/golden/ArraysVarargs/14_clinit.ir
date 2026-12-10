@@ -1,0 +1,10 @@
+body <clinit> () -> void access=static
+  seq
+    decl x1.0 : boolean
+    assign x1.0
+      unop not  ty=boolean  bci=2
+        invoke virtual java.lang.Class.desiredAssertionStatus() -> boolean  ty=boolean  bci=2
+          const demo.ArraysVarargs.class  ty=java.lang.Class  bci=0
+    assign field static demo.ArraysVarargs.$assertionsDisabled : boolean
+      local x1.0  ty=boolean  bci=13
+    return

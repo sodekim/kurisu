@@ -1,0 +1,32 @@
+body <init> (int, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.FieldInitFinal.fixed : int
+      local x0.0  ty=demo.FieldInitFinal  bci=4
+      const 7  ty=int  bci=5
+    assign field virtual demo.FieldInitFinal.a : int
+      local x0.0  ty=demo.FieldInitFinal  bci=10
+      const 2  ty=int  bci=11
+    assign field virtual demo.FieldInitFinal.label : java.lang.String
+      local x0.0  ty=demo.FieldInitFinal  bci=15
+      const "label"  ty=java.lang.String  bci=16
+    assign field virtual demo.FieldInitFinal.computed : int
+      local x0.0  ty=demo.FieldInitFinal  bci=21
+      invoke virtual demo.FieldInitFinal.base() -> int  ty=int  bci=23
+        local x0.0  ty=demo.FieldInitFinal  bci=22
+    expr
+      invoke virtual demo.FieldInitFinal.announce() -> void  ty=void  bci=30
+        local x0.0  ty=demo.FieldInitFinal  bci=29
+    assign field virtual demo.FieldInitFinal.tag : java.lang.String
+      local x0.0  ty=demo.FieldInitFinal  bci=33
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=50
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=47
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=43
+            invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=38
+              new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=34
+            const "p"  ty=java.lang.String  bci=41
+          local x1.0  ty=int  bci=46
+    assign field virtual demo.FieldInitFinal.partial : int
+      local x0.0  ty=demo.FieldInitFinal  bci=56
+      local x2.0  ty=int  bci=57
+    return

@@ -5,14 +5,10 @@ body doCountdown (int) -> int access=static
     do-while
     body
       seq
-        assign x1.0
-          binop add  ty=int  bci=4
-            local x1.0  ty=int  bci=2
-            local x0.0  ty=int  bci=3
-        assign x0.0
-          binop add  ty=int  bci=6
-            local x0.0  ty=int  bci=6
-            const -1  ty=int  bci=6
+        assign x1.0 op=add
+          local x0.0  ty=int  bci=3
+        assign x0.0 op=add
+          const -1  ty=int  bci=6
     cond
       binop gt  ty=boolean  bci=10
         local x0.0  ty=int  bci=9

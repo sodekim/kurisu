@@ -1,0 +1,6 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumEmpty.$VALUES : demo.EnumEmpty[]
+      newarray demo.EnumEmpty[]  ty=demo.EnumEmpty[]  bci=1
+        const 0  ty=int  bci=0
+    return

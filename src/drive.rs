@@ -10,11 +10,11 @@ use crate::inits;
 use crate::ir::body::Body;
 use crate::ir::cfg::Cfg;
 use crate::ir::region::RegionArena;
-use crate::ir::table::TypeTable;
+use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::value::ValueArena;
 use crate::lambda;
 use crate::lift;
-use crate::model::{ClassFile, MethodInfo};
+use crate::model::{ClassFile, MethodHandleRef, MethodInfo};
 use crate::nest;
 use crate::passes;
 use crate::structure;
@@ -147,23 +147,46 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
             .map(|pass| (pass.name(), PassStats::default()))
             .collect(),
     };
+    let dump_after = opts.dump.and_then(|request| request.after);
 
     for (index, method) in class.methods.iter().enumerate() {
+        if &*method.name == "$deserializeLambda$" {
+            collected.push((
+                index,
+                DiagError::new(
+                    Stage::Pass,
+                    DiagCode::SugarDiverged,
+                    "serialization support method $deserializeLambda$ is dropped",
+                )
+                .for_method(index),
+            ));
+        }
         if method.code.is_none() || is_dropped_synthetic(method) {
             continue;
         }
         match lift::lift(&class, method, &opts.budget) {
-            Ok(lifted) => {
+            Ok(mut lifted) => {
                 collect_stage_diags(index, lifted.diags.clone(), &mut collected);
+                if &*method.name == "<init>"
+                    && !is_object_ctor(&class, method)
+                    && lifted.ctor_head.is_none()
+                {
+                    return Err(ctor_failure(&class));
+                }
                 let mut cfg = lifted.cfg;
                 if let Err(error) = nest::lower(&mut cfg, &nest) {
                     stub_method(
                         &class,
                         method,
                         index,
+                        error.stage,
                         error.code,
                         error.bci,
                         error.message,
+                        lifted.ctor_head.as_ref(),
+                        &lifted.values,
+                        &lifted.types,
+                        &lifted.vars,
                         &mut bodies,
                         &mut stubs,
                         &mut stats,
@@ -178,9 +201,14 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             &class,
                             method,
                             index,
+                            error.stage,
                             error.code,
                             error.bci,
                             error.message,
+                            lifted.ctor_head.as_ref(),
+                            &lifted.values,
+                            &lifted.types,
+                            &lifted.vars,
                             &mut bodies,
                             &mut stubs,
                             &mut stats,
@@ -189,14 +217,26 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         continue;
                     }
                 };
-                if let Err(error) = lambda::lower(&mut cfg) {
+                let mut decompiler = LambdaBodies {
+                    class: &class,
+                    budget: &opts.budget,
+                    depth: 0,
+                };
+                if let Err(error) =
+                    lambda::lower(&mut lifted.values, &class, &opts.budget, 0, &mut decompiler)
+                {
                     stub_method(
                         &class,
                         method,
                         index,
+                        error.stage,
                         error.code,
                         error.bci,
                         error.message,
+                        lifted.ctor_head.as_ref(),
+                        &lifted.values,
+                        &lifted.types,
+                        &lifted.vars,
                         &mut bodies,
                         &mut stubs,
                         &mut stats,
@@ -218,7 +258,8 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             types::coarse(&mut body, &method.desc, &opts.budget),
                             &mut collected,
                         );
-                        let (report, pass_diags) = passes::pipeline(&mut body, &class);
+                        let (report, pass_diags, after_body) =
+                            passes::pipeline(&mut body, &class, dump_after);
                         merge_passes(&mut pass_report, &report);
                         collect_stage_diags(index, pass_diags, &mut collected);
                         collect_stage_diags(
@@ -233,7 +274,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             values: Some(lifted.values),
                             types: Some(lifted.types),
                             region: Some(structured.arena),
-                            body: Some(body),
+                            body: Some(after_body.unwrap_or(body)),
                         };
                     }
                     Err(error) => {
@@ -245,7 +286,13 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 .ctor_head
                                 .as_ref()
                                 .ok_or_else(|| ctor_failure(&class))?;
-                            let body = convert::ctor_stub(head)?;
+                            let mut body = convert::ctor_stub_from_values(
+                                head,
+                                &lifted.values,
+                                &lifted.types,
+                                &lifted.vars,
+                            )?;
+                            passes::name_stub(&mut body, &class);
                             bodies[index] = Some(body);
                             stubs[index] = Some(error.code);
                             stats[index] = Some(StructureStats::default());
@@ -254,9 +301,14 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 &class,
                                 method,
                                 index,
+                                error.stage,
                                 error.code,
                                 error.bci,
                                 error.message,
+                                lifted.ctor_head.as_ref(),
+                                &lifted.values,
+                                &lifted.types,
+                                &lifted.vars,
                                 &mut bodies,
                                 &mut stubs,
                                 &mut stats,
@@ -279,7 +331,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         .ctor_head
                         .as_ref()
                         .ok_or_else(|| ctor_failure(&class))?;
-                    let body = convert::ctor_stub(head)?;
+                    let body = convert::ctor_stub(head, is_enum_class(&class))?;
                     bodies[index] = Some(body);
                     stubs[index] = Some(error.code);
                     stats[index] = Some(StructureStats::default());
@@ -338,9 +390,14 @@ fn stub_method(
     class: &ClassFile,
     method: &MethodInfo,
     index: usize,
+    stage: Stage,
     code: DiagCode,
     bci: Option<u32>,
     message: String,
+    head: Option<&crate::ir::CtorHead>,
+    values: &ValueArena,
+    types: &TypeTable,
+    vars: &VarTable,
     bodies: &mut [Option<Body>],
     stubs: &mut [Option<DiagCode>],
     stats: &mut [Option<StructureStats>],
@@ -349,11 +406,17 @@ fn stub_method(
     if &*method.name == "<init>" && !is_object_ctor(class, method) {
         // A constructor body that failed after a head needs the head to stay
         // compilable; without one the class is not expressible.
+        let Some(head) = head else {
+            return Err(ctor_failure(class));
+        };
+        let mut body = convert::ctor_stub_from_values(head, values, types, vars)?;
+        passes::name_stub(&mut body, class);
+        bodies[index] = Some(body);
         stubs[index] = Some(code);
         stats[index] = Some(StructureStats::default());
         collected.push((
             index,
-            DiagError::new(Stage::Lift, code, message)
+            DiagError::new(stage, code, message)
                 .at_optional(bci)
                 .for_method(index),
         ));
@@ -364,7 +427,7 @@ fn stub_method(
     stats[index] = Some(StructureStats::default());
     collected.push((
         index,
-        DiagError::new(Stage::Lift, code, message)
+        DiagError::new(stage, code, message)
             .at_optional(bci)
             .for_method(index),
     ));
@@ -382,6 +445,13 @@ fn is_dropped_synthetic(method: &MethodInfo) -> bool {
     name.starts_with("access$") || name.starts_with("lambda$") || name == "$deserializeLambda$"
 }
 
+fn is_enum_class(class: &ClassFile) -> bool {
+    class
+        .super_class
+        .as_ref()
+        .is_some_and(|super_| super_.as_str() == "java/lang/Enum")
+}
+
 fn is_object_ctor(class: &ClassFile, method: &MethodInfo) -> bool {
     class.super_class.is_none() && &*method.name == "<init>"
 }
@@ -395,6 +465,69 @@ fn ctor_failure(class: &ClassFile) -> DiagError {
             class.this_class.source_name()
         ),
     )
+}
+
+/// Recursive lambda-body decompiler. Each level reruns the whole per-method
+/// pipeline, so the nested `Body` is a finished IR-B body with its own passes.
+struct LambdaBodies<'a> {
+    class: &'a ClassFile,
+    budget: &'a Budget,
+    depth: usize,
+}
+
+impl lambda::MethodDecompiler for LambdaBodies<'_> {
+    fn decompile_lambda_body(&mut self, target: &MethodHandleRef) -> Result<Body, DiagError> {
+        decompile_lambda_body(
+            self.class,
+            self.budget,
+            target,
+            self.depth.saturating_add(1),
+        )
+    }
+}
+
+fn decompile_lambda_body(
+    class: &ClassFile,
+    budget: &Budget,
+    target: &MethodHandleRef,
+    depth: usize,
+) -> Result<Body, DiagError> {
+    let method = class
+        .methods
+        .iter()
+        .find(|method| method.name == target.name && method.desc == target.desc)
+        .ok_or_else(|| {
+            DiagError::new(
+                Stage::Lambda,
+                DiagCode::Unrepresentable,
+                format!("impl method {} was not found in the class", target.name),
+            )
+        })?;
+    let nest = nest::plan(class);
+    let mut lifted = lift::lift(class, method, budget).map_err(|error| {
+        DiagError::new(Stage::Lift, error.code, error.message).at_optional(error.bci)
+    })?;
+    let mut cfg = lifted.cfg;
+    nest::lower(&mut cfg, &nest)?;
+    let structured = structure::structure(&cfg)?;
+    let mut decompiler = LambdaBodies {
+        class,
+        budget,
+        depth,
+    };
+    lambda::lower(&mut lifted.values, class, budget, depth, &mut decompiler)?;
+    let mut body = convert::convert(
+        &cfg,
+        &lifted.values,
+        &lifted.types,
+        &lifted.vars,
+        &structured.arena,
+        lifted.ctor_head.as_ref(),
+    )?;
+    let _ = types::coarse(&mut body, &method.desc, budget);
+    let _ = passes::pipeline(&mut body, class, None);
+    let _ = types::fine(&mut body, &method.desc, class);
+    Ok(body)
 }
 
 fn collect_stage_diags(

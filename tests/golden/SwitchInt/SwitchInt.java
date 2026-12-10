@@ -24,7 +24,7 @@ public class SwitchInt {
                 t3 = t2;
             case 2:
                 r = t3;
-                r = r + 2;
+                r += 2;
                 int t4 = r;
                 t6 = t4;
                 break;
@@ -131,7 +131,7 @@ public class SwitchInt {
                 t2 = t1;
             default:
                 r = t2;
-                r = r + 5;
+                r += 5;
                 int t3 = r;
                 t5 = t3;
                 break;
@@ -177,55 +177,23 @@ public class SwitchInt {
 
     public static void main(String[] args) {
         java.io.PrintStream t0 = System.out;
-        StringBuilder t1 = new StringBuilder();
-        StringBuilder t2 = t1.append(SwitchInt.dense(0)).append(" ");
-        StringBuilder t3 = t2.append(SwitchInt.dense(1)).append(" ");
-        StringBuilder t4 = t3.append(SwitchInt.dense(2)).append(" ");
-        t0.println(t4.append(SwitchInt.dense(3)).toString());
+        t0.println(SwitchInt.dense(0) + " " + SwitchInt.dense(1) + " " + SwitchInt.dense(2) + " " + SwitchInt.dense(3));
         java.io.PrintStream t5 = System.out;
-        StringBuilder t6 = new StringBuilder();
-        StringBuilder t7 = t6.append(SwitchInt.shared(0)).append(" ");
-        StringBuilder t8 = t7.append(SwitchInt.shared(1)).append(" ");
-        StringBuilder t9 = t8.append(SwitchInt.shared(2)).append(" ");
-        StringBuilder t10 = t9.append(SwitchInt.shared(3)).append(" ");
-        t5.println(t10.append(SwitchInt.shared(4)).toString());
+        t5.println(SwitchInt.shared(0) + " " + SwitchInt.shared(1) + " " + SwitchInt.shared(2) + " " + SwitchInt.shared(3) + " " + SwitchInt.shared(4));
         java.io.PrintStream t11 = System.out;
-        StringBuilder t12 = new StringBuilder();
-        StringBuilder t13 = t12.append(SwitchInt.sparse(1)).append(" ");
-        StringBuilder t14 = t13.append(SwitchInt.sparse(100)).append(" ");
-        StringBuilder t15 = t14.append(SwitchInt.sparse(-7)).append(" ");
-        t11.println(t15.append(SwitchInt.sparse(5)).toString());
+        t11.println(SwitchInt.sparse(1) + " " + SwitchInt.sparse(100) + " " + SwitchInt.sparse(-7) + " " + SwitchInt.sparse(5));
         java.io.PrintStream t16 = System.out;
-        StringBuilder t17 = new StringBuilder();
-        StringBuilder t18 = t17.append(SwitchInt.middleDefault(0)).append(" ");
-        StringBuilder t19 = t18.append(SwitchInt.middleDefault(2)).append(" ");
-        t16.println(t19.append(SwitchInt.middleDefault(-3)).toString());
+        t16.println(SwitchInt.middleDefault(0) + " " + SwitchInt.middleDefault(2) + " " + SwitchInt.middleDefault(-3));
         java.io.PrintStream t20 = System.out;
-        StringBuilder t21 = new StringBuilder();
-        StringBuilder t22 = t21.append(SwitchInt.noDefault(1)).append(" ");
-        StringBuilder t23 = t22.append(SwitchInt.noDefault(2)).append(" ");
-        t20.println(t23.append(SwitchInt.noDefault(3)).toString());
+        t20.println(SwitchInt.noDefault(1) + " " + SwitchInt.noDefault(2) + " " + SwitchInt.noDefault(3));
         java.io.PrintStream t24 = System.out;
-        StringBuilder t25 = new StringBuilder();
-        StringBuilder t26 = t25.append(SwitchInt.partial(0)).append(" ");
-        StringBuilder t27 = t26.append(SwitchInt.partial(1)).append(" ");
-        t24.println(t27.append(SwitchInt.partial(5)).toString());
+        t24.println(SwitchInt.partial(0) + " " + SwitchInt.partial(1) + " " + SwitchInt.partial(5));
         java.io.PrintStream t28 = System.out;
-        StringBuilder t29 = new StringBuilder();
-        StringBuilder t30 = t29.append(SwitchInt.emptyCase(0)).append(" ");
-        StringBuilder t31 = t30.append(SwitchInt.emptyCase(1)).append(" ");
-        StringBuilder t32 = t31.append(SwitchInt.emptyCase(2)).append(" ");
-        t28.println(t32.append(SwitchInt.emptyCase(9)).toString());
+        t28.println(SwitchInt.emptyCase(0) + " " + SwitchInt.emptyCase(1) + " " + SwitchInt.emptyCase(2) + " " + SwitchInt.emptyCase(9));
         java.io.PrintStream t33 = System.out;
-        StringBuilder t34 = new StringBuilder();
-        StringBuilder t35 = t34.append(SwitchInt.defaultChain(0)).append(" ");
-        StringBuilder t36 = t35.append(SwitchInt.defaultChain(3)).append(" ");
-        t33.println(t36.append(SwitchInt.defaultChain(7)).toString());
+        t33.println(SwitchInt.defaultChain(0) + " " + SwitchInt.defaultChain(3) + " " + SwitchInt.defaultChain(7));
         java.io.PrintStream t37 = System.out;
-        StringBuilder t38 = new StringBuilder();
-        StringBuilder t39 = t38.append(SwitchInt.defaultShared(0)).append(" ");
-        StringBuilder t40 = t39.append(SwitchInt.defaultShared(5)).append(" ");
-        t37.println(t40.append(SwitchInt.defaultShared(7)).toString());
+        t37.println(SwitchInt.defaultShared(0) + " " + SwitchInt.defaultShared(5) + " " + SwitchInt.defaultShared(7));
         return;
     }
 }

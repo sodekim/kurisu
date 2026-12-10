@@ -227,6 +227,7 @@ mod tests {
     fn assign(local: LocalId, ty: TypeVarId) -> Stmt {
         Stmt::Assign {
             target: LValue::Local(local),
+            op: None,
             value: local_value(local, ty),
         }
     }

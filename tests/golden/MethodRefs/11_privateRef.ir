@@ -1,0 +1,5 @@
+body privateRef () -> java.util.function.IntSupplier access=-
+  seq
+    return
+      methodref bound demo.MethodRefs.secret() -> int  ty=java.util.function.IntSupplier  bci=1
+        local x0.0  ty=demo.MethodRefs  bci=0

@@ -8,7 +8,7 @@ use crate::model::{SignatureRef, TypeRef};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct TypeVarId(pub(crate) u32);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TypeVar {
     pub lower: TypeRef,
     pub upper: TypeRef,
@@ -18,7 +18,7 @@ pub(crate) struct TypeVar {
     pub signature: Option<SignatureRef>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TypeTable {
     pub vars: Vec<TypeVar>,
 }
@@ -70,7 +70,7 @@ impl TypeTable {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VarInfo {
     pub local: LocalId,
     pub name: Option<Arc<str>>,
@@ -84,7 +84,7 @@ pub(crate) struct VarInfo {
     pub synthetic: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct VarTable {
     pub vars: Vec<VarInfo>,
 }

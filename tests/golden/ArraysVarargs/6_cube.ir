@@ -1,0 +1,26 @@
+body cube (int, int, int) -> int access=static
+  seq
+    decl x3.0 : int[][][]
+      newarray int[][][]  ty=int[][][]  bci=3
+        local x0.0  ty=int  bci=0
+        local x1.0  ty=int  bci=1
+        local x2.0  ty=int  bci=2
+    assign array
+      arrayload  ty=int[]  bci=12
+        arrayload  ty=int[][]  bci=10
+          local x3.0  ty=int[][][]  bci=8
+          const 0  ty=int  bci=9
+        const 0  ty=int  bci=11
+      const 0  ty=int  bci=13
+      const 7  ty=int  bci=14
+    return
+      binop add  ty=int  bci=26
+        arrayload  ty=int  bci=23
+          arrayload  ty=int[]  bci=21
+            arrayload  ty=int[][]  bci=19
+              local x3.0  ty=int[][][]  bci=17
+              const 0  ty=int  bci=18
+            const 0  ty=int  bci=20
+          const 0  ty=int  bci=22
+        length  ty=int  bci=25
+          local x3.0  ty=int[][][]  bci=24

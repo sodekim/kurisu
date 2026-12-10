@@ -1,0 +1,5 @@
+body announce () -> void access=-
+  seq
+    assign field static demo.FieldInitFinal.created : int op=add
+      const 1  ty=int  bci=3
+    return
