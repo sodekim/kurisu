@@ -24,24 +24,18 @@ body breakContinue (int) -> int access=static
                 const 6  ty=int  bci=18
             then
               seq
-                assign x1.0
-                  binop add  ty=int  bci=28
-                    local x1.0  ty=int  bci=26
-                    local x2.0  ty=int  bci=27
-                assign x2.0
-                  binop add  ty=int  bci=30
-                    local x2.0  ty=int  bci=30
-                    const 1  ty=int  bci=30
+                assign x1.0 op=add
+                  local x2.0  ty=int  bci=27
+                assign x2.0 op=add
+                  const 1  ty=int  bci=30
                 continue
             else
               seq
                 break
         else
           seq
-            assign x2.0
-              binop add  ty=int  bci=30
-                local x2.0  ty=int  bci=30
-                const 1  ty=int  bci=30
+            assign x2.0 op=add
+              const 1  ty=int  bci=30
             continue
     return
       local x1.0  ty=int  bci=36

@@ -115,6 +115,7 @@ struct Converter<'a> {
     next_temp_slot: u16,
     suppressed_terms: Vec<BlockId>,
     declared: std::collections::BTreeSet<LocalId>,
+    parameter_slots: std::collections::BTreeSet<u16>,
 }
 
 impl<'a> Converter<'a> {
@@ -174,6 +175,12 @@ impl<'a> Converter<'a> {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
+        let parameter_slots = vars
+            .vars
+            .iter()
+            .filter(|info| info.is_param || info.is_this)
+            .map(|info| info.local.slot)
+            .collect();
         Self {
             cfg,
             values,
@@ -188,6 +195,7 @@ impl<'a> Converter<'a> {
             next_temp_slot,
             suppressed_terms: Vec::new(),
             declared: std::collections::BTreeSet::new(),
+            parameter_slots,
         }
     }
 
@@ -1010,6 +1018,7 @@ impl<'a> Converter<'a> {
                     .ok_or_else(|| internal("phi has no target local"))?;
                 out.push(Stmt::Assign {
                     target: LValue::Local(local),
+                    op: None,
                     value: self.expr(incoming)?,
                 });
             }
@@ -1038,11 +1047,13 @@ impl<'a> Converter<'a> {
                 let is_parameter = self
                     .vars
                     .get(*local)
-                    .is_some_and(|info| info.is_param || info.is_this);
+                    .is_some_and(|info| info.is_param || info.is_this)
+                    || self.parameter_slots.contains(&local.slot);
                 let expression = self.expr(stored)?;
                 if is_parameter || !self.declared.insert(*local) {
                     out.push(Stmt::Assign {
                         target: LValue::Local(*local),
+                        op: None,
                         value: expression,
                     });
                 } else {
@@ -1077,6 +1088,7 @@ impl<'a> Converter<'a> {
                 };
                 let stored = value_arg.ok_or_else(|| internal("field write has no value"))?;
                 out.push(Stmt::Assign {
+                    op: None,
                     target: LValue::Field {
                         target,
                         owner: owner.clone(),
@@ -1104,6 +1116,7 @@ impl<'a> Converter<'a> {
                     .copied()
                     .ok_or_else(|| internal("array store has no value"))?;
                 out.push(Stmt::Assign {
+                    op: None,
                     target: LValue::Array {
                         array: Box::new(self.expr(array)?),
                         index: Box::new(self.expr(index)?),

@@ -2,104 +2,68 @@ body main (java.lang.String[]) -> void access=public static
   seq
     decl x1.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
-    decl x2.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
-    decl x3.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=20
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=15
-          local x2.0  ty=java.lang.StringBuilder  bci=7
-          invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=12
-            const "alpha"  ty=java.lang.String  bci=10
-        const " "  ty=java.lang.String  bci=18
-    decl x4.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=33
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=28
-          local x3.0  ty=java.lang.StringBuilder  bci=20
-          invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=25
-            const "beta"  ty=java.lang.String  bci=23
-        const " "  ty=java.lang.String  bci=31
-    decl x5.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=46
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=41
-          local x4.0  ty=java.lang.StringBuilder  bci=33
-          invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=38
-            const "gamma"  ty=java.lang.String  bci=36
-        const " "  ty=java.lang.String  bci=44
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=60
         local x1.0  ty=java.io.PrintStream  bci=0
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=57
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=54
-            local x5.0  ty=java.lang.StringBuilder  bci=46
-            invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=51
-              const "delta"  ty=java.lang.String  bci=49
+        binop add  ty=java.lang.String  bci=12
+          binop add  ty=java.lang.String  bci=12
+            binop add  ty=java.lang.String  bci=12
+              binop add  ty=java.lang.String  bci=12
+                binop add  ty=java.lang.String  bci=12
+                  binop add  ty=java.lang.String  bci=12
+                    invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=12
+                      const "alpha"  ty=java.lang.String  bci=10
+                    const " "  ty=java.lang.String  bci=18
+                  invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=25
+                    const "beta"  ty=java.lang.String  bci=23
+                const " "  ty=java.lang.String  bci=31
+              invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=38
+                const "gamma"  ty=java.lang.String  bci=36
+            const " "  ty=java.lang.String  bci=44
+          invoke static demo.SwitchString.code(java.lang.String) -> int  ty=int  bci=51
+            const "delta"  ty=java.lang.String  bci=49
     decl x6.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=63
-    decl x7.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=70
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=66
-    decl x8.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=83
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=78
-          local x7.0  ty=java.lang.StringBuilder  bci=70
-          invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=75
-            const ""  ty=java.lang.String  bci=73
-        const " "  ty=java.lang.String  bci=81
-    decl x9.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=96
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=91
-          local x8.0  ty=java.lang.StringBuilder  bci=83
-          invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=88
-            const "ab"  ty=java.lang.String  bci=86
-        const " "  ty=java.lang.String  bci=94
-    decl x10.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=109
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=104
-          local x9.0  ty=java.lang.StringBuilder  bci=96
-          invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=101
-            const "abc"  ty=java.lang.String  bci=99
-        const " "  ty=java.lang.String  bci=107
-    decl x11.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=122
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=117
-          local x10.0  ty=java.lang.StringBuilder  bci=109
-          invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=114
-            const "abcd"  ty=java.lang.String  bci=112
-        const " "  ty=java.lang.String  bci=120
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=136
         local x6.0  ty=java.io.PrintStream  bci=63
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=133
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=130
-            local x11.0  ty=java.lang.StringBuilder  bci=122
-            invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=127
-              const "zz"  ty=java.lang.String  bci=125
+        binop add  ty=java.lang.String  bci=75
+          binop add  ty=java.lang.String  bci=75
+            binop add  ty=java.lang.String  bci=75
+              binop add  ty=java.lang.String  bci=75
+                binop add  ty=java.lang.String  bci=75
+                  binop add  ty=java.lang.String  bci=75
+                    binop add  ty=java.lang.String  bci=75
+                      binop add  ty=java.lang.String  bci=75
+                        invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=75
+                          const ""  ty=java.lang.String  bci=73
+                        const " "  ty=java.lang.String  bci=81
+                      invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=88
+                        const "ab"  ty=java.lang.String  bci=86
+                    const " "  ty=java.lang.String  bci=94
+                  invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=101
+                    const "abc"  ty=java.lang.String  bci=99
+                const " "  ty=java.lang.String  bci=107
+              invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=114
+                const "abcd"  ty=java.lang.String  bci=112
+            const " "  ty=java.lang.String  bci=120
+          invoke static demo.SwitchString.nameLength(java.lang.String) -> int  ty=int  bci=127
+            const "zz"  ty=java.lang.String  bci=125
     decl x12.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=139
-    decl x13.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=146
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=142
-    decl x14.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=159
-        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=154
-          local x13.0  ty=java.lang.StringBuilder  bci=146
-          invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=151
-            const "x"  ty=java.lang.String  bci=149
-        const " "  ty=java.lang.String  bci=157
-    decl x15.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=172
-        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=167
-          local x14.0  ty=java.lang.StringBuilder  bci=159
-          invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=164
-            const "y"  ty=java.lang.String  bci=162
-        const " "  ty=java.lang.String  bci=170
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=186
         local x12.0  ty=java.io.PrintStream  bci=139
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=183
-          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=180
-            local x15.0  ty=java.lang.StringBuilder  bci=172
-            invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=177
-              const "z"  ty=java.lang.String  bci=175
+        binop add  ty=java.lang.String  bci=151
+          binop add  ty=java.lang.String  bci=151
+            binop add  ty=java.lang.String  bci=151
+              binop add  ty=java.lang.String  bci=151
+                invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=151
+                  const "x"  ty=java.lang.String  bci=149
+                const " "  ty=java.lang.String  bci=157
+              invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=164
+                const "y"  ty=java.lang.String  bci=162
+            const " "  ty=java.lang.String  bci=170
+          invoke static demo.SwitchString.pick(java.lang.String) -> java.lang.String  ty=java.lang.String  bci=177
+            const "z"  ty=java.lang.String  bci=175
     return

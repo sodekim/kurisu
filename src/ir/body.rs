@@ -27,6 +27,8 @@ pub(crate) enum Stmt {
     },
     Assign {
         target: LValue,
+        /// `Some(op)` is a compound assignment (`x += k`, `x++`).
+        op: Option<BinOpKind>,
         value: Expr,
     },
     CtorCall {
@@ -142,6 +144,11 @@ pub(crate) enum ExprKind {
     NewArray {
         elem: TypeRef,
         dims: Vec<Expr>,
+    },
+    /// `new T[] { values... }` restored by `array_init`.
+    ArrayInit {
+        elem: TypeRef,
+        values: Vec<Expr>,
     },
     Cast {
         value: Box<Expr>,

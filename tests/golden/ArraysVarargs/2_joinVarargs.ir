@@ -1,0 +1,25 @@
+body joinVarargs (java.lang.String, java.lang.String[]) -> java.lang.String access=static varargs
+  seq
+    decl x2.0 : java.lang.StringBuilder
+      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=4
+        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=0
+    decl x7.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=10
+        local x2.0  ty=java.lang.StringBuilder  bci=8
+        local x0.0  ty=java.lang.String  bci=9
+    foreach x6.0 : java.lang.String
+    iterable
+      local x1.0  ty=java.lang.String[]  bci=14
+    body
+      seq
+        decl x8.0 : java.lang.StringBuilder
+          invoke virtual java.lang.StringBuilder.append(char) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=39
+            local x2.0  ty=java.lang.StringBuilder  bci=36
+            const 58  ty=char  bci=37
+        decl x9.0 : java.lang.StringBuilder
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=46
+            local x2.0  ty=java.lang.StringBuilder  bci=43
+            local x6.0  ty=java.lang.String  bci=44
+    return
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=57
+        local x2.0  ty=java.lang.StringBuilder  bci=56

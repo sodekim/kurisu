@@ -41,9 +41,12 @@ pub(crate) fn prepare(
     }
     let mut diags = Vec::new();
     let static_writes = collect_static_writes(class, bodies);
+    let referenced_fields = collect_field_refs(class, bodies);
     let mut fields = Vec::new();
     for field in &class.fields {
-        if field.flags.contains(AccessFlags::SYNTHETIC) {
+        if field.flags.contains(AccessFlags::SYNTHETIC)
+            && !referenced_fields.contains(&field_key(class, &field.name, &field.desc))
+        {
             continue;
         }
         fields.push(FieldDecl {
@@ -212,6 +215,174 @@ fn collect_static_writes(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet
     writes
 }
 
+fn collect_field_refs(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet<(String, String)> {
+    let mut refs = BTreeSet::new();
+    for body in bodies.iter().flatten() {
+        collect_field_refs_in(&body.root, class, &mut refs);
+    }
+    refs
+}
+
+fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(String, String)>) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_field_refs_in(stmt, class, refs);
+            }
+        }
+        Stmt::VarDecl { init, .. } => {
+            if let Some(init) = init {
+                collect_expr_field_refs(init, class, refs);
+            }
+        }
+        Stmt::Assign { target, value, .. } => {
+            collect_lvalue_field_refs(target, class, refs);
+            collect_expr_field_refs(value, class, refs);
+        }
+        Stmt::CtorCall { args, .. } => {
+            for arg in args {
+                collect_expr_field_refs(arg, class, refs);
+            }
+        }
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
+            collect_expr_field_refs(expr, class, refs)
+        }
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
+            collect_expr_field_refs(expr, class, refs)
+        }
+        Stmt::If { cond, then_, else_ } => {
+            collect_expr_field_refs(cond, class, refs);
+            collect_field_refs_in(then_, class, refs);
+            if let Some(else_) = else_ {
+                collect_field_refs_in(else_, class, refs);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            collect_expr_field_refs(selector, class, refs);
+            for case in cases {
+                for stmt in &case.body {
+                    collect_field_refs_in(stmt, class, refs);
+                }
+            }
+            if let Some(default) = default {
+                collect_field_refs_in(default, class, refs);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_expr_field_refs(cond, class, refs);
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::DoWhile { body, cond } => {
+            collect_field_refs_in(body, class, refs);
+            collect_expr_field_refs(cond, class, refs);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                collect_field_refs_in(stmt, class, refs);
+            }
+            if let Some(cond) = cond {
+                collect_expr_field_refs(cond, class, refs);
+            }
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            collect_expr_field_refs(iterable, class, refs);
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::Labeled { body, .. } => collect_field_refs_in(body, class, refs),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => {}
+    }
+}
+
+fn collect_lvalue_field_refs(
+    target: &LValue,
+    class: &ClassFile,
+    refs: &mut BTreeSet<(String, String)>,
+) {
+    match target {
+        LValue::Local(_) => {}
+        LValue::Field {
+            target,
+            owner,
+            name,
+            desc,
+            ..
+        } => {
+            if owner == &class.this_class {
+                refs.insert(field_key(class, name, desc));
+            }
+            if let Some(target) = target {
+                collect_expr_field_refs(target, class, refs);
+            }
+        }
+        LValue::Array { array, index } => {
+            collect_expr_field_refs(array, class, refs);
+            collect_expr_field_refs(index, class, refs);
+        }
+    }
+}
+
+fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(String, String)>) {
+    match &expr.kind {
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+        ExprKind::FieldGet {
+            target,
+            owner,
+            name,
+            desc,
+            ..
+        } => {
+            if owner == &class.this_class {
+                refs.insert(field_key(class, name, desc));
+            }
+            if let Some(target) = target {
+                collect_expr_field_refs(target, class, refs);
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            collect_expr_field_refs(array, class, refs);
+            collect_expr_field_refs(index, class, refs);
+        }
+        ExprKind::Invoke { args, .. } => {
+            for arg in args {
+                collect_expr_field_refs(arg, class, refs);
+            }
+        }
+        ExprKind::NewArray { dims, .. } => {
+            for dim in dims {
+                collect_expr_field_refs(dim, class, refs);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                collect_expr_field_refs(value, class, refs);
+            }
+        }
+        ExprKind::Cast { value, .. }
+        | ExprKind::UnOp { value, .. }
+        | ExprKind::InstanceOf { value, .. }
+        | ExprKind::Length(value) => collect_expr_field_refs(value, class, refs),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            collect_expr_field_refs(lhs, class, refs);
+            collect_expr_field_refs(rhs, class, refs);
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            collect_expr_field_refs(cond, class, refs);
+            collect_expr_field_refs(then_, class, refs);
+            collect_expr_field_refs(else_, class, refs);
+        }
+    }
+}
+
 fn collect_static_writes_in(
     stmt: &Stmt,
     class: &ClassFile,
@@ -327,6 +498,7 @@ mod tests {
         Body {
             root: Stmt::Seq(vec![
                 Stmt::Assign {
+                    op: None,
                     target: LValue::Field {
                         target: None,
                         owner: ClassRef::new("demo/T"),

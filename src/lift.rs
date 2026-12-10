@@ -1022,8 +1022,7 @@ impl<'a> Lifter<'a> {
                 let ty = match elem {
                     TypeRef::Unknown => self
                         .value_type(array)
-                        .element()
-                        .cloned()
+                        .element_type()
                         .unwrap_or(TypeRef::object()),
                     other => other.clone(),
                 };
@@ -2114,7 +2113,7 @@ mod tests {
             lifted.ctor_head.as_ref(),
         )
         .expect("convert");
-        let _ = passes::pipeline(&mut body, class);
+        let _ = passes::pipeline(&mut body, class, None);
         crate::types::coarse(&mut body, &method.desc, &Budget::default());
         crate::types::fine(&mut body, &method.desc, class);
         (lifted, structured, body)
@@ -2255,6 +2254,7 @@ mod tests {
                             LValue::Field {
                                 name, is_static, ..
                             },
+                        op: _,
                         value,
                     } => {
                         assert_eq!(&**name, "f");
@@ -2390,7 +2390,14 @@ mod tests {
         let (_, _, body) = convert_for(&class, &method);
         match &body.root {
             Stmt::Seq(stmts) => {
-                assert!(matches!(stmts.first(), Some(Stmt::VarDecl { .. })));
+                assert!(matches!(
+                    stmts.first(),
+                    Some(Stmt::Assign {
+                        target: LValue::Local(local),
+                        op: Some(BinOpKind::Add),
+                        ..
+                    }) if *local == LocalId::new(0, 0)
+                ));
                 assert!(matches!(stmts.last(), Some(Stmt::Return(None))));
             }
             other => panic!("unexpected root: {other:?}"),
@@ -2679,18 +2686,12 @@ mod tests {
                                 target: None,
                                 ..
                             },
+                        op,
                         value,
                     }) => {
                         assert_eq!(&**name, "counter");
-                        assert!(matches!(
-                            &value.kind,
-                            ExprKind::BinOp {
-                                op: BinOpKind::Add,
-                                lhs,
-                                rhs
-                            } if matches!(lhs.kind, ExprKind::FieldGet { is_static: true, .. })
-                                && matches!(rhs.kind, ExprKind::Const(Constant::Int(1)))
-                        ));
+                        assert_eq!(*op, Some(BinOpKind::Add));
+                        assert!(matches!(value.kind, ExprKind::Const(Constant::Int(1))));
                     }
                     other => panic!("unexpected first statement: {other:?}"),
                 }

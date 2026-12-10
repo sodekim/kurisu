@@ -277,6 +277,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
 | `NewArray` | `new elem[dims...]`（见下） |
+| `ArrayInit` | `new elem[] { v0, v1, ... }`；由 `array_init` 提升的初始化列表 |
 | `Cast` | `(Type) value`；`value` 是 cast 优先级以下时加括号 |
 | `BinOp` / `UnOp` | 按优先级与结合性最小括号；不确定时多一组括号 |
 | `InstanceOf` | `value instanceof Type` |
@@ -285,7 +286,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 
 - `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；构造器头只由 `Stmt::CtorCall` 渲染（§5.5），`Invoke(Special)` 不再兼职 `super`/`this`；其余 `Invoke(Special)` → `target.m(args)`。
 - 非 static 成员类的 `new`：`nest` 已把首个外部实例实参处理掉，emit 只看到普通的 `new Foo(rest)`。首实参不是 `this` 的限定形态（`Outer.this.new Inner(...)`、`o.new Inner(...)`）v0.1 不支持，方法级 `Unrepresentable`（ADR 0012 §7）。
-- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。
+- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。`ArrayInit { elem, values }` 只表示一维初始化列表，`emit` 渲染 `new base[] { ... }`；它由 `array_init` 从常量长度分配与连续 `0..n-1` store 提升，不属于 `lift`/`convert` 的直接输出。
 - `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
 - 匿名类只作为 lambda 的回退形态出现：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - **实参位置的 cast**：`Lambda` / `MethodRef` 作为 `Invoke`（含 `new` 的构造器）实参时，`emit` 一律包 `(Iface)`，`Iface` 是调用点返回类型；赋值右值、返回、三元支、字段初值不加。

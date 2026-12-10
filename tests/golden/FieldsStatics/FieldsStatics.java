@@ -9,7 +9,7 @@ public class FieldsStatics {
 
     static final String TAG = "field";
 
-    static final char LETTER = 70;
+    static final char LETTER = 'F';
 
     static final double PI = 3.5;
 
@@ -55,7 +55,7 @@ public class FieldsStatics {
     }
 
     static void bump() {
-        FieldsStatics.counter = FieldsStatics.counter + 1;
+        FieldsStatics.counter++;
         return;
     }
 

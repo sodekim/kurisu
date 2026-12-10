@@ -75,11 +75,13 @@ fn fold_if(cond: &Expr, then_: &Stmt, else_: &Option<Box<Stmt>>) -> Option<Stmt>
     if let Some(folded) = boolean_shortcut(cond, &then_value, &else_value) {
         return Some(Stmt::Assign {
             target: LValue::Local(then_local),
+            op: None,
             value: folded,
         });
     }
     Some(Stmt::Assign {
         target: LValue::Local(then_local),
+        op: None,
         value: ternary(cond.clone(), then_value, else_value),
     })
 }
@@ -121,6 +123,7 @@ fn single_assign(stmt: &Stmt) -> Option<(LocalId, Expr)> {
         Stmt::Seq(items) if items.len() == 1 => single_assign(&items[0]),
         Stmt::Assign {
             target: LValue::Local(local),
+            op: None,
             value,
         } => Some((*local, value.clone())),
         _ => None,
@@ -280,7 +283,9 @@ fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
         }
         ExprKind::ArrayLoad { array, index } => expr_uses(array, local) + expr_uses(index, local),
         ExprKind::Invoke { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
-        ExprKind::NewArray { dims, .. } => dims.iter().map(|dim| expr_uses(dim, local)).sum(),
+        ExprKind::NewArray { dims, .. } | ExprKind::ArrayInit { values: dims, .. } => {
+            dims.iter().map(|dim| expr_uses(dim, local)).sum()
+        }
         ExprKind::Cast { value, .. }
         | ExprKind::UnOp { value, .. }
         | ExprKind::InstanceOf { value, .. }
@@ -327,6 +332,7 @@ mod tests {
     fn assign(target: LocalId, value: Expr) -> Stmt {
         Stmt::Assign {
             target: LValue::Local(target),
+            op: None,
             value,
         }
     }

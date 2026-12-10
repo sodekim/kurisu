@@ -1,0 +1,23 @@
+body nonContiguous (int) -> int access=static
+  seq
+    decl x1.0 : int[]
+      newarray int[]  ty=int[]  bci=1
+        local x0.0  ty=int  bci=0
+    assign array
+      local x1.0  ty=int[]  bci=4
+      const 0  ty=int  bci=5
+      const 1  ty=int  bci=6
+    decl x2.0 : int
+      arrayload  ty=int  bci=10
+        local x1.0  ty=int[]  bci=8
+        const 0  ty=int  bci=9
+    assign array
+      local x1.0  ty=int[]  bci=12
+      const 1  ty=int  bci=13
+      const 2  ty=int  bci=14
+    return
+      binop add  ty=int  bci=20
+        local x2.0  ty=int  bci=16
+        arrayload  ty=int  bci=19
+          local x1.0  ty=int[]  bci=17
+          const 1  ty=int  bci=18

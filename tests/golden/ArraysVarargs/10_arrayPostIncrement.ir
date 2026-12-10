@@ -1,0 +1,22 @@
+body arrayPostIncrement (int[]) -> int access=static
+  seq
+    decl x2.0 : int
+      arrayload  ty=int  bci=3
+        local x0.0  ty=int[]  bci=0
+        const 0  ty=int  bci=1
+    assign array
+      local x0.0  ty=int[]  bci=0
+      const 0  ty=int  bci=1
+      binop add  ty=int  bci=6
+        local x2.0  ty=int  bci=3
+        const 1  ty=int  bci=5
+    decl x1.0 : int
+      local x2.0  ty=int  bci=3
+    return
+      binop add  ty=int  bci=16
+        binop mul  ty=int  bci=12
+          local x1.0  ty=int  bci=9
+          const 10  ty=int  bci=10
+        arrayload  ty=int  bci=15
+          local x0.0  ty=int[]  bci=13
+          const 0  ty=int  bci=14

@@ -23,10 +23,8 @@ body nested (int) -> int access=static
                 local x0.0  ty=int  bci=12
           body
             seq
-              assign x2.0
-                binop add  ty=int  bci=16
-                  local x2.0  ty=int  bci=16
-                  const 1  ty=int  bci=16
+              assign x2.0 op=add
+                const 1  ty=int  bci=16
               if
                 binop ne  ty=boolean  bci=21
                   local x3.0  ty=int  bci=19
@@ -39,18 +37,14 @@ body nested (int) -> int access=static
                       const 8  ty=int  bci=28
                   then
                     seq
-                      assign x1.0
-                        binop add  ty=int  bci=43
-                          local x1.0  ty=int  bci=36
-                          binop add  ty=int  bci=42
-                            binop mul  ty=int  bci=40
-                              local x2.0  ty=int  bci=37
-                              const 10  ty=int  bci=38
-                            local x3.0  ty=int  bci=41
-                      assign x3.0
-                        binop add  ty=int  bci=45
-                          local x3.0  ty=int  bci=45
-                          const 1  ty=int  bci=45
+                      assign x1.0 op=add
+                        binop add  ty=int  bci=42
+                          binop mul  ty=int  bci=40
+                            local x2.0  ty=int  bci=37
+                            const 10  ty=int  bci=38
+                          local x3.0  ty=int  bci=41
+                      assign x3.0 op=add
+                        const 1  ty=int  bci=45
                       continue
                   else
                     seq

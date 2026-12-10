@@ -124,3 +124,12 @@ main = "demo.NestedLabeled"
 stdout = "java/NestedLabeled/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "ArraysVarargs"
+kind = "semantic"
+src = "java/ArraysVarargs/ArraysVarargs.java"
+main = "demo.ArraysVarargs"
+stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""

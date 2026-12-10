@@ -9,10 +9,11 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str); 3] = [
+const CASES: [(&str, &str); 4] = [
     ("FieldsStatics", "demo.FieldsStatics"),
     ("StringsCesu8", "demo.StringsCesu8"),
     ("TypesCasts", "demo.TypesCasts"),
+    ("ArraysVarargs", "demo.ArraysVarargs"),
 ];
 
 const SWITCH: [(&str, &str); 2] = [

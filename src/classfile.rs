@@ -487,10 +487,14 @@ fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
         },
         Opcode::Anewarray(kind) => {
             let element = type_from_object_array(kind);
-            Instr::NewArray {
-                array: TypeRef::Array(Box::new(element), 1),
-                given: 1,
-            }
+            // `anewarray [I` appends one dimension to an already-array
+            // element type; keep the canonical `Array(base, rank)` shape
+            // instead of nesting `Array(Array(Int, 1), 1)`.
+            let array = match element {
+                TypeRef::Array(base, rank) => TypeRef::Array(base, rank.saturating_add(1)),
+                other => TypeRef::Array(Box::new(other), 1),
+            };
+            Instr::NewArray { array, given: 1 }
         }
         Opcode::Multianewarray(kind, dims) => Instr::NewArray {
             array: type_from_object_array(kind),

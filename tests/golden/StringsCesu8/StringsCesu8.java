@@ -15,11 +15,11 @@ public class StringsCesu8 {
 
     static final String NUL = "a\u0000b\u007f";
 
-    static final char CHAR_ESC = 10;
+    static final char CHAR_ESC = '\n';
 
-    static final char CHAR_QUOTE = 39;
+    static final char CHAR_QUOTE = '\'';
 
-    static final char CHAR_SURROGATE = 55296;
+    static final char CHAR_SURROGATE = '\ud800';
 
     public StringsCesu8() {
         super();
