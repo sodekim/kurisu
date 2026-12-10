@@ -79,6 +79,7 @@ impl Context {
                 | Primitive::Double,
             ) => Context::Numeric,
             TypeRef::Class(_) | TypeRef::Array(_, _) => Context::Reference,
+            TypeRef::Intersection(_) => Context::Reference,
             TypeRef::Primitive(Primitive::Void) | TypeRef::Unknown => Context::Any,
         }
     }
@@ -287,6 +288,16 @@ fn refine_expr(expr: &mut Expr, types: &mut TypeTable) {
         ExprKind::Length(value) => {
             refine_expr(value, types);
             set_expr_type(expr, types, TypeRef::int());
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                refine_expr(capture, types);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                refine_expr(receiver, types);
+            }
         }
         ExprKind::Ternary { cond, then_, else_ } => {
             refine_expr(cond, types);
@@ -601,6 +612,16 @@ fn walk_uses_expr(expr: &Expr, expected: Context, uses: &mut BTreeMap<LocalId, U
             walk_uses_expr(then_, expected, uses);
             walk_uses_expr(else_, expected, uses);
         }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                walk_uses_expr(capture, Context::Any, uses);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                walk_uses_expr(receiver, Context::Reference, uses);
+            }
+        }
     }
 }
 
@@ -805,6 +826,19 @@ impl<'a> Walker<'a> {
                 let any = TypeRef::Unknown;
                 self.expr(value, &any);
             }
+            ExprKind::Lambda { captures, .. } => {
+                for capture in captures {
+                    self.expr_any(capture);
+                }
+            }
+            ExprKind::MethodRef {
+                owner, receiver, ..
+            } => {
+                if let Some(receiver) = receiver {
+                    let owner_ty = TypeRef::Class(owner.clone());
+                    self.expr(receiver, &owner_ty);
+                }
+            }
             ExprKind::Ternary { cond, then_, else_ } => {
                 let boolean = TypeRef::boolean();
                 self.expr(cond, &boolean);
@@ -984,6 +1018,14 @@ fn needs_cast(
         if to == target || widens_target(to, target) {
             return false;
         }
+        // An intersection type is already a subtype of each of its bounds.
+        if let TypeRef::Intersection(parts) = to {
+            if parts.iter().any(|part| part == target)
+                || matches!(target, TypeRef::Class(class) if class.as_str() == "java/lang/Object")
+            {
+                return false;
+            }
+        }
     }
     if matches!(expr.kind, ExprKind::Const(Constant::Null))
         && matches!(target, TypeRef::Class(_) | TypeRef::Array(_, _))
@@ -1023,6 +1065,7 @@ fn needs_cast(
         (TypeRef::Array(_, _), TypeRef::Array(_, _)) => true,
         (TypeRef::Primitive(_), TypeRef::Array(_, _))
         | (TypeRef::Array(_, _), TypeRef::Primitive(_)) => true,
+        (TypeRef::Intersection(_), _) | (_, TypeRef::Intersection(_)) => false,
         (TypeRef::Unknown, _) | (_, TypeRef::Unknown) => false,
     }
 }
@@ -1284,6 +1327,16 @@ fn sanitize_expr(expr: &mut Expr, diags: &mut Vec<DiagError>) {
             sanitize_expr(cond, diags);
             sanitize_expr(then_, diags);
             sanitize_expr(else_, diags);
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                sanitize_expr(capture, diags);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                sanitize_expr(receiver, diags);
+            }
         }
     }
 }

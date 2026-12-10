@@ -275,7 +275,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
-| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])` 用表达式形态，其余用块形态 |
+| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])`/`Seq([Expr(e), Return(None)])` 用表达式形态，其余用块形态。`captures` 按位置替换嵌套 body 里被捕获的 `this`/形参局部；捕获表达式用外层 `TypeTable`/`VarTable` 渲染，体本身仍用嵌套 body 的表 |
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
 | `NewArray` | `new elem[dims...]`（见下） |

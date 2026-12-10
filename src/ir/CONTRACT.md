@@ -171,12 +171,13 @@ pub enum InvokeKind {
     Virtual,
     Special,
     Interface,
-    Dynamic { bootstrap: BootstrapRef },
+    Dynamic { bootstrap: Box<BootstrapRef> }, // 装箱只为尺寸；形状仍是 §3.2 的 BootstrapRef
 }
 
 pub struct LambdaBody {
     pub params: Vec<LocalId>,   // lambda 形参，属 body.vars
     pub body: Body,             // 成品 IR-B，已跑完自身的 passes
+    pub markers: Vec<ClassRef>, // FLAG_MARKERS；只生成 Intersection cast
 }
 
 pub struct MethodRefInfo {
@@ -184,6 +185,7 @@ pub struct MethodRefInfo {
     pub owner: ClassRef,
     pub name: Arc<str>,         // 构造器引用写 "<init>"
     pub desc: MethodDescriptor,
+    pub markers: Vec<ClassRef>, // 同上
 }
 
 pub enum MethodRefForm { Type, Ctor, Bound, Super }
@@ -202,6 +204,7 @@ pub enum BootstrapArg {
     Class(ClassRef),
     Int(i32),
     String(Arc<str>),
+    Other,                      // v0.1 不建模的实参（字段 handle、long/float/double 字面量）；出现即不识别
 }
 
 pub struct MethodHandleRef {
@@ -325,8 +328,8 @@ pub struct VarInfo {
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
 10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。值的归属由 `def_block` 决定，`bci` 只做块内排序与区间必要条件（§3.5）。
 11. 非 `PURE` 的值不重排、不丢弃；`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit` 是 effect-only 节点，`ty` 解析为 void，从不被内联进消费者表达式。
-12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。
-13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。
+12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。`ExprKind::Lambda.captures` 是**外层**空间的表达式：`body` 里被捕获的 `is_this`/`is_param` 局部（不在 `params` 内，按 slot 升序）与 `captures` 一一对应，`emit` 按位置替换后打印；捕获值的物化只发生在外层，`body` 内部不得前奏赋值。
+13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。`markers` 非空时 `convert` 把创建点包成 `TypeRef::Intersection` 的 cast（只打印）。
 14. `def_block` 必须是有效块；`analysis::split` 重建图时把它与 `Term`、`Phi`、`handlers`、`stack_in` 一起按新的 `BlockId` 重映射。
 
 ### 3.5 语句落位与死值
@@ -601,7 +604,11 @@ pub enum ExprKind {
     UnOp { op: UnOpKind, value: Box<Expr> },
     InstanceOf { value: Box<Expr>, ty: TypeRef },
     Length(Box<Expr>),
-    Lambda { params: Vec<LocalId>, body: Box<Body> },
+    Lambda {
+        params: Vec<LocalId>,        // SAM 形参，属 body.vars
+        body: Box<Body>,             // 成品 IR-B，外层 pass 不进入
+        captures: Vec<Expr>,         // 捕获值，属**外层** body 的类型/变量空间
+    },
     MethodRef {
         form: MethodRefForm,
         owner: ClassRef,
@@ -980,7 +987,7 @@ values sumTo (int) -> int access=static  count=14
 bootstrap invokestatic java/lang/invoke/LambdaMetafactory.metafactory:(...) args=[methodtype(()->void), methodhandle(invokespecial Shapes.lambda$lambda$0:()V), methodtype(()->void)]
 ```
 
-  `BootstrapArg` 依次渲染为 `methodtype(<desc>)`、`methodhandle(<kind> <owner>.<name><desc>)`、`class <owner>`、`int <n>`、`"<string>"`；`kind` 用 `invokestatic`/`invokevirtual`/`invokespecial`/`invokeinterface`/`newinvokespecial`。
+  `BootstrapArg` 依次渲染为 `methodtype(<desc>)`、`methodhandle(<kind> <owner>.<name><desc>)`、`class <owner>`、`int <n>`、`"<string>"`、`other`；`kind` 用 `invokestatic`/`invokevirtual`/`invokespecial`/`invokeinterface`/`newinvokespecial`。
 
 ### 8.4 region
 
@@ -1032,7 +1039,7 @@ body sumTo (int) -> int access=static
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
 - `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
-- `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
+- `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
 
 ### 8.6 CLI

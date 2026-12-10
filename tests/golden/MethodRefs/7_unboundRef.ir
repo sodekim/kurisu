@@ -1,0 +1,4 @@
+body unboundRef () -> java.util.function.Function access=static
+  seq
+    return
+      methodref type java.lang.String.length() -> int  ty=java.util.function.Function  bci=0

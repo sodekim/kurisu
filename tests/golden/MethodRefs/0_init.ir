@@ -1,0 +1,5 @@
+body <init> () -> void access=-
+  seq
+    ctor-call this
+      const "t"  ty=java.lang.String  bci=1
+    return

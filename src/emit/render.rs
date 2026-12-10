@@ -1,6 +1,6 @@
 //! Java 8 source rendering for the straight-line skeleton.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::emit::name_table::NameTable;
@@ -8,7 +8,7 @@ use crate::emit::EmitOutput;
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
-use crate::ir::value::{CtorTarget, LocalId};
+use crate::ir::value::{CtorTarget, LocalId, MethodRefForm};
 use crate::model::signature;
 use crate::model::Ctx;
 use crate::model::{
@@ -254,7 +254,7 @@ fn render_field(
         }
     }
     let pad = "    ".repeat(indent);
-    let mut line = pad;
+    let mut line = pad.clone();
     if !mods.is_empty() {
         line.push_str(&mods.join(" "));
         line.push(' ');
@@ -291,12 +291,15 @@ fn render_field(
             &init.expr,
             &init.types,
             None,
+            None,
             table,
             &field.info.desc,
             PREC_TERNARY,
+            &mut diags,
+            None,
         )?;
         line.push_str(" = ");
-        line.push_str(&expr);
+        line.push_str(&init_expr(&expr, &pad));
     }
     line.push(';');
     Ok((vec![line], diags))
@@ -343,6 +346,7 @@ fn render_static_init(
                     &mut lines,
                     &mut diags,
                     method_index,
+                    None,
                 )?;
             }
         }
@@ -357,6 +361,7 @@ fn render_static_init(
                     &mut lines,
                     &mut diags,
                     method_index,
+                    None,
                 )?;
             }
         }
@@ -398,6 +403,7 @@ fn render_method(
             &mut body_lines,
             &mut diags,
             Some(usize::from(method.id.0)),
+            None,
         ) {
             Ok(()) => {}
             Err(error) => {
@@ -689,9 +695,12 @@ fn placeholder(pad: &str, method: &MethodDecl, table: &NameTable, code: DiagCode
                             arg,
                             &body.types,
                             Some(&body.vars),
+                            None,
                             table,
                             &TypeRef::void(),
                             PREC_TERNARY,
+                            &mut Vec::new(),
+                            None,
                         )
                     })
                     .collect::<Result<Vec<_>, _>>();
@@ -719,15 +728,36 @@ fn render_body_stmts(
     out: &mut Vec<String>,
     diags: &mut Vec<DiagError>,
     method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(), DiagError> {
     match &body.root {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, None, out, diags, method_index)?;
+                render_stmt(
+                    stmt,
+                    body,
+                    table,
+                    indent,
+                    None,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                )?;
             }
             Ok(())
         }
-        stmt => render_stmt(stmt, body, table, indent, None, out, diags, method_index),
+        stmt => render_stmt(
+            stmt,
+            body,
+            table,
+            indent,
+            None,
+            out,
+            diags,
+            method_index,
+            captures,
+        ),
     }
 }
 
@@ -741,6 +771,7 @@ fn render_stmt(
     out: &mut Vec<String>,
     diags: &mut Vec<DiagError>,
     method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
     match stmt {
@@ -755,6 +786,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
             }
             Ok(())
@@ -795,30 +827,45 @@ fn render_stmt(
             let mut line = format!("{pad}{rendered} {name}");
             if let Some(init) = init {
                 line.push_str(" = ");
-                line.push_str(&expr_text(
+                let init = expr_text(
                     init,
                     &body.types,
                     Some(&body.vars),
+                    captures,
                     table,
                     &body.types.resolved(*ty),
                     PREC_TERNARY,
-                )?);
+                    diags,
+                    method_index,
+                )?;
+                line.push_str(&init_expr(&init, &pad));
             }
             line.push(';');
             out.push(line);
             Ok(())
         }
         Stmt::Assign { target, value } => {
-            let target = lvalue_text(target, body, table, blank_static_finals)?;
+            let target = lvalue_text(
+                target,
+                body,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             let value = expr_text(
                 value,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(value.ty),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
-            out.push(format!("{pad}{target} = {value};"));
+            out.push(format!("{pad}{target} = {};", init_expr(&value, &pad)));
             Ok(())
         }
         Stmt::CtorCall { target, args } => {
@@ -833,9 +880,12 @@ fn render_stmt(
                         arg,
                         &body.types,
                         Some(&body.vars),
+                        captures,
                         table,
                         &TypeRef::void(),
                         PREC_TERNARY,
+                        diags,
+                        method_index,
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -847,11 +897,14 @@ fn render_stmt(
                 expr,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &TypeRef::void(),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
-            out.push(format!("{pad}{value};"));
+            out.push(format!("{pad}{};", init_expr(&value, &pad)));
             Ok(())
         }
         Stmt::If { cond, then_, else_ } => {
@@ -859,9 +912,12 @@ fn render_stmt(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             out.push(format!("{pad}if ({cond}) {{"));
             render_stmt(
@@ -873,6 +929,7 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             if let Some(else_) = else_ {
                 out.push(format!("{pad}}} else {{"));
@@ -885,6 +942,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
             }
             out.push(format!("{pad}}}"));
@@ -899,9 +957,12 @@ fn render_stmt(
                 selector,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(selector.ty),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             out.push(format!("{pad}switch ({selector}) {{"));
             for case in cases {
@@ -921,6 +982,7 @@ fn render_stmt(
                         out,
                         diags,
                         method_index,
+                        captures,
                     )?;
                 }
                 if !case.falls_through && stmt_list_completes(&case.body) {
@@ -938,6 +1000,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
             }
             out.push(format!("{pad}}}"));
@@ -951,9 +1014,12 @@ fn render_stmt(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             out.push(format!("{pad}while ({cond}) {{"));
             render_stmt(
@@ -965,6 +1031,7 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             out.push(format!("{pad}}}"));
             Ok(())
@@ -983,14 +1050,18 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             let cond = expr_text(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             out.push(format!("{pad}}} while ({cond});"));
             Ok(())
@@ -1003,7 +1074,17 @@ fn render_stmt(
         } => {
             let init = init
                 .iter()
-                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .map(|stmt| {
+                    for_clause_text(
+                        stmt,
+                        body,
+                        table,
+                        blank_static_finals,
+                        diags,
+                        method_index,
+                        captures,
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?
                 .join(", ");
             let cond = match cond {
@@ -1011,15 +1092,28 @@ fn render_stmt(
                     cond,
                     &body.types,
                     Some(&body.vars),
+                    captures,
                     table,
                     &TypeRef::boolean(),
                     PREC_TERNARY,
+                    diags,
+                    method_index,
                 )?,
                 None => String::new(),
             };
             let update = update
                 .iter()
-                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .map(|stmt| {
+                    for_clause_text(
+                        stmt,
+                        body,
+                        table,
+                        blank_static_finals,
+                        diags,
+                        method_index,
+                        captures,
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?
                 .join(", ");
             out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
@@ -1032,6 +1126,7 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             out.push(format!("{pad}}}"));
             Ok(())
@@ -1047,9 +1142,12 @@ fn render_stmt(
                 iterable,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(iterable.ty),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             out.push(format!(
                 "{pad}for ({} {name} : {iterable}) {{",
@@ -1064,6 +1162,7 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             out.push(format!("{pad}}}"));
             Ok(())
@@ -1087,6 +1186,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
                 if let Some(line) = out.get_mut(start) {
                     let rest = line.trim_start_matches(&pad);
@@ -1103,6 +1203,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
                 out.push(format!("{pad}}}"));
             }
@@ -1134,11 +1235,14 @@ fn render_stmt(
                         value,
                         &body.types,
                         Some(&body.vars),
+                        captures,
                         table,
                         &TypeRef::void(),
                         PREC_TERNARY,
+                        diags,
+                        method_index,
                     )?;
-                    out.push(format!("{pad}return {text};"));
+                    out.push(format!("{pad}return {};", init_expr(&text, &pad)));
                 }
                 None => out.push(format!("{pad}return;")),
             }
@@ -1149,11 +1253,14 @@ fn render_stmt(
                 value,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &TypeRef::void(),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
-            out.push(format!("{pad}throw {text};"));
+            out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
             Ok(())
         }
         Stmt::Empty => Ok(()),
@@ -1184,11 +1291,15 @@ fn label_name(label: crate::ir::region::LabelId) -> String {
     format!("L{}", label.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn for_clause_text(
     stmt: &Stmt,
     body: &Body,
     table: &NameTable,
     blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<String, DiagError> {
     match stmt {
         Stmt::VarDecl { local, ty, init } => {
@@ -1199,9 +1310,12 @@ fn for_clause_text(
                     init,
                     &body.types,
                     Some(&body.vars),
+                    captures,
                     table,
                     &body.types.resolved(*ty),
                     PREC_TERNARY,
+                    diags,
+                    method_index,
                 )?;
                 text.push_str(" = ");
                 text.push_str(&value);
@@ -1209,14 +1323,25 @@ fn for_clause_text(
             Ok(text)
         }
         Stmt::Assign { target, value } => {
-            let target = lvalue_text(target, body, table, blank_static_finals)?;
+            let target = lvalue_text(
+                target,
+                body,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             let value = expr_text(
                 value,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(value.ty),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             Ok(format!("{target} = {value}"))
         }
@@ -1224,9 +1349,12 @@ fn for_clause_text(
             expr,
             &body.types,
             Some(&body.vars),
+            captures,
             table,
             &TypeRef::void(),
             PREC_TERNARY,
+            diags,
+            method_index,
         ),
         _ => Err(DiagError::new(
             Stage::Emit,
@@ -1236,11 +1364,15 @@ fn for_clause_text(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lvalue_text(
     target: &LValue,
     body: &Body,
     table: &NameTable,
     blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<String, DiagError> {
     match target {
         LValue::Local(local) => local_name(body, *local),
@@ -1266,9 +1398,12 @@ fn lvalue_text(
                 target,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(target.ty),
                 PREC_POSTFIX,
+                diags,
+                method_index,
             )?;
             Ok(format!("{target}.{name}"))
         }
@@ -1277,20 +1412,36 @@ fn lvalue_text(
                 array,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(array.ty),
                 PREC_POSTFIX,
+                diags,
+                method_index,
             )?;
             let index = expr_text(
                 index,
                 &body.types,
                 Some(&body.vars),
+                captures,
                 table,
                 &body.types.resolved(index.ty),
                 PREC_TERNARY,
+                diags,
+                method_index,
             )?;
             Ok(format!("{array}[{index}]"))
         }
+    }
+}
+
+/// Indent continuation lines of a possibly multi-line expression (block
+/// lambdas) to the statement's pad.
+fn init_expr(text: &str, pad: &str) -> String {
+    if text.contains('\n') {
+        text.replace('\n', &format!("\n{pad}"))
+    } else {
+        text.to_string()
     }
 }
 
@@ -1323,15 +1474,31 @@ const PREC_UNARY: u8 = 14;
 const PREC_POSTFIX: u8 = 15;
 const PREC_ATOM: u8 = 16;
 
+/// One captured lambda value: the expression lives in the enclosing body's
+/// type and variable space, the nested body stays self-contained.
+#[derive(Clone, Copy)]
+struct Capture<'a> {
+    expr: &'a Expr,
+    types: &'a TypeTable,
+    vars: Option<&'a VarTable>,
+}
+
+type CaptureMap<'a> = BTreeMap<LocalId, Capture<'a>>;
+
+#[allow(clippy::too_many_arguments)]
 fn expr_text(
     expr: &Expr,
     types: &TypeTable,
     vars: Option<&VarTable>,
+    captures: Option<&CaptureMap<'_>>,
     table: &NameTable,
     _expected: &TypeRef,
     min_precedence: u8,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
 ) -> Result<String, DiagError> {
-    let (text, precedence) = expr_text_inner(expr, types, vars, table)?;
+    let (text, precedence) =
+        expr_text_inner(expr, types, vars, captures, table, diags, method_index)?;
     if precedence < min_precedence {
         Ok(format!("({text})"))
     } else {
@@ -1339,14 +1506,28 @@ fn expr_text(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expr_text_inner(
     expr: &Expr,
     types: &TypeTable,
     vars: Option<&VarTable>,
+    captures: Option<&CaptureMap<'_>>,
     table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
 ) -> Result<(String, u8), DiagError> {
-    let child = |expr: &Expr, min: u8| -> Result<String, DiagError> {
-        expr_text(expr, types, vars, table, &types.resolved(expr.ty), min)
+    let child = |expr: &Expr, min: u8, diags: &mut Vec<DiagError>| -> Result<String, DiagError> {
+        expr_text(
+            expr,
+            types,
+            vars,
+            captures,
+            table,
+            &types.resolved(expr.ty),
+            min,
+            diags,
+            method_index,
+        )
     };
     match &expr.kind {
         ExprKind::Const(constant) => {
@@ -1360,6 +1541,17 @@ fn expr_text_inner(
             Ok((text, PREC_ATOM))
         }
         ExprKind::Local(local) => {
+            if let Some(capture) = captures.and_then(|map| map.get(local)) {
+                return expr_text_inner(
+                    capture.expr,
+                    capture.types,
+                    capture.vars,
+                    None,
+                    table,
+                    diags,
+                    method_index,
+                );
+            }
             if let Some(name) = vars
                 .and_then(|vars| vars.get(*local))
                 .and_then(|info| info.name.as_ref())
@@ -1393,13 +1585,13 @@ fn expr_text_inner(
                 let target = target
                     .as_ref()
                     .ok_or_else(|| internal("instance field read without a target"))?;
-                let text = child(target, PREC_POSTFIX)?;
+                let text = child(target, PREC_POSTFIX, diags)?;
                 Ok((format!("{text}.{name}"), PREC_POSTFIX))
             }
         }
         ExprKind::ArrayLoad { array, index } => {
-            let array = child(array, PREC_POSTFIX)?;
-            let index = child(index, PREC_TERNARY)?;
+            let array = child(array, PREC_POSTFIX, diags)?;
+            let index = child(index, PREC_TERNARY, diags)?;
             Ok((format!("{array}[{index}]"), PREC_POSTFIX))
         }
         ExprKind::Invoke {
@@ -1409,7 +1601,7 @@ fn expr_text_inner(
             args,
             ..
         } => {
-            if *kind == crate::ir::InvokeKind::Dynamic {
+            if matches!(kind, crate::ir::InvokeKind::Dynamic { .. }) {
                 return Err(DiagError::new(
                     Stage::Emit,
                     DiagCode::Unrepresentable,
@@ -1421,7 +1613,7 @@ fn expr_text_inner(
                     if let ExprKind::New(class) = &first.kind {
                         let rest = args[1..]
                             .iter()
-                            .map(|arg| child(arg, PREC_TERNARY))
+                            .map(|arg| child(arg, PREC_TERNARY, diags))
                             .collect::<Result<Vec<_>, _>>()?;
                         return Ok((
                             format!("new {}({})", table.class_name(class), rest.join(", ")),
@@ -1433,14 +1625,14 @@ fn expr_text_inner(
             if *kind == crate::ir::InvokeKind::Special && !table.is_root(owner) {
                 let rest = args[1..]
                     .iter()
-                    .map(|arg| child(arg, PREC_TERNARY))
+                    .map(|arg| child(arg, PREC_TERNARY, diags))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok((format!("super.{name}({})", rest.join(", ")), PREC_POSTFIX));
             }
             if *kind == crate::ir::InvokeKind::Static {
                 let args = args
                     .iter()
-                    .map(|arg| child(arg, PREC_TERNARY))
+                    .map(|arg| child(arg, PREC_TERNARY, diags))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok((
                     format!("{}.{}({})", table.class_name(owner), name, args.join(", ")),
@@ -1450,10 +1642,10 @@ fn expr_text_inner(
             let receiver = args
                 .first()
                 .ok_or_else(|| internal("instance invoke without a receiver"))?;
-            let receiver = child(receiver, PREC_POSTFIX)?;
+            let receiver = child(receiver, PREC_POSTFIX, diags)?;
             let rest = args[1..]
                 .iter()
-                .map(|arg| child(arg, PREC_TERNARY))
+                .map(|arg| child(arg, PREC_TERNARY, diags))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((
                 format!("{receiver}.{name}({})", rest.join(", ")),
@@ -1471,7 +1663,7 @@ fn expr_text_inner(
             let mut text = format!("new {}", table.type_name(base));
             for dim in dims {
                 text.push('[');
-                text.push_str(&child(dim, PREC_TERNARY)?);
+                text.push_str(&child(dim, PREC_TERNARY, diags)?);
                 text.push(']');
             }
             for _ in dims.len()..usize::from(rank) {
@@ -1480,17 +1672,17 @@ fn expr_text_inner(
             Ok((text, PREC_POSTFIX))
         }
         ExprKind::Cast { value, to } => {
-            let value = child(value, PREC_UNARY)?;
+            let value = child(value, PREC_UNARY, diags)?;
             Ok((format!("({}) {value}", table.type_name(to)), PREC_UNARY))
         }
         ExprKind::BinOp { op, lhs, rhs } => {
             let precedence = binop_precedence(*op);
-            let lhs = child(lhs, precedence)?;
-            let rhs = child(rhs, precedence.saturating_add(1))?;
+            let lhs = child(lhs, precedence, diags)?;
+            let rhs = child(rhs, precedence.saturating_add(1), diags)?;
             Ok((format!("{lhs} {} {rhs}", op.symbol()), precedence))
         }
         ExprKind::UnOp { op, value } => {
-            let value = child(value, PREC_UNARY)?;
+            let value = child(value, PREC_UNARY, diags)?;
             let symbol = match op {
                 UnOpKind::Neg => "-",
                 UnOpKind::Not => "!",
@@ -1498,22 +1690,144 @@ fn expr_text_inner(
             Ok((format!("{symbol}{value}"), PREC_UNARY))
         }
         ExprKind::InstanceOf { value, ty } => {
-            let value = child(value, PREC_REL)?;
+            let value = child(value, PREC_REL, diags)?;
             Ok((
                 format!("{value} instanceof {}", table.type_name(ty)),
                 PREC_REL,
             ))
         }
         ExprKind::Length(value) => {
-            let value = child(value, PREC_POSTFIX)?;
+            let value = child(value, PREC_POSTFIX, diags)?;
             Ok((format!("{value}.length"), PREC_POSTFIX))
         }
         ExprKind::Ternary { cond, then_, else_ } => {
-            let cond = child(cond, PREC_LOR)?;
-            let then_ = child(then_, PREC_TERNARY + 1)?;
-            let else_ = child(else_, PREC_TERNARY)?;
+            let cond = child(cond, PREC_LOR, diags)?;
+            let then_ = child(then_, PREC_TERNARY + 1, diags)?;
+            let else_ = child(else_, PREC_TERNARY, diags)?;
             Ok((format!("{cond} ? {then_} : {else_}"), PREC_TERNARY))
         }
+        ExprKind::Lambda {
+            params,
+            body,
+            captures: values,
+        } => render_lambda(
+            params,
+            body,
+            values,
+            types,
+            vars,
+            table,
+            diags,
+            method_index,
+        ),
+        ExprKind::MethodRef {
+            form,
+            owner,
+            name,
+            receiver,
+            ..
+        } => match form {
+            MethodRefForm::Type => {
+                Ok((format!("{}::{name}", table.class_name(owner)), PREC_POSTFIX))
+            }
+            MethodRefForm::Ctor => Ok((format!("{}::new", table.class_name(owner)), PREC_POSTFIX)),
+            MethodRefForm::Bound => {
+                let receiver = receiver
+                    .as_ref()
+                    .ok_or_else(|| internal("bound method reference without a receiver"))?;
+                Ok((
+                    format!("{}::{name}", child(receiver, PREC_POSTFIX, diags)?),
+                    PREC_POSTFIX,
+                ))
+            }
+            MethodRefForm::Super => Ok((format!("super::{name}"), PREC_POSTFIX)),
+        },
+    }
+}
+
+/// Render a lambda expression. Captured values are substituted by position:
+/// the nested body's `is_this`/`is_param` locals that are not SAM parameters
+/// correspond one-for-one, in slot order, to the enclosing capture list.
+#[allow(clippy::too_many_arguments)]
+fn render_lambda(
+    params: &[LocalId],
+    body: &Body,
+    values: &[Expr],
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    let mut captured: Vec<LocalId> = body
+        .vars
+        .vars
+        .iter()
+        .filter(|info| (info.is_param || info.is_this) && !params.contains(&info.local))
+        .map(|info| info.local)
+        .collect();
+    captured.sort_by_key(|local| local.slot);
+    if captured.len() != values.len() {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "lambda capture list does not match the nested body's locals",
+        )
+        .for_optional_method(method_index));
+    }
+    let mut map: CaptureMap<'_> = BTreeMap::new();
+    for (local, value) in captured.iter().zip(values.iter()) {
+        map.insert(
+            *local,
+            Capture {
+                expr: value,
+                types,
+                vars,
+            },
+        );
+    }
+    let params_text = params
+        .iter()
+        .map(|param| local_name(body, *param))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    if let Some(value) = expression_lambda_body(body) {
+        let text = expr_text(
+            value,
+            &body.types,
+            Some(&body.vars),
+            Some(&map),
+            table,
+            &body.types.resolved(value.ty),
+            PREC_TERNARY,
+            diags,
+            method_index,
+        )?;
+        return Ok((format!("({params_text}) -> {text}"), PREC_TERNARY));
+    }
+    let mut lines = Vec::new();
+    render_body_stmts(body, table, 0, &mut lines, diags, method_index, Some(&map))?;
+    let mut text = format!("({params_text}) -> {{\n");
+    for line in lines {
+        text.push_str("    ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push('}');
+    Ok((text, PREC_ATOM))
+}
+
+/// The expression lambda form: `Seq([Return(Some(e))])`, or a void SAM's
+/// `Seq([Expr(e)])` (ADR 0008 §7).
+fn expression_lambda_body(body: &Body) -> Option<&Expr> {
+    let Stmt::Seq(items) = &body.root else {
+        return None;
+    };
+    match items.as_slice() {
+        [Stmt::Return(Some(value))] | [Stmt::Expr(value)] => Some(value),
+        // A void SAM body keeps the JVM's trailing `return`.
+        [Stmt::Expr(value), Stmt::Return(None)] => Some(value),
+        _ => None,
     }
 }
 

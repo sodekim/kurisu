@@ -388,6 +388,12 @@ fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_uses_slot(cond, slot) || expr_uses_slot(then_, slot) || expr_uses_slot(else_, slot)
         }
+        ExprKind::Lambda { captures, .. } => {
+            captures.iter().any(|capture| expr_uses_slot(capture, slot))
+        }
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_uses_slot(receiver, slot)),
         ExprKind::Const(_) | ExprKind::New(_) => false,
     }
 }
@@ -559,6 +565,16 @@ fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(
             collect_expr_field_refs(then_, class, refs);
             collect_expr_field_refs(else_, class, refs);
         }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                collect_expr_field_refs(capture, class, refs);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                collect_expr_field_refs(receiver, class, refs);
+            }
+        }
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
     }
 }
@@ -647,7 +663,9 @@ fn zero_value(desc: &TypeRef) -> Constant {
         TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
         TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
         TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Unknown => Constant::Null,
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
     }
 }
 

@@ -46,6 +46,11 @@ impl NameTable {
                 }
                 text
             }
+            TypeRef::Intersection(parts) => parts
+                .iter()
+                .map(|part| self.type_name(part))
+                .collect::<Vec<_>>()
+                .join(" & "),
             TypeRef::Unknown => "Object".to_string(),
         }
     }

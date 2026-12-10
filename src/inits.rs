@@ -294,7 +294,9 @@ fn zero_value(desc: &TypeRef) -> Constant {
         TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
         TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
         TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Unknown => Constant::Null,
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
     }
 }
 
@@ -501,6 +503,12 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
                 || expr_calls_enum_api(then_, class)
                 || expr_calls_enum_api(else_, class)
         }
+        ExprKind::Lambda { captures, .. } => captures
+            .iter()
+            .any(|capture| expr_calls_enum_api(capture, class)),
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_calls_enum_api(receiver, class)),
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => false,
     }
 }
@@ -616,6 +624,8 @@ fn param_free(expr: &Expr) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             param_free(cond) && param_free(then_) && param_free(else_)
         }
+        ExprKind::Lambda { captures, .. } => captures.iter().all(param_free),
+        ExprKind::MethodRef { receiver, .. } => receiver.as_ref().is_none_or(|r| param_free(r)),
         ExprKind::Const(_) | ExprKind::New(_) => true,
     }
 }
