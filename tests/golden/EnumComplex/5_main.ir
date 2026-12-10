@@ -1,0 +1,24 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=9
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        fieldget virtual demo.EnumComplex.value : int  ty=int  bci=6
+          fieldget static demo.EnumComplex.ALPHA : demo.EnumComplex  ty=demo.EnumComplex  bci=3
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+        fieldget virtual demo.EnumComplex.value : int  ty=int  bci=18
+          fieldget static demo.EnumComplex.BETA : demo.EnumComplex  ty=demo.EnumComplex  bci=15
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=30
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+        fieldget static demo.EnumComplex.touched : int  ty=int  bci=27
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=33
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=42
+        local x1.0  ty=java.io.PrintStream  bci=33
+        invoke virtual demo.EnumComplex.doubled() -> int  ty=int  bci=39
+          fieldget static demo.EnumComplex.ALPHA : demo.EnumComplex  ty=demo.EnumComplex  bci=36
+    return

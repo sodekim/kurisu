@@ -350,7 +350,7 @@ pub struct VarInfo {
 - 数组创建不是 Java 的 StatementExpression（`new int[5];` 不可编译），死数组创建只能物化，不能进 `Stmt::Expr`；也不丢——它可能是方法里唯一的 `NegativeArraySizeException` / `OOME` 来源。
 - 内联与否走 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3，屏障是 `CALLS | WRITES | SYNC`。
 
-构造器头的落位是 `convert` 的第一步：`CtorHead` 降成 `Stmt::CtorCall` 并固定为构造器 body 的第一条语句，不参与 `(bci, ValueId)` 排序。`CtorHead` 只由 `lift` 填（构造器里首个以 `this`（slot 0）为接收者的 `invokespecial <init>`）；`lift` 在 body 提升之前先做一次受限的 head 扫描，使 body 提升失败时 head 仍可交给 `convert::ctor_stub`。`CtorTarget` 在 IR-A/IR-B 共用。
+构造器头的落位是 `convert` 的第一步：`CtorHead` 降成 `Stmt::CtorCall` 并固定为构造器 body 的第一条语句，不参与 `(bci, ValueId)` 排序。head 实参及其子树必须内联进 `CtorCall`，不得物化成声明在 head 之后的临时变量（Java 不允许 `super(...)` 之前有语句）；无法内联的实参使构造器不可表达。`CtorHead` 只由 `lift` 填（构造器里首个以 `this`（slot 0）为接收者的 `invokespecial <init>`）；`lift` 在 body 提升之前先做一次受限的 head 扫描，使 body 提升失败时 head 仍可交给 `convert::ctor_stub`。`CtorTarget` 在 IR-A/IR-B 共用。
 
 ### 3.6 有界复制与 `analysis::split`
 

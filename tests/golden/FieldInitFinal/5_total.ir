@@ -1,0 +1,19 @@
+body total () -> int access=-
+  seq
+    decl x1.0 : int
+      binop add  ty=int  bci=6
+        const 7  ty=int  bci=0
+        fieldget virtual demo.FieldInitFinal.a : int  ty=int  bci=3
+          local x0.0  ty=demo.FieldInitFinal  bci=2
+    return
+      binop add  ty=int  bci=24
+        binop add  ty=int  bci=19
+          binop add  ty=int  bci=14
+            local x1.0  ty=int  bci=6
+            invoke virtual java.lang.String.length() -> int  ty=int  bci=11
+              fieldget virtual demo.FieldInitFinal.label : java.lang.String  ty=java.lang.String  bci=8
+                local x0.0  ty=demo.FieldInitFinal  bci=7
+          fieldget virtual demo.FieldInitFinal.computed : int  ty=int  bci=16
+            local x0.0  ty=demo.FieldInitFinal  bci=15
+        fieldget virtual demo.FieldInitFinal.partial : int  ty=int  bci=21
+          local x0.0  ty=demo.FieldInitFinal  bci=20

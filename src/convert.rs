@@ -1,6 +1,6 @@
 //! IR-A -> IR-B. The only A->B conversion point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
@@ -70,9 +70,13 @@ pub(crate) fn convert(
 
 /// Placeholder constructor body: `super()/this()` plus a driver-appended
 /// throw. Only zero-argument heads are representable without the value graph
-/// from the failed lift; non-empty heads are a class-level failure.
-pub(crate) fn ctor_stub(head: &CtorHead) -> Result<Body, DiagError> {
-    if !head.args.is_empty() {
+/// from the failed lift; non-empty heads are a class-level failure, except for
+/// enum heads, which `inits` removes or reduces to `super()`.
+pub(crate) fn ctor_stub(head: &CtorHead, enum_class: bool) -> Result<Body, DiagError> {
+    // An enum head is `super(Enum.<init>(String,int))`; `inits` removes it
+    // (simple enum) or replaces it with `super()` (complex enum), so the
+    // placeholder never needs to render its arguments.
+    if !head.args.is_empty() && !enum_class {
         return Err(DiagError::new(
             Stage::Convert,
             DiagCode::CtorUnrepresentable,
@@ -89,6 +93,48 @@ pub(crate) fn ctor_stub(head: &CtorHead) -> Result<Body, DiagError> {
     })
 }
 
+/// Placeholder constructor body built from the recovered value graph, so a
+/// rejected body still prints its real `super(...)`/`this(...)` arguments.
+pub(crate) fn ctor_stub_from_values(
+    head: &CtorHead,
+    values: &ValueArena,
+    types: &TypeTable,
+    vars: &VarTable,
+) -> Result<Body, DiagError> {
+    let cfg = Cfg {
+        blocks: Vec::new(),
+        handlers: Vec::new(),
+        entry: BlockId(0),
+        exit: BlockId(0),
+    };
+    let converter = Converter::new(&cfg, values, types, vars, Some(head));
+    let args = head
+        .args
+        .iter()
+        .map(|value| converter.expr(*value))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Body {
+        root: Stmt::Seq(vec![Stmt::CtorCall {
+            target: head.target,
+            args,
+        }]),
+        types: converter.types,
+        vars: converter.vars,
+    })
+}
+
+fn is_expression_op(op: &ValueOp) -> bool {
+    !matches!(
+        op,
+        ValueOp::Phi(_)
+            | ValueOp::LocalPut(_)
+            | ValueOp::FieldPut { .. }
+            | ValueOp::ArrayStore
+            | ValueOp::MonitorEnter
+            | ValueOp::MonitorExit
+    )
+}
+
 struct Converter<'a> {
     cfg: &'a Cfg,
     values: &'a ValueArena,
@@ -100,6 +146,10 @@ struct Converter<'a> {
     temps: Vec<Option<LocalId>>,
     stores: BTreeMap<u16, Vec<u32>>,
     barriers: Vec<(u32, u32)>,
+    /// Values reachable from the constructor head. They must render inside the
+    /// `super(...)`/`this(...)` call, so they may never be materialized into a
+    /// temporary declared after the head.
+    head_values: BTreeSet<ValueId>,
     next_temp_slot: u16,
 }
 
@@ -132,9 +182,25 @@ impl<'a> Converter<'a> {
                 _ => {}
             }
         }
+        let mut head_values = BTreeSet::new();
         if let Some(head) = ctor_head {
             for arg in &head.args {
-                push_use(&mut use_bcis, *arg, 0);
+                // The head is evaluated before any body statement, so the head
+                // use sits at the value's own definition point.
+                let bci = values.get(*arg).map(|value| value.bci).unwrap_or(0);
+                push_use(&mut use_bcis, *arg, bci);
+            }
+            let mut stack = head.args.clone();
+            while let Some(id) = stack.pop() {
+                if !head_values.insert(id) {
+                    continue;
+                }
+                if let Some(value) = values.get(id) {
+                    stack.extend(value.args.iter().copied());
+                    if let ValueOp::Phi(args) = &value.op {
+                        stack.extend(args.iter().map(|(_, arg)| *arg));
+                    }
+                }
             }
         }
         let mut stores: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
@@ -170,6 +236,7 @@ impl<'a> Converter<'a> {
             temps: vec![None; values.values.len()],
             stores,
             barriers,
+            head_values,
             next_temp_slot,
         }
     }
@@ -178,7 +245,13 @@ impl<'a> Converter<'a> {
         for id in 0..self.values.values.len() {
             let value = &self.values.values[id];
             let uses = self.uses.get(id).copied().unwrap_or(0);
+            let head_value =
+                self.head_values.contains(&ValueId(id as u32)) && is_expression_op(&value.op);
             let plan = match &value.op {
+                // A head argument is printed inside the `super(...)` call; a
+                // temporary for it would have to be declared before the head,
+                // which Java does not allow.
+                _ if head_value => Plan::Inline,
                 ValueOp::Phi(_) => {
                     if uses == 0 {
                         Plan::Drop

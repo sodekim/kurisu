@@ -10,7 +10,7 @@ use crate::inits;
 use crate::ir::body::Body;
 use crate::ir::cfg::Cfg;
 use crate::ir::region::RegionArena;
-use crate::ir::table::TypeTable;
+use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::value::ValueArena;
 use crate::lambda;
 use crate::lift;
@@ -155,6 +155,12 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
         match lift::lift(&class, method, &opts.budget) {
             Ok(lifted) => {
                 collect_stage_diags(index, lifted.diags.clone(), &mut collected);
+                if &*method.name == "<init>"
+                    && !is_object_ctor(&class, method)
+                    && lifted.ctor_head.is_none()
+                {
+                    return Err(ctor_failure(&class));
+                }
                 let mut cfg = lifted.cfg;
                 if let Err(error) = nest::lower(&mut cfg, &nest) {
                     stub_method(
@@ -164,6 +170,10 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         error.code,
                         error.bci,
                         error.message,
+                        lifted.ctor_head.as_ref(),
+                        &lifted.values,
+                        &lifted.types,
+                        &lifted.vars,
                         &mut bodies,
                         &mut stubs,
                         &mut stats,
@@ -181,6 +191,10 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             error.code,
                             error.bci,
                             error.message,
+                            lifted.ctor_head.as_ref(),
+                            &lifted.values,
+                            &lifted.types,
+                            &lifted.vars,
                             &mut bodies,
                             &mut stubs,
                             &mut stats,
@@ -197,6 +211,10 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         error.code,
                         error.bci,
                         error.message,
+                        lifted.ctor_head.as_ref(),
+                        &lifted.values,
+                        &lifted.types,
+                        &lifted.vars,
                         &mut bodies,
                         &mut stubs,
                         &mut stats,
@@ -245,7 +263,13 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 .ctor_head
                                 .as_ref()
                                 .ok_or_else(|| ctor_failure(&class))?;
-                            let body = convert::ctor_stub(head)?;
+                            let mut body = convert::ctor_stub_from_values(
+                                head,
+                                &lifted.values,
+                                &lifted.types,
+                                &lifted.vars,
+                            )?;
+                            passes::name_stub(&mut body, &class);
                             bodies[index] = Some(body);
                             stubs[index] = Some(error.code);
                             stats[index] = Some(StructureStats::default());
@@ -257,6 +281,10 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 error.code,
                                 error.bci,
                                 error.message,
+                                lifted.ctor_head.as_ref(),
+                                &lifted.values,
+                                &lifted.types,
+                                &lifted.vars,
                                 &mut bodies,
                                 &mut stubs,
                                 &mut stats,
@@ -279,7 +307,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         .ctor_head
                         .as_ref()
                         .ok_or_else(|| ctor_failure(&class))?;
-                    let body = convert::ctor_stub(head)?;
+                    let body = convert::ctor_stub(head, is_enum_class(&class))?;
                     bodies[index] = Some(body);
                     stubs[index] = Some(error.code);
                     stats[index] = Some(StructureStats::default());
@@ -341,6 +369,10 @@ fn stub_method(
     code: DiagCode,
     bci: Option<u32>,
     message: String,
+    head: Option<&crate::ir::CtorHead>,
+    values: &ValueArena,
+    types: &TypeTable,
+    vars: &VarTable,
     bodies: &mut [Option<Body>],
     stubs: &mut [Option<DiagCode>],
     stats: &mut [Option<StructureStats>],
@@ -349,6 +381,12 @@ fn stub_method(
     if &*method.name == "<init>" && !is_object_ctor(class, method) {
         // A constructor body that failed after a head needs the head to stay
         // compilable; without one the class is not expressible.
+        let Some(head) = head else {
+            return Err(ctor_failure(class));
+        };
+        let mut body = convert::ctor_stub_from_values(head, values, types, vars)?;
+        passes::name_stub(&mut body, class);
+        bodies[index] = Some(body);
         stubs[index] = Some(code);
         stats[index] = Some(StructureStats::default());
         collected.push((
@@ -380,6 +418,13 @@ fn is_dropped_synthetic(method: &MethodInfo) -> bool {
     }
     let name = &*method.name;
     name.starts_with("access$") || name.starts_with("lambda$") || name == "$deserializeLambda$"
+}
+
+fn is_enum_class(class: &ClassFile) -> bool {
+    class
+        .super_class
+        .as_ref()
+        .is_some_and(|super_| super_.as_str() == "java/lang/Enum")
 }
 
 fn is_object_ctor(class: &ClassFile, method: &MethodInfo) -> bool {
