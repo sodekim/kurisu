@@ -165,6 +165,8 @@ impl EffectMask {
 | `Length` | `[array]` |
 | `Phi` | `[]`（参数在 `ValueOp::Phi` 内） |
 
+> 已知缺口：`NewArray`、`FieldPut` / `ArrayStore`、monitor 指令没有对应的 `ValueOp`，而 `convert` 只读 `Region` + `ValueArena`。这些节点与 convert 规则由 [IR-A 写操作、数组创建与 monitor 节点补洞](https://github.com/sodekim/kurisu/issues/20) 补齐；输出层只依赖 IR-B 的 `ExprKind::NewArray`。
+
 ### 3.3 类型与局部变量
 
 ```rust
@@ -386,16 +388,23 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     New(ClassRef),
+    NewArray { elem: TypeRef, dims: Vec<Expr> },
     Cast { value: Box<Expr>, to: TypeRef },
     BinOp { op: BinOpKind, lhs: Box<Expr>, rhs: Box<Expr> },
     UnOp { op: UnOpKind, value: Box<Expr> },
-    InstanceOf { value: Box<Expr>, ty: ClassRef },
+    InstanceOf { value: Box<Expr>, ty: TypeRef },
     Length(Box<Expr>),
     Ternary { cond: Box<Expr>, then_: Box<Expr>, else_: Box<Expr> },
 }
 ```
 
 `Expr` 是嵌套树，不是 arena。`convert` 负责从 `ValueArena` 内联或物化临时变量；物化后的临时变量是 `ExprKind::Local(LocalId)`，由 `VarDecl`/`Assign` 定义。
+
+`NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
+
+`Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`；`MethodType` / `MethodHandle` 归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+
+`Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。
 
 ### 5.3 BlockResult
 
@@ -761,6 +770,7 @@ body sumTo (int) -> int access=static
 ## 9. 变更规则
 
 - 先改本文件，再改代码；不兼容的形状变更新增 ADR。
+- 输出层（`Unit`、`prepare`、`emit`、名字解析、渲染表）以 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) 为准；IR-B 的类级根是 `Unit`，方法体仍是 `Body`。
 - 新增 `Stmt`/`Expr`/`ValueOp` 变体必须同时更新 emit、passes 与 dump。
 - dump 行格式或诊断行格式的变更，先改 §7/§8，再改代码与 golden；改了格式必须在 PR 里说明是格式变更还是语义变更。
 - 新增 `DiagCode` 必须同时更新 §7 的枚举与 §7.2 的退出码归属。

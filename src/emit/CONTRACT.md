@@ -1,0 +1,282 @@
+# 输出层契约
+
+本文件是 kurisu 输出层的施工入口。它定义 **`ir::Unit`**（IR-B 的类级根）、`emit::prepare` 的组装规则、`emit::emit` 的名字解析与渲染规则、失败与降级。形状变更先改本文件，再改代码；架构取舍见 [`docs/adr/0004-emit-output-layer.md`](../../docs/adr/0004-emit-output-layer.md)。
+
+IR-A/IR-B 的方法体形状仍以 [`src/ir/CONTRACT.md`](../ir/CONTRACT.md) 为准；本文件只补类级输出单元与语法渲染。
+
+## 1. 模块与入口
+
+`emit` 是唯一的语法输出点：
+
+```text
+model::ClassFile + [Option<Body>]
+  └─ emit::prepare ──► Unit
+       └─ emit::emit(&Unit, &dyn Ctx) ──► EmitOutput
+```
+
+```rust
+pub fn prepare(class: &model::ClassFile, bodies: &[Option<Body>]) -> Result<Unit, DiagError>;
+pub fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError>;
+pub fn file_name(unit: &Unit) -> String;
+```
+
+- `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。
+- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、嵌套展开。它不打印。
+- `emit` 只读 `Unit` 与 `Ctx`，不读 `model::ClassFile`、不读字节码。
+- `file_name` 返回 `format!("{}.java", <root.name 的简单名>)`；目录由 CLI 按 `package` 决定，不在 emit 内。
+- 模块依赖图不变：`emit ──► ir + model`。
+
+## 2. Unit
+
+```rust
+pub struct Unit {
+    pub package: Option<Arc<str>>,
+    pub root: ClassDecl,
+    pub diags: Vec<DiagError>,      // 组装期非致命诊断，emit 合并进 EmitOutput
+}
+
+pub struct ClassDecl {
+    pub name: ClassRef,              // 二进制名，嵌套类含 `$`
+    pub flags: AccessFlags,
+    pub super_: Option<ClassRef>,
+    pub interfaces: Vec<ClassRef>,
+    pub signature: Option<SignatureRef>,
+    pub fields: Vec<FieldDecl>,
+    pub methods: Vec<MethodDecl>,
+    pub static_init: Option<Body>,
+    pub inner: Vec<ClassDecl>,
+}
+
+pub struct FieldDecl {
+    pub info: Arc<FieldInfo>,        // 不含 CodeView；含 flags、name、desc、signature、constant_value
+}
+
+pub struct MethodDecl {
+    pub id: MethodId,
+    pub info: Arc<MethodInfo>,       // 不含 CodeView；含 flags、name、desc、signature
+    pub body: Option<Body>,
+}
+
+pub struct MethodId(pub u16);        // classfile 方法表索引
+```
+
+- `root` 是输入类；`inner` 只装**要输出的嵌套成员类**，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
+- `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`），源码名由 `emit` 的名字解析按 `Ctx::enclosing` 展开。
+- `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序。
+- `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
+- `MethodDecl.body == None` 只允许 abstract/native；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
+
+## 3. prepare
+
+### 3.1 成员过滤
+
+`prepare` 只把「要输出」的成员放进 `Unit`：
+
+| 输入 | 处理 |
+| --- | --- |
+| `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法 | 丢弃 |
+| `access$...` 合成访问器 | 丢弃（按 `ACC_SYNTHETIC` 判定） |
+| `$VALUES` 字段、`values()` / `valueOf()` 方法 | 简单枚举丢弃；复杂枚举降级时同规则（见 §5.4） |
+| `<clinit>` | 转 `static_init`，不进入 `methods` |
+| `<init>` | 进入 `methods`，标记为构造器；emit 用 `root`/所属 `ClassDecl` 的简单名渲染 |
+| `ACC_SYNTHETIC` 字段 | 默认丢弃；`$SwitchMap` / `$assertionsDisabled` 等被 desugared 形态引用的字段保留（`<clinit>` 赋值同步保留）；`this$0` 由 [#10](https://github.com/sodekim/kurisu/issues/10) 的嵌套类还原处理 |
+| `ACC_SYNTHETIC` 类 | 不进入 `inner`；根类为 synthetic 时 `EmitFailed` |
+
+私有/包级成员是否输出由 v0.1 规格定；`Unit` 不区分可见性，`emit` 也不做二次可见性过滤。
+
+### 3.2 字段初值
+
+- `FieldInfo.constant_value` 存在时，字段声明写该常量作为初值。
+- 接口字段必须有初值；缺 `ConstantValue` 时补零值/`null` 并记 `Unrepresentable`。
+- 其余静态初始化留在 `static_init`；实例初始化留在构造器体，`prepare` 不搬。
+- 静态 `final` 字段既无 `ConstantValue` 又无 `static_init` 赋值时，补零值/`null` 并记 `Unrepresentable`。
+
+### 3.3 嵌套类
+
+`inner` 从本类的 `InnerClasses` 属性取 `outer_class_info == this && inner_name.is_some()` 的成员类；`inner_name.is_none()`（匿名类）不进入 `inner`。局部类不在 `InnerClasses` 的成员位置，不输出。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
+
+## 4. 名字解析
+
+### 4.1 两遍
+
+`emit` 先遍历 `Unit` 收集所有类型引用（`ClassRef`、`TypeRef`、`Signature` 内的类型、`Constant::Class`），建 `NameTable`，再打印。`NameTable` 是纯函数，输入只有 `Unit` + `Ctx`。
+
+### 4.2 源码名
+
+- `ClassRef` 的二进制名 `a/b/Outer$Inner` → 包 `a.b`、源码名 `Outer.Inner`。
+- `$` 展开优先走 `Ctx::enclosing` 递归到顶层；`Ctx` 返回 `None` 时按 `$` 启发式拆分，每段必须是合法 Java 标识符；仍失败则保留二进制名并记 `Unrepresentable`。
+- `inner_name` 为 `None` 的匿名类不作源码名；若出现在签名中，类级 `EmitFailed`。
+- 名字真含 `$` 的顶层类误拆是已知风险；`Ctx` 有 `InnerClasses` 时不走启发式。
+
+### 4.3 import
+
+- 不 import：`java.lang.*`、当前包类型、本类及其嵌套类。
+- 其余被引用类型各生成一条单类型 import；嵌套类型 import 完整源码名（`import java.util.Map.Entry;`），正文用 `Entry`。
+- 简单名分桶；桶内出现多个不同 FQN，或与本类/嵌套类简单名冲突 → 该桶**全部**用 FQN、不 import。宁可多写前缀，不冒歧义。
+- 不生成 `import static`；静态成员一律 `Owner.member`。
+- 不生成通配符 import。
+- import 按 FQN 字典序输出；`package` 与 import 组之间、import 组与类之间各一个空行。
+- 默认包：本类在默认包、引用命名包 → FQN（合法）；本类在命名包、引用默认包类 → 类级引用 `EmitFailed`，仅方法体引用则该方法降级。
+
+### 4.4 标识符
+
+- 合法 Java 8 标识符（含 Unicode 字母、`$`、`_`）直接输出；Java 8 关键字不能作名字。
+- 成员名/类型名非法或撞关键字 → 不偷偷改名，类级 `EmitFailed`（改名会改变二进制契约）。
+- 局部变量名非法 → 该方法降级 + `Unrepresentable`。
+- `VarTable.name` 缺失时按 `LocalId` 生成确定性 fallback：`this`、参数 `argN`（按参数序号）、局部 `varN`（按 `(slot, version)` 升序）；方法作用域内冲突追加 `_2`、`_3`。命名 pass 给的名字优先。
+- 变量名与类型名没有命名空间冲突，不需要为避让类型而改名。
+
+## 5. 渲染
+
+### 5.1 类型
+
+- `TypeRef` 渲染：基本类型、类、数组。类名走 §4 的 `NameTable`。
+- 声明处的泛型打印优先用 `TypeVar.signature` / `FieldInfo.signature` / `MethodInfo.signature` / `ClassDecl.signature`；`TypeVar.resolved` 始终是擦除类型，`TypeRef::Parameterized` 不得出现在 `resolved`/`lower`/`upper`，emit 遇到时回退 raw 并记 `Unrepresentable`。`SignatureRef` 由 `model` 拥有，`ir` 不解析签名（见 [#8](https://github.com/sodekim/kurisu/issues/8)）。
+- `Signature` 存在时渲染完整类型语法：类型参数（含 `T extends A & B` 多边界）、类型变量、参数化类型、`?` / `? extends` / `? super`、数组、嵌套类型、varargs（`ACC_VARARGS` + 描述符）、泛型 `throws`。
+- `Signature` 解析失败或与描述符参数个数对不上 → 回退描述符（擦除），记 `Unrepresentable`（非致命）。
+- 不渲染 `TYPE_USE` 类型注解；不还原 diamond；`new` 表达式不还原类型实参，输出 raw。
+- 通配符与类型变量的 `Signature` 内嵌 `$` 同样走 §4.2 的嵌套展开。
+
+### 5.2 修饰符
+
+显式输出所有 flag；隐含修饰符不省略。
+
+| 声明 | 关键字 |
+| --- | --- |
+| 顶层类 | `public` / `final` / `abstract` |
+| 嵌套成员类 | 另加 `private` / `protected` / `static` |
+| `interface` | 关键字替代 `abstract`；`extends` 来自 `interfaces` |
+| `enum` | 关键字替代 `final`/`abstract`；隐式 `extends java.lang.Enum` 不输出 |
+| `@interface` | 关键字替代 `interface`/`abstract`；隐式 `extends java.lang.annotation.Annotation` 不输出 |
+| 字段 | `public` / `protected` / `private` / `static` / `final` / `transient` / `volatile` |
+| 接口字段 | 显式 `public static final` |
+| 枚举常量 | 不加 `static final`；简单枚举按 `CONST` 渲染（复杂枚举走 §5.4 降级） |
+| 方法 | `public` / `protected` / `private` / `static` / `final` / `abstract` / `synchronized` / `native` / `strictfp` |
+| 接口方法 | 显式 `public` + `abstract` / `default` / `static` |
+| 构造器 | `public` / `protected` / `private` / `strictfp`；无返回类型 |
+
+- `ACC_SUPER` 不输出；`ACC_SYNTHETIC` / `ACC_BRIDGE` 已在 `prepare` 过滤。
+- `ACC_VARARGS` → 最后一个参数渲染 `Type... name`。
+- `final + abstract`、`abstract + static`（类）、构造器带 `static`/`final`/`abstract`/`native`/`synchronized` → `EmitFailed`。
+- Java 9+ 的 `private` 接口方法在 Java 8 不可表达 → `EmitFailed`。
+- `abstract` / `native` 方法无体；其余方法必须有体，缺体 → 降级 + `Unrepresentable`。
+
+### 5.3 声明
+
+- `class`：`[修饰符] class Name[<TypeParams>] [extends Super] [implements A, B] { ... }`；`java.lang.Object` 不写 `extends`。
+- `interface`：`[修饰符] interface Name[<TypeParams>] [extends A, B] { ... }`；`super_ == Object` 不输出，`interfaces` 用 `extends`。
+- `enum`：`[修饰符] enum Name [implements ...] { CONST1, CONST2; ... }`；隐式 `extends java.lang.Enum` 不输出；`values()` / `valueOf()` / `$VALUES` 已过滤。
+- `@interface`：`[修饰符] @interface Name { Type element(); }`；隐式 `extends Annotation` 不输出；v0.1 忽略 `AnnotationDefault`，元素输出为必填。
+- 构造器：`Name(params) [throws ...] { ... }`；首条语句可以是 `super(...)` / `this(...)`。
+- 嵌套类：按 `inner` 递归输出在所属类体内；`static` 按 `ClassFlags` 输出。
+- 字段：`[修饰符] Type name [= Constant];`；接口字段的常量必须存在。
+- 方法：`[修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`ReturnType` 为 `void` 时不写 `return` 值。
+- `static_init`：`static { ... }`。
+
+### 5.4 枚举
+
+- 「简单枚举」：枚举常量**不带参数**，且 `<clinit>` 只包含枚举常量的 `new` + `putstatic` 与 `$VALUES` 组装，没有其他静态初始化 → 输出 `enum` 语法，过滤 `$VALUES`、`values()`、`valueOf()` 与整个 `<clinit>`。
+- 「复杂枚举」：枚举常量带参数、`<clinit>` 含其他静态初始化、或有抽象方法 → 降级为 `final class`：
+  - 枚举常量字段改为 `public static final Name CONST;`（无初值），`<clinit>` 作为 `static {}` 输出；
+  - 构造器首条 `super(Enum)` 调用替换为 `super()`；
+  - `name()` / `ordinal()` / `values()` / `valueOf()` 及其他 `Enum` 专有 API 的调用点所在方法降级为 `throw` + `Unrepresentable`；
+  - 签名（字段/方法/父类/接口）引用 `java.lang.Enum` 或 `Enum<...>` 时类级 `EmitFailed`。
+- 降级后不再继承 `java.lang.Enum`，`name()`/`ordinal()`/`switch` 语义会丢；这是有意的可编译优先降级，语义由验证层记账。
+
+### 5.5 语句
+
+| `Stmt` | 输出 |
+| --- | --- |
+| `Seq` | 逐条，按缩进 |
+| `Block { label, stmts }` | `label: { ... }` 或 `{ ... }` |
+| `VarDecl` | `Type name [= init];` |
+| `Assign { target, op: None }` | `target = value;` |
+| `Assign { target, op: Some }` | `target op= value;` |
+| `Expr` | `expr;` |
+| `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级 + `Unrepresentable` |
+| `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
+| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;` |
+| `Try` | `try { ... } catch (Type e) { ... } finally { ... }` |
+| `Labeled` | `label: { ... }` 或 `label: while (...) ...` |
+| `Break` / `Continue` | `break [label];` / `continue [label];` |
+| `Return` | `return [expr];` |
+| `Throw` | `throw expr;` |
+| `Synchronized` | `synchronized (lock) { ... }` |
+| `Empty` | 空语句，不输出 |
+
+`Stmt::Switch` 的 key 是 `i32`；Java 8 的 String switch 由 [#8](https://github.com/sodekim/kurisu/issues/8) 的糖降级为 `equals` 的 `if/else` 链，不进入 `Switch`。
+
+### 5.6 表达式
+
+| `ExprKind` | 输出 |
+| --- | --- |
+| `Const` | §5.7 |
+| `Local` | `NameTable` 的变量名 |
+| `FieldGet` | `owner.name` / `name`（static 无 target） |
+| `ArrayLoad` | `array[index]` |
+| `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
+| `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
+| `NewArray` | `new elem[dims...]`（见下） |
+| `Cast` | `(Type) value`；`value` 是 cast 优先级以下时加括号 |
+| `BinOp` / `UnOp` | 按优先级与结合性最小括号；不确定时多一组括号 |
+| `InstanceOf` | `value instanceof Type` |
+| `Length` | `array.length` |
+| `Ternary` | `cond ? then : else`，嵌套时加括号 |
+
+- `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；`super(...)` / `this(...)` 只在构造器首条语句位置渲染；其余 `Invoke(Special)` → `target.m(args)`。
+- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 只要求 `dims.len() == rank` 的全给定形态。
+- `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
+- 匿名类 `New` + 匿名体不在 v0.1，降级/失败，归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+
+### 5.7 字面量
+
+- 字符串：`StringBytes` 按 CESU-8 解码为 UTF-16 code unit 序列（代理对各段合并）；转义 `\"`、`\\`、`\n`、`\r`、`\t`、`\b`、`\f`，其余 `< 0x20` 或 `> 0x7E` 用 `\uXXXX`（固定 4 位小写 hex）。禁止 `\u000a` / `\u000d` / `\u005c`。未配对代理照常 `\uXXXX`。解码失败回退 `null` + `Unrepresentable`。
+- `char`：单引号 + 同样的转义集。
+- `int`：十进制；`long` 加 `L`。`Long.MIN_VALUE` 输出 `-9223372036854775808L`。
+- `float` / `double`：十进制 + `f`/`d` 后缀；`NaN`、`Infinity` 输出 `Float.NaN` / `Double.POSITIVE_INFINITY` 等；负零输出 `-0.0` / `-0.0f`。
+- `boolean` / `null` 直出。
+- `Class(TypeRef)`：`Foo.class` / `String[].class` / `int.class`。
+- `MethodType` / `MethodHandle` 常量不在 v0.1，降级/失败，归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+
+### 5.8 格式
+
+- UTF-8 无 BOM；LF；4 空格缩进、无 tab；K&R 大括号。
+- 每语句一行；不折行，长行允许。
+- 类成员之间一个空行；方法体内不加空行。
+- `package` 与 import 组之间、import 组与类之间各一个空行。
+- 无尾随空格；文件末尾恰好一个 LF。
+- 成员顺序保持 classfile 顺序；`static_init` 在字段之后、方法之前。
+- 让步链：**可重编译 > 语义等价 > 可读 > 格式**。任何格式规则与可编译冲突时，可编译优先。
+
+## 6. 失败与降级
+
+```rust
+pub struct EmitOutput {
+    pub source: String,
+    pub diags: Vec<DiagError>,
+}
+```
+
+- **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、局部名非法、`NewArray` 形态不支持、`InstanceOf` 基本类型。
+- **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
+- `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
+- 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
+
+## 7. 不变量
+
+1. `emit` 只读 `Unit` 与 `Ctx`；不读 `model::ClassFile`、不读字节码、不查 classpath。
+2. 确定性：同一 `Unit` + `Ctx` 两次输出逐字节相同；不输出时间戳、绝对路径、哈希序。
+3. 两遍：先建 `NameTable`，再打印；import 集合只由 `NameTable` 决定。
+4. 输出是合法 UTF-8；文件末尾恰好一个 LF。
+5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。
+6. `Unit` 的成员顺序是 classfile 顺序；`emit` 不重排。
+7. `emit` 不做命名算法；`VarTable.name` 缺失只按 §4.4 fallback，不做可读性推断。
+
+## 8. 变更规则
+
+- 先改本文件，再改代码；输出层形状或渲染范围的变更需要新的 ADR。
+- 新增 `Stmt` / `ExprKind` 变体必须同时更新本文件的渲染表、`emit` 与 dump。
+- `prepare` 的过滤规则变化必须同步更新 golden 与 `Unit` 的 dump 期望。
+- 新增 Java 语法（Java 9+）不在本契约内；`source_level` 固定 52。
