@@ -3,11 +3,23 @@
 use std::collections::BTreeMap;
 
 use crate::diag::{DiagCode, DiagError, Stage};
-use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
+use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt, SwitchCase};
 use crate::ir::cfg::{BlockId, Cfg, Term};
-use crate::ir::region::{Region, RegionArena};
+use crate::ir::region::{Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
 use crate::ir::value::{CtorHead, EffectMask, LocalId, Value, ValueArena, ValueId, ValueOp};
+
+/// One emitted `case` group: keys sharing a case body, ordered by target
+/// `start_pc` (§4.2 #6). `entry` is `None` for a `Break` leaf (empty case that
+/// jumps straight to the follow).
+struct SwitchGroup {
+    start_pc: u32,
+    order_id: u32,
+    region: RegionId,
+    keys: Vec<i32>,
+    entry: Option<BlockId>,
+    is_default: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Plan {
@@ -126,7 +138,8 @@ impl<'a> Converter<'a> {
             match &block.term {
                 Term::Return(Some(value))
                 | Term::Throw(value)
-                | Term::Branch { cond: value, .. } => {
+                | Term::Branch { cond: value, .. }
+                | Term::Switch { key: value, .. } => {
                     push_use(&mut use_bcis, *value, block.end_pc);
                 }
                 _ => {}
@@ -429,6 +442,16 @@ impl<'a> Converter<'a> {
                 else_,
                 follow: _,
             } => self.emit_if(*branch, *then_, *else_, arena, out),
+            Region::Switch {
+                header,
+                cases,
+                default,
+                follow,
+            } => self.emit_switch(*header, cases, default, follow, arena, out),
+            // Only an empty switch case is a `Break` leaf so far: control
+            // leaves the innermost switch, which the emitted `break;` of a
+            // non-falling case body already expresses.
+            Region::Break(_) => Ok(()),
             Region::Return(value) => {
                 let expr = match value {
                     Some(value) => Some(self.expr(*value)?),
@@ -497,6 +520,131 @@ impl<'a> Converter<'a> {
         Ok(())
     }
 
+    /// `Region::Switch` -> `Stmt::Switch`. Case bodies are ordered by target
+    /// `start_pc` (IR contract §4.2 invariant 6); keys sharing one body merge
+    /// into one `SwitchCase`; a `Break` leaf is an empty case. The default
+    /// body keeps its bytecode position: it is a group with `is_default` when
+    /// it sits between case groups or shares a case body, and
+    /// `Stmt::Switch.default` only when it is the last group and has no keys.
+    fn emit_switch(
+        &mut self,
+        header: BlockId,
+        cases: &[(i32, RegionId)],
+        default: &Option<RegionId>,
+        follow: &Option<BlockId>,
+        arena: &RegionArena,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        let block = self
+            .cfg
+            .block(header)
+            .ok_or_else(|| internal("missing switch header block"))?;
+        let Term::Switch { key, .. } = block.term.clone() else {
+            return Err(internal("switch region does not start at a switch"));
+        };
+        self.emit_block_values(header, out)?;
+        self.emit_edge_assignments(header, out)?;
+        let selector = self.expr(key)?;
+
+        let mut grouped: BTreeMap<RegionId, Vec<i32>> = BTreeMap::new();
+        for (case, region) in cases {
+            grouped.entry(*region).or_default().push(*case);
+        }
+        if let Some(default) = default {
+            grouped.entry(*default).or_default();
+        }
+        let follow_pc = follow
+            .and_then(|follow| self.cfg.block(follow))
+            .map(|block| block.start_pc)
+            .unwrap_or(u32::MAX);
+        let mut ordered: Vec<SwitchGroup> = Vec::new();
+        for (region, mut keys) in grouped {
+            keys.sort_unstable();
+            keys.dedup();
+            // A case whose target is the follow is a `Break` leaf: it carries
+            // no block of its own and sorts at the follow.
+            let entry = match arena.get(region) {
+                Some(Region::Break(_)) => None,
+                _ => Some(self.region_entry(region, arena)?),
+            };
+            let start_pc = match entry {
+                Some(entry) => self
+                    .cfg
+                    .block(entry)
+                    .map(|block| block.start_pc)
+                    .unwrap_or(u32::MAX),
+                None => follow_pc,
+            };
+            let order_id = entry.map(|entry| entry.0).unwrap_or(u32::MAX);
+            ordered.push(SwitchGroup {
+                start_pc,
+                order_id,
+                region,
+                keys,
+                entry,
+                is_default: *default == Some(region),
+            });
+        }
+        ordered.sort_by_key(|group| (group.start_pc, group.order_id));
+
+        // The `default` field is the last-group-and-no-keys spelling of the
+        // same fact; everything else keeps the default label in its group.
+        let field_default = match ordered.last() {
+            Some(group) if group.is_default && group.keys.is_empty() => Some(group.region),
+            _ => None,
+        };
+
+        let mut switch_cases = Vec::with_capacity(ordered.len());
+        let mut default_body = None;
+        for (position, group) in ordered.iter().enumerate() {
+            let next_entry = ordered.get(position + 1).and_then(|next| next.entry);
+            let exits = arena
+                .exits(self.cfg, group.region)
+                .map_err(|message| internal(format!("switch case body: {message}")))?;
+            if exits.len() > 1 {
+                return Err(DiagError::new(
+                    Stage::Convert,
+                    DiagCode::Unrepresentable,
+                    "switch case body leaves to several blocks",
+                ));
+            }
+            let falls_through = match exits.iter().next() {
+                None => false,
+                Some(exit) if Some(*exit) == next_entry => true,
+                Some(exit) if Some(*exit) == *follow => false,
+                Some(exit) => {
+                    return Err(DiagError::new(
+                        Stage::Convert,
+                        DiagCode::Unrepresentable,
+                        format!(
+                            "switch case body leaves to b{} instead of the follow or the next case",
+                            exit.0
+                        ),
+                    ))
+                }
+            };
+            let mut body = Vec::new();
+            self.emit_region(group.region, arena, &mut body)?;
+            if Some(group.region) == field_default {
+                default_body = Some(Box::new(Stmt::Seq(body)));
+                continue;
+            }
+            switch_cases.push(SwitchCase {
+                keys: group.keys.clone(),
+                body,
+                falls_through,
+                is_default: group.is_default,
+            });
+        }
+
+        out.push(Stmt::Switch {
+            selector,
+            cases: switch_cases,
+            default: default_body,
+        });
+        Ok(())
+    }
+
     fn region_entry(
         &self,
         region_id: crate::ir::RegionId,
@@ -512,7 +660,8 @@ impl<'a> Converter<'a> {
                 .ok_or_else(|| internal("empty region seq"))
                 .and_then(|child| self.region_entry(*child, arena)),
             Region::If { branch, .. } => Ok(*branch),
-            Region::Return(_) | Region::Throw(_) => {
+            Region::Switch { header, .. } => Ok(*header),
+            Region::Break(_) | Region::Return(_) | Region::Throw(_) => {
                 Err(internal("terminal region cannot be an if arm"))
             }
         }
@@ -534,6 +683,7 @@ impl<'a> Converter<'a> {
             }
             Term::Throw(value) => out.push(Stmt::Throw(self.expr(*value)?)),
             Term::Goto(_) => {}
+            Term::Switch { .. } => return Err(internal("switch block is not a switch region")),
             Term::Branch { cond, .. } => {
                 // Degenerate `if_true == if_false` is a Seq in the Region
                 // tree. Keep the condition's evaluation by emitting an empty

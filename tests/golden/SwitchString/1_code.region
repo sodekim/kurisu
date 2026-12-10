@@ -1,0 +1,34 @@
+region code (java.lang.String) -> int access=static  regions=24 labels=0
+  seq
+    switch header=b1 follow=b8
+     case 3020272:
+      seq
+        if b4 follow=-
+         then
+          seq
+            block b5
+     case 92909918:
+      seq
+        if b2 follow=-
+         then
+          seq
+            block b3
+     case 98120615:
+      seq
+        if b6 follow=-
+         then
+          seq
+            block b7
+    switch header=b8 follow=-
+     case 0:
+      seq
+        block b9
+     case 1:
+      seq
+        block b10
+     case 2:
+      seq
+        block b11
+     default:
+      seq
+        block b12

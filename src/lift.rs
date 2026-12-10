@@ -245,6 +245,29 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                     leaders.insert(next_pc);
                 }
             }
+            Instr::Switch(table) => {
+                for (_, target) in &table.cases {
+                    let target = u32::try_from(*target).map_err(|_| {
+                        LiftError::new(
+                            DiagCode::UnsupportedBytecode,
+                            Some(instruction.pc),
+                            "negative switch offset",
+                        )
+                    })?;
+                    leaders.insert(target);
+                }
+                let default = u32::try_from(table.default).map_err(|_| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "negative switch offset",
+                    )
+                })?;
+                leaders.insert(default);
+                if next_pc < code.code_len {
+                    leaders.insert(next_pc);
+                }
+            }
             Instr::Return | Instr::Throw if next_pc < code.code_len => {
                 leaders.insert(next_pc);
             }
@@ -364,8 +387,39 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                 }
                 raw[index].succ.push(BlockId(target_index as u32 + 1));
             }
+            Instr::Switch(table) => {
+                let mut targets: Vec<i32> = table.cases.iter().map(|(_, target)| *target).collect();
+                targets.push(table.default);
+                for target in targets {
+                    let target_pc = u32::try_from(target).map_err(|_| {
+                        LiftError::new(
+                            DiagCode::UnsupportedBytecode,
+                            Some(instruction.pc),
+                            "negative switch offset",
+                        )
+                    })?;
+                    let target_index = *raw_pc_to_index.get(&target_pc).ok_or_else(|| {
+                        LiftError::new(
+                            DiagCode::UnsupportedBytecode,
+                            Some(instruction.pc),
+                            format!("switch target {target_pc} has no block"),
+                        )
+                    })?;
+                    if raw[target_index].start_pc <= raw[index].start_pc {
+                        return Err(LiftError::new(
+                            DiagCode::UnsupportedBytecode,
+                            Some(instruction.pc),
+                            "backward switch target (loops are not supported yet)",
+                        ));
+                    }
+                    let successor = BlockId(target_index as u32 + 1);
+                    if !raw[index].succ.contains(&successor) {
+                        raw[index].succ.push(successor);
+                    }
+                }
+            }
             Instr::Return | Instr::Throw => {}
-            Instr::Switch | Instr::Jsr | Instr::Ret | Instr::InvokeDynamic => {}
+            Instr::Jsr | Instr::Ret | Instr::InvokeDynamic => {}
             Instr::Unrepresentable(_) | Instr::Unsupported(_) => {}
             _ => {
                 if let Some(next) = fallthrough {
@@ -1149,7 +1203,35 @@ impl<'a> Lifter<'a> {
                 let target = self.target_block(*target, bci)?;
                 self.term = Some(Term::Goto(target));
             }
-            Instr::Switch => return Err(self.unsupported(bci, "switch is not supported yet")),
+            Instr::Switch(table) => {
+                let key = self.pop(Some(bci))?;
+                if !self.stack.is_empty() {
+                    return Err(self.unsupported(
+                        bci,
+                        format!(
+                            "operand stack is not empty at switch ({} values left)",
+                            self.stack.len()
+                        ),
+                    ));
+                }
+                if table.cases.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+                    return Err(LiftError::new(
+                        DiagCode::InvalidClassfile,
+                        Some(bci),
+                        "switch case keys are not strictly ascending",
+                    ));
+                }
+                let mut cases = Vec::with_capacity(table.cases.len());
+                for (key, target) in &table.cases {
+                    cases.push((*key, self.target_block(*target, bci)?));
+                }
+                let default = self.target_block(table.default, bci)?;
+                self.term = Some(Term::Switch {
+                    key,
+                    cases,
+                    default,
+                });
+            }
             Instr::Jsr => return Err(self.unsupported(bci, "jsr is not supported")),
             Instr::Ret => return Err(self.unsupported(bci, "ret is not supported")),
             Instr::InvokeDynamic => {

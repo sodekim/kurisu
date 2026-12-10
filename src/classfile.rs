@@ -18,8 +18,8 @@ use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
     parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, CondKind,
     Constant, EnclosingMethod, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind,
-    LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, TypeRef,
-    UnOpKind,
+    LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, SwitchTable,
+    TypeRef, UnOpKind,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
@@ -435,7 +435,23 @@ fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
         Opcode::Ifnull(target) => branch(CondKind::IsNull, *target),
         Opcode::Ifnonnull(target) => branch(CondKind::NonNull, *target),
         Opcode::Goto(target) => Instr::Goto(*target),
-        Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => Instr::Switch,
+        Opcode::Tableswitch(table) => Instr::Switch(SwitchTable {
+            cases: table
+                .jumps
+                .iter()
+                .enumerate()
+                .map(|(index, offset)| (table.low.saturating_add(index as i32), *offset))
+                .collect(),
+            default: table.default,
+        }),
+        Opcode::Lookupswitch(table) => Instr::Switch(SwitchTable {
+            cases: table
+                .match_offsets
+                .iter()
+                .map(|(key, offset)| (*key, *offset))
+                .collect(),
+            default: table.default,
+        }),
         Opcode::Jsr(_) => Instr::Jsr,
         Opcode::Ret(_) => Instr::Ret,
         Opcode::Breakpoint | Opcode::Impdep1 | Opcode::Impdep2 => {
@@ -461,6 +477,16 @@ fn resolve_jump(op: Instr, pc: u32) -> Result<Instr, DiagError> {
             target: resolve(target)?,
         },
         Instr::Goto(target) => Instr::Goto(resolve(target)?),
+        Instr::Switch(table) => {
+            let mut cases = Vec::with_capacity(table.cases.len());
+            for (key, target) in table.cases {
+                cases.push((key, resolve(target)?));
+            }
+            Instr::Switch(SwitchTable {
+                cases,
+                default: resolve(table.default)?,
+            })
+        }
         other => other,
     })
 }

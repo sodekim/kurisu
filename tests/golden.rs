@@ -14,6 +14,11 @@ const CASES: [(&str, &str); 2] = [
     ("StringsCesu8", "demo.StringsCesu8"),
 ];
 
+const SWITCH: [(&str, &str); 2] = [
+    ("SwitchInt", "demo.SwitchInt"),
+    ("SwitchString", "demo.SwitchString"),
+];
+
 const BRANCHING: [(&str, &str); 3] = [
     ("IfElse", "demo.IfElse"),
     ("ShortCircuitTernary", "demo.ShortCircuitTernary"),
@@ -213,6 +218,144 @@ fn branching_region_and_body_goldens() {
                 );
             }
         }
+
+        let mut actual: Vec<String> = fs::read_dir(&golden)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{name}: cannot read golden directory {}: {error}",
+                    golden.display()
+                )
+            })
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "{name}: stale golden files");
+    }
+}
+
+/// Switch fixtures keep the full T1 surface: `region`, `body` and the emitted
+/// source, each byte-compared and each dump run twice for determinism. The
+/// string fixture's `.java` golden is what proves the javac `equals` if-chain
+/// is kept instead of a reconstructed `switch` on `String`.
+#[test]
+fn switch_region_body_and_source_goldens() {
+    let javac = jdk_tool("javac");
+    verify_jdk8(&javac);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let work = root.join("target/golden-switch");
+    let _ = fs::remove_dir_all(&work);
+
+    for (name, main) in SWITCH {
+        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let golden = root.join("tests/golden").join(name);
+
+        let output =
+            decompile(&bytes).unwrap_or_else(|error| panic!("{name}: decompile failed: {error:?}"));
+        assert_eq!(output.exit_code(), 0, "{name}: unexpected placeholder");
+        assert_eq!(
+            output.report.totals.placeholders, 0,
+            "{name}: unexpected placeholder"
+        );
+        assert_eq!(
+            output.report.totals.fallback_none, output.report.totals.methods,
+            "{name}: regular fixture must not use D/S fallbacks"
+        );
+        for method in &output.report.methods {
+            if let Some(stats) = &method.stats {
+                assert_eq!(
+                    stats.fallback_level,
+                    kurisu::FallbackLevel::None,
+                    "{name}: {} uses a fallback",
+                    method.name
+                );
+            }
+        }
+
+        let Artifact::Source {
+            text, file_name, ..
+        } = &output.artifact
+        else {
+            panic!("{name}: expected source artifact");
+        };
+        assert_eq!(
+            *text,
+            read_golden(&golden.join(file_name)),
+            "{name}: source golden"
+        );
+        if name == "SwitchString" {
+            assert!(
+                text.contains(".equals("),
+                "{name}: the javac equals if-chain must be kept"
+            );
+            assert!(
+                text.contains(".hashCode()"),
+                "{name}: the desugared hash switch must be kept"
+            );
+        }
+
+        let mut expected: Vec<String> = vec![file_name.clone()];
+        for (kind, dump_kind, extension) in [
+            ("body", DumpKind::Body, "ir"),
+            ("region", DumpKind::Region, "region"),
+        ] {
+            let options = Options {
+                dump: Some(DumpRequest {
+                    kind: dump_kind,
+                    after: None,
+                }),
+                ..Options::default()
+            };
+            let first = dump_text(&bytes, &options, name);
+            let second = dump_text(&bytes, &options, name);
+            assert_eq!(first, second, "{name}: --dump={kind} is not deterministic");
+            let sections = split_sections(&first, kind);
+            let dumped = decompile_with(&bytes, &options)
+                .unwrap_or_else(|error| panic!("{name}: {kind} dump failed: {error:?}"));
+            let methods: Vec<_> = dumped
+                .report
+                .methods
+                .iter()
+                .filter(|method| method.stats.is_some())
+                .collect();
+            assert_eq!(
+                sections.len(),
+                methods.len(),
+                "{name}: every {kind} method needs one dump section"
+            );
+            for (method, section) in methods.iter().zip(&sections) {
+                if method.name == "<init>" || method.name == "<clinit>" {
+                    continue;
+                }
+                let file = format!(
+                    "{}_{}.{}",
+                    method_index(&dumped, &method.name),
+                    method.name,
+                    extension
+                );
+                expected.push(file.clone());
+                assert_eq!(
+                    section,
+                    &read_golden(&golden.join(&file)),
+                    "{name}: {kind} golden {file}"
+                );
+            }
+        }
+
+        let again = decompile_with(&bytes, &Options::default())
+            .unwrap_or_else(|error| panic!("{name}: second decompile failed: {error:?}"));
+        let Artifact::Source {
+            text: source_again, ..
+        } = again.artifact
+        else {
+            panic!("{name}: expected source artifact on the second run");
+        };
+        assert_eq!(
+            *text, source_again,
+            "{name}: emitted source must be deterministic"
+        );
 
         let mut actual: Vec<String> = fs::read_dir(&golden)
             .unwrap_or_else(|error| {

@@ -37,6 +37,16 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 stats.changed = true;
             }
         }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &mut case.body {
+                    rewrite(stmt, stats);
+                }
+            }
+            if let Some(default) = default {
+                rewrite(default, stats);
+            }
+        }
         _ => {}
     }
 }
@@ -167,6 +177,16 @@ fn simplify_seq(stmt: &mut Stmt) {
                 simplify_seq(else_);
             }
         }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &mut case.body {
+                    simplify_seq(stmt);
+                }
+            }
+            if let Some(default) = default {
+                simplify_seq(default);
+            }
+        }
         _ => {}
     }
 }
@@ -183,6 +203,25 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
             expr_uses(cond, local)
                 + local_uses(then_, local)
                 + else_.as_ref().map_or(0, |else_| local_uses(else_, local))
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            expr_uses(selector, local)
+                + cases
+                    .iter()
+                    .map(|case| {
+                        case.body
+                            .iter()
+                            .map(|stmt| local_uses(stmt, local))
+                            .sum::<u32>()
+                    })
+                    .sum::<u32>()
+                + default
+                    .as_ref()
+                    .map_or(0, |default| local_uses(default, local))
         }
         Stmt::Return(None) | Stmt::Empty => 0,
     }

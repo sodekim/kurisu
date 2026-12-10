@@ -30,9 +30,10 @@ pub(crate) fn compute_uses(cfg: &Cfg, values: &ValueArena, extra: &[ValueId]) ->
     }
     for block in &cfg.blocks {
         match &block.term {
-            Term::Return(Some(value)) | Term::Throw(value) | Term::Branch { cond: value, .. } => {
-                add(*value)
-            }
+            Term::Return(Some(value))
+            | Term::Throw(value)
+            | Term::Branch { cond: value, .. }
+            | Term::Switch { key: value, .. } => add(*value),
             Term::Goto(_) | Term::Return(None) => {}
         }
         for value in &block.stack_in {

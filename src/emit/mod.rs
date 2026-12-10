@@ -196,8 +196,9 @@ fn field_key(class: &ClassFile, name: &str, desc: &TypeRef) -> (String, String) 
     )
 }
 
-/// Static field stores in `<clinit>`, keyed like `field_key`. Only top-level
-/// assignments exist until the control-flow milestone adds nested statements.
+/// Static field stores in `<clinit>`, keyed like `field_key`; nested
+/// statements (`if`, `switch`) are walked so a conditional store still blanks
+/// a `final` field's declaration initializer.
 fn collect_static_writes(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet<(String, String)> {
     let mut writes = BTreeSet::new();
     for (index, method) in class.methods.iter().enumerate() {
@@ -234,6 +235,22 @@ fn collect_static_writes_in(
             ..
         } if owner == &class.this_class => {
             writes.insert(field_key(class, name, desc));
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_static_writes_in(then_, class, writes);
+            if let Some(else_) = else_ {
+                collect_static_writes_in(else_, class, writes);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &case.body {
+                    collect_static_writes_in(stmt, class, writes);
+                }
+            }
+            if let Some(default) = default {
+                collect_static_writes_in(default, class, writes);
+            }
         }
         _ => {}
     }

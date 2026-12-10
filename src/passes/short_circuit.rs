@@ -33,6 +33,16 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 stats.changed = true;
             }
         }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &mut case.body {
+                    rewrite(stmt, stats);
+                }
+            }
+            if let Some(default) = default {
+                rewrite(default, stats);
+            }
+        }
         _ => {}
     }
 }

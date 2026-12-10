@@ -236,6 +236,15 @@ pub(crate) struct LocalVarEntry {
     pub length: u32,
 }
 
+/// Jump table of a `tableswitch`/`lookupswitch`. `cases` is sorted by key and
+/// the keys are unique; every target and `default` is an absolute code offset
+/// (the adapter resolves the relative jump offsets).
+#[derive(Clone, Debug)]
+pub(crate) struct SwitchTable {
+    pub cases: Vec<(i32, i32)>,
+    pub default: i32,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub(crate) struct LocalVarTypeEntry {
@@ -329,7 +338,9 @@ pub(crate) enum Instr {
         target: i32,
     },
     Goto(i32),
-    Switch,
+    /// `tableswitch`/`lookupswitch`; both opcodes carry the same fact, only
+    /// the encoding differs, so `lift` sees one shape (ADR 0003).
+    Switch(SwitchTable),
     Jsr,
     Ret,
     InvokeDynamic,

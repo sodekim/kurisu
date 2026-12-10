@@ -1,0 +1,17 @@
+body sparse (int) -> java.lang.String access=static
+  seq
+    switch
+      local x0.0  ty=int  bci=0
+    case 1:
+      return
+        const "one"  ty=java.lang.String  bci=36
+    case 100:
+      return
+        const "hundred"  ty=java.lang.String  bci=39
+    case -7:
+      return
+        const "minus seven"  ty=java.lang.String  bci=42
+    default:
+      seq
+        return
+          const "other"  ty=java.lang.String  bci=45
