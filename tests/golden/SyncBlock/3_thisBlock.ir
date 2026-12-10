@@ -3,10 +3,7 @@ body thisBlock () -> void access=-
     synchronized
       local x0.0  ty=demo.SyncBlock  bci=0
       seq
-        assign field virtual demo.SyncBlock.n : int
+        assign field virtual demo.SyncBlock.n : int op=add
           local x0.0  ty=demo.SyncBlock  bci=4
-          binop add  ty=int  bci=10
-            fieldget virtual demo.SyncBlock.n : int  ty=int  bci=6
-              local x0.0  ty=demo.SyncBlock  bci=4
-            const 2  ty=int  bci=9
+          const 2  ty=int  bci=9
     return

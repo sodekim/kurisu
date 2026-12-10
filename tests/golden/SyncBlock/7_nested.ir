@@ -10,12 +10,9 @@ body nested () -> int access=-
         synchronized
           local x0.0  ty=demo.SyncBlock  bci=7
           seq
-            assign field virtual demo.SyncBlock.n : int
+            assign field virtual demo.SyncBlock.n : int op=add
               local x0.0  ty=demo.SyncBlock  bci=11
-              binop add  ty=int  bci=18
-                fieldget virtual demo.SyncBlock.n : int  ty=int  bci=13
-                  local x0.0  ty=demo.SyncBlock  bci=11
-                const 6  ty=int  bci=16
+              const 6  ty=int  bci=16
         try
          body
           seq

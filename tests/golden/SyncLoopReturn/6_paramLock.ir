@@ -19,10 +19,8 @@ body paramLock (java.lang.Object, int) -> int access=-
                 const 2  ty=int  bci=15
             then
               seq
-                assign x4.0
-                  binop add  ty=int  bci=24
-                    local x4.0  ty=int  bci=24
-                    const 1  ty=int  bci=24
+                assign x4.0 op=add
+                  const 1  ty=int  bci=24
                 continue
             else
               seq

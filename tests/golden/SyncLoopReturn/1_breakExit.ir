@@ -24,14 +24,10 @@ body breakExit (int) -> int access=-
                 local x1.0  ty=int  bci=21
             then
               seq
-                assign x2.0
-                  binop add  ty=int  bci=31
-                    local x2.0  ty=int  bci=28
-                    local x4.0  ty=int  bci=29
-                assign x4.0
-                  binop add  ty=int  bci=33
-                    local x4.0  ty=int  bci=33
-                    const 1  ty=int  bci=33
+                assign x2.0 op=add
+                  local x4.0  ty=int  bci=29
+                assign x4.0 op=add
+                  const 1  ty=int  bci=33
                 continue
             else
               seq

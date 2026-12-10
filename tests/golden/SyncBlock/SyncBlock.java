@@ -24,28 +24,28 @@ public class SyncBlock {
     void fieldBlock() {
         Object t0 = this.lock;
         synchronized (t0) {
-            this.n = this.n + 1;
+            this.n++;
         }
         return;
     }
 
     void thisBlock() {
         synchronized (this) {
-            this.n = this.n + 2;
+            this.n += 2;
         }
         return;
     }
 
     void paramBlock(Object o) {
         synchronized (o) {
-            this.n = this.n + 3;
+            this.n += 3;
         }
         return;
     }
 
     void classBlock() {
         synchronized (demo.SyncBlock.class) {
-            this.n = this.n + 4;
+            this.n += 4;
         }
         return;
     }
@@ -53,7 +53,7 @@ public class SyncBlock {
     void localBlock() {
         Object local = this.lock;
         synchronized (local) {
-            this.n = this.n + 5;
+            this.n += 5;
         }
         return;
     }
@@ -63,7 +63,7 @@ public class SyncBlock {
         Object t0 = this.lock;
         synchronized (t0) {
             synchronized (this) {
-                this.n = this.n + 6;
+                this.n += 6;
             }
             try {
                 Object t1 = this.locks[0];
@@ -100,7 +100,7 @@ public class SyncBlock {
     int expressionLock() {
         Object t0 = this.lockFor();
         synchronized (t0) {
-            this.n = this.n + 9;
+            this.n += 9;
         }
         return this.n;
     }

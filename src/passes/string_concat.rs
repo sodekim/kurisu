@@ -45,9 +45,10 @@ fn rewrite(stmt: &mut Stmt, types: &TypeTable, vars: &VarTable, stats: &mut Pass
                 rewrite(default, types, vars, stats);
             }
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
-            rewrite(body, types, vars, stats)
-        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, types, vars, stats),
         Stmt::For {
             init, update, body, ..
         } => {

@@ -21,14 +21,10 @@ body classLock (int) -> int access=static
                 const 2  ty=int  bci=15
             then
               seq
-                assign x1.0
-                  binop add  ty=int  bci=24
-                    local x1.0  ty=int  bci=22
-                    local x3.0  ty=int  bci=23
-                assign x3.0
-                  binop add  ty=int  bci=26
-                    local x3.0  ty=int  bci=26
-                    const 1  ty=int  bci=26
+                assign x1.0 op=add
+                  local x3.0  ty=int  bci=23
+                assign x3.0 op=add
+                  const 1  ty=int  bci=26
                 continue
             else
               seq

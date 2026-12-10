@@ -22,16 +22,11 @@ body earlyReturn (int) -> int access=-
                 local x1.0  ty=int  bci=16
             then
               seq
-                assign field virtual demo.SyncLoopReturn.n : int
+                assign field virtual demo.SyncLoopReturn.n : int op=add
                   local x0.0  ty=demo.SyncLoopReturn  bci=29
-                  binop add  ty=int  bci=35
-                    fieldget virtual demo.SyncLoopReturn.n : int  ty=int  bci=31
-                      local x0.0  ty=demo.SyncLoopReturn  bci=29
-                    const 1  ty=int  bci=34
-                assign x3.0
-                  binop add  ty=int  bci=39
-                    local x3.0  ty=int  bci=39
-                    const 1  ty=int  bci=39
+                  const 1  ty=int  bci=34
+                assign x3.0 op=add
+                  const 1  ty=int  bci=39
                 continue
             else
               seq

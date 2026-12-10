@@ -32,7 +32,8 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
         | Stmt::DoWhile { body, .. }
         | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
-        | Stmt::Labeled { body, .. } => rewrite(body, stats),
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
         _ => {}
     }
 }

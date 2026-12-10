@@ -22,10 +22,8 @@ body throwInLoop (int) -> int access=-
                 const 2  ty=int  bci=15
             then
               seq
-                assign x3.0
-                  binop add  ty=int  bci=29
-                    local x3.0  ty=int  bci=29
-                    const 1  ty=int  bci=29
+                assign x3.0 op=add
+                  const 1  ty=int  bci=29
                 continue
             else
               seq

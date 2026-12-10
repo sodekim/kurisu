@@ -17,8 +17,8 @@ public class SyncLoopReturn {
             int i = 0;
             while (!(i >= 10)) {
                 if (i != limit) {
-                    s = s + i;
-                    i = i + 1;
+                    s += i;
+                    i++;
                     continue;
                 } else {
                     break;
@@ -32,13 +32,11 @@ public class SyncLoopReturn {
         int s = 0;
         Object t0 = this.lock;
         synchronized (t0) {
-            int i = 0;
-            while (!(i >= 10)) {
+            for (int i = 0; !(i >= 10); i++) {
                 if (i != skip) {
-                    s = s + i;
+                    s += i;
                 } else {
                 }
-                i = i + 1;
             }
         }
         return s;
@@ -50,8 +48,8 @@ public class SyncLoopReturn {
             int i = 0;
             while (!(i >= 10)) {
                 if (i != limit) {
-                    this.n = this.n + 1;
-                    i = i + 1;
+                    this.n++;
+                    i++;
                     continue;
                 } else {
                     int t1 = this.n + i;
@@ -66,10 +64,8 @@ public class SyncLoopReturn {
         int s = 0;
         Object t0 = this.lock;
         synchronized (t0) {
-            int i = 0;
-            while (!(i >= limit)) {
-                s = s + i;
-                i = i + 1;
+            for (int i = 0; !(i >= limit); i++) {
+                s += i;
             }
         }
         return s;
@@ -83,15 +79,15 @@ public class SyncLoopReturn {
                 int j = 0;
                 while (!(j >= columns)) {
                     if (j != 2) {
-                        s = s + (i + j);
-                        j = j + 1;
+                        s += i + j;
+                        j++;
                         continue;
                     } else {
                         break;
                     }
                 }
                 if (i != 3) {
-                    i = i + 1;
+                    i++;
                     continue;
                 } else {
                     break;
@@ -106,7 +102,7 @@ public class SyncLoopReturn {
             int i = 0;
             while (!(i >= limit)) {
                 if (i != 2) {
-                    i = i + 1;
+                    i++;
                     continue;
                 } else {
                     int t0 = i;
@@ -123,8 +119,8 @@ public class SyncLoopReturn {
             int i = 0;
             while (!(i >= k)) {
                 if (i != 2) {
-                    s = s + i;
-                    i = i + 1;
+                    s += i;
+                    i++;
                     continue;
                 } else {
                     break;
@@ -139,7 +135,7 @@ public class SyncLoopReturn {
         for (int i = 0; !(i >= limit); i++) {
             Object t0 = this.lock;
             synchronized (t0) {
-                s = s + i;
+                s += i;
             }
         }
         return s;
@@ -151,7 +147,7 @@ public class SyncLoopReturn {
             int i = 0;
             while (!(i >= limit)) {
                 if (i != 2) {
-                    i = i + 1;
+                    i++;
                     continue;
                 } else {
                     throw new IllegalStateException("boom");

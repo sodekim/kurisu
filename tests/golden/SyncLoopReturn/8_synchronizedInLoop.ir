@@ -22,9 +22,7 @@ body synchronizedInLoop (int) -> int access=-
         synchronized
           local x6.0  ty=java.lang.Object  bci=10
           seq
-            assign x2.0
-              binop add  ty=int  bci=19
-                local x2.0  ty=int  bci=17
-                local x3.0  ty=int  bci=18
+            assign x2.0 op=add
+              local x3.0  ty=int  bci=18
     return
       local x2.0  ty=int  bci=41
