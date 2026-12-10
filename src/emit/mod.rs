@@ -91,7 +91,7 @@ pub(crate) fn prepare(
             flags: class.access,
             super_: class.super_class.clone(),
             interfaces: class.interfaces.clone(),
-            signature: None,
+            signature: class.signature.clone(),
             fields,
             methods,
             static_init,
@@ -263,7 +263,9 @@ mod tests {
     use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
     use crate::ir::table::{TypeTable, VarTable};
     use crate::ir::unit::FieldInit;
-    use crate::model::{ClassRef, Constant, FieldInfo, MethodDescriptor, NestPlan, TypeRef};
+    use crate::model::{
+        ClassRef, Constant, FieldInfo, MethodDescriptor, NestPlan, SignatureRef, TypeRef,
+    };
 
     fn int_field(flags: AccessFlags, name: &str, constant: Option<Constant>) -> Arc<FieldInfo> {
         Arc::new(FieldInfo {
@@ -290,6 +292,7 @@ mod tests {
         ClassFile {
             major: 52,
             access: AccessFlags::PUBLIC,
+            signature: None,
             this_class: ClassRef::new("demo/T"),
             super_class: Some(ClassRef::new("java/lang/Object")),
             interfaces: Vec::new(),
@@ -350,6 +353,34 @@ mod tests {
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(7));
         assert!(unit.root.fields[1].init.is_none());
         assert!(unit.diags.is_empty());
+    }
+
+    #[test]
+    fn incompatible_signatures_fall_back_to_the_descriptor() {
+        let field = Arc::new(FieldInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from("BAD"),
+            desc: TypeRef::int(),
+            signature: Some(SignatureRef::new("Ljava/lang/String;")),
+            constant: None,
+        });
+        let method = Arc::new(MethodInfo {
+            flags: AccessFlags::PUBLIC | AccessFlags::ABSTRACT,
+            name: Arc::from("m"),
+            desc: MethodDescriptor::parse("()V").expect("descriptor"),
+            signature: Some(SignatureRef::new("(Ljava/lang/String;)V")),
+            exceptions: Vec::new(),
+            code: None,
+        });
+        let class = sample_class(vec![field], vec![method]);
+        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let output = emit(&unit, &class).expect("emit");
+        assert!(output.source.contains("static int BAD;"));
+        assert!(output.source.contains("public abstract void m();"));
+        assert!(output
+            .diags
+            .iter()
+            .any(|diag| diag.code == DiagCode::Unrepresentable && diag.stage == Stage::Emit));
     }
 
     #[test]

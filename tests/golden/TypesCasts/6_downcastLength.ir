@@ -1,0 +1,8 @@
+body downcastLength (java.lang.Object) -> int access=static
+  seq
+    decl x1.0 : java.lang.String
+      cast java.lang.String  ty=java.lang.String  bci=1
+        local x0.0  ty=java.lang.Object  bci=0
+    return
+      invoke virtual java.lang.String.length() -> int  ty=int  bci=6
+        local x1.0  ty=java.lang.String  bci=5

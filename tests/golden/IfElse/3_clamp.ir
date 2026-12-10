@@ -14,13 +14,13 @@ body clamp (int) -> int access=static
           const 100  ty=int  bci=3
     then
       seq
-        decl x1.1 : int
+        assign x1.0
           const 100  ty=int  bci=8
         decl x3.0 : int
-          local x1.1  ty=int  bci=10
+          local x1.0  ty=int  bci=10
         assign x4.0
           local x3.0  ty=int  bci=10
-    decl x1.2 : int
+    assign x1.0
       local x4.0  ty=int  bci=11
     return
-      local x1.2  ty=int  bci=11
+      local x1.0  ty=int  bci=11

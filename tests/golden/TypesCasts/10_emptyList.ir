@@ -1,0 +1,4 @@
+body emptyList () -> java.util.List access=static
+  seq
+    return
+      invoke static java.util.Collections.emptyList() -> java.util.List  ty=java.util.List  bci=0

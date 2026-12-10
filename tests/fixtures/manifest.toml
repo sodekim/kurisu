@@ -70,3 +70,12 @@ main = "demo.StringsCesu8"
 stdout = "java/StringsCesu8/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "TypesCasts"
+kind = "semantic"
+src = "java/TypesCasts/TypesCasts.java"
+main = "demo.TypesCasts"
+stdout = "java/TypesCasts/expected.txt"
+exit = 0
+code = ""

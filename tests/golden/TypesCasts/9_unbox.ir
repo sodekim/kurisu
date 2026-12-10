@@ -1,0 +1,4 @@
+body unbox (java.lang.Integer) -> int access=static
+  seq
+    return
+      local x0.0  ty=int  bci=0

@@ -17,9 +17,9 @@ use cafebabe::{
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
     parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, CondKind,
-    Constant, EnclosingMethod, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind,
-    LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, TypeRef,
-    UnOpKind,
+    Constant, EnclosingMethod, FrameEntry, FrameType, HandlerView, InnerClassEntry, Instr,
+    Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo,
+    SignatureRef, StackMapFrame, TypeRef, UnOpKind,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
@@ -72,8 +72,10 @@ fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
     let mut inner_classes = Vec::new();
     let mut enclosing = None;
     let mut source_file = None;
+    let mut signature = None;
     for attribute in &class.attributes {
         match &attribute.data {
+            AttributeData::Signature(raw) => signature = Some(SignatureRef::new(&**raw)),
             AttributeData::InnerClasses(entries) => {
                 for entry in entries {
                     inner_classes.push(InnerClassEntry {
@@ -113,6 +115,7 @@ fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
         this_class,
         super_class,
         interfaces,
+        signature,
         fields: fields.into_iter().map(Arc::new).collect(),
         methods: methods.into_iter().map(Arc::new).collect(),
         inner_classes,
@@ -154,7 +157,9 @@ fn convert_method(method: &CafeMethodInfo<'_>) -> Result<MethodInfo, DiagError> 
             AttributeData::Exceptions(names) => {
                 exceptions = names.iter().map(|name| ClassRef::new(&**name)).collect();
             }
-            AttributeData::Code(data) => code = Some(convert_code(data)?),
+            AttributeData::Code(data) => {
+                code = Some(convert_code(data, &desc, method.access_flags.bits())?)
+            }
             _ => {}
         }
     }
@@ -168,7 +173,11 @@ fn convert_method(method: &CafeMethodInfo<'_>) -> Result<MethodInfo, DiagError> 
     })
 }
 
-fn convert_code(code: &CodeData<'_>) -> Result<CodeView, DiagError> {
+fn convert_code(
+    code: &CodeData<'_>,
+    desc: &MethodDescriptor,
+    access: u16,
+) -> Result<CodeView, DiagError> {
     let bytecode = code
         .bytecode
         .as_ref()
@@ -176,6 +185,7 @@ fn convert_code(code: &CodeData<'_>) -> Result<CodeView, DiagError> {
     let instrs = convert_instructions(bytecode, code.code.len())?;
     let mut lvt = Vec::new();
     let mut lvtt = Vec::new();
+    let mut frames = Vec::new();
     for attribute in &code.attributes {
         match &attribute.data {
             AttributeData::LocalVariableTable(entries) => {
@@ -188,6 +198,7 @@ fn convert_code(code: &CodeData<'_>) -> Result<CodeView, DiagError> {
                     lvtt.push(local_var_type(entry));
                 }
             }
+            AttributeData::StackMapTable(entries) => frames = convert_frames(entries, desc, access),
             _ => {}
         }
     }
@@ -199,7 +210,118 @@ fn convert_code(code: &CodeData<'_>) -> Result<CodeView, DiagError> {
         handlers: code.exception_table.iter().map(convert_handler).collect(),
         lvt,
         lvtt,
+        frames,
     })
+}
+
+fn convert_frames(
+    raw: &[cafebabe::attributes::StackMapEntry<'_>],
+    desc: &MethodDescriptor,
+    access: u16,
+) -> Vec<StackMapFrame> {
+    use cafebabe::attributes::StackMapEntry;
+
+    let mut locals: Vec<FrameEntry> = Vec::new();
+    if access & 0x0008 == 0 {
+        locals.push(FrameEntry {
+            ty: FrameType::Other,
+            slots: 1,
+        });
+    }
+    for param in &desc.params {
+        if let TypeRef::Class(class) = param {
+            locals.push(FrameEntry {
+                ty: FrameType::Object(class.clone()),
+                slots: 1,
+            });
+        } else {
+            locals.push(FrameEntry {
+                ty: FrameType::Other,
+                slots: u8::try_from(param.slot_width()).unwrap_or(2),
+            });
+        }
+    }
+
+    let mut frames = Vec::with_capacity(raw.len());
+    let mut offset: i64 = -1;
+    for entry in raw {
+        let (delta, full_locals, full_stack) = match entry {
+            StackMapEntry::Same { offset_delta } => (*offset_delta, None, None),
+            StackMapEntry::SameLocals1StackItem {
+                offset_delta,
+                stack,
+            } => (*offset_delta, None, Some(vec![frame_type(stack)])),
+            StackMapEntry::Chop {
+                offset_delta,
+                chop_count,
+            } => (*offset_delta, Some(Chop(*chop_count)), None),
+            StackMapEntry::Append {
+                offset_delta,
+                locals: appended,
+            } => (*offset_delta, Some(Append(appended)), None),
+            StackMapEntry::FullFrame {
+                offset_delta,
+                locals: frame_locals,
+                stack,
+            } => (
+                *offset_delta,
+                Some(Full(frame_locals)),
+                Some(stack.iter().map(frame_type).collect()),
+            ),
+        };
+        offset = offset.saturating_add(i64::from(delta)).saturating_add(1);
+        let Ok(offset) = u32::try_from(offset) else {
+            return frames;
+        };
+        match full_locals {
+            Some(Chop(count)) => {
+                for _ in 0..count {
+                    locals.pop();
+                }
+            }
+            Some(Append(entries)) => {
+                for entry in entries {
+                    locals.push(frame_entry(entry));
+                }
+            }
+            Some(Full(entries)) => {
+                locals = entries.iter().map(frame_entry).collect();
+            }
+            None => {}
+        }
+        let stack = full_stack.unwrap_or_default();
+        frames.push(StackMapFrame {
+            offset,
+            locals: locals.clone(),
+            stack,
+        });
+    }
+    frames
+}
+
+enum LocalsUpdate<'a> {
+    Chop(u16),
+    Append(&'a [cafebabe::attributes::VerificationType<'a>]),
+    Full(&'a [cafebabe::attributes::VerificationType<'a>]),
+}
+
+use LocalsUpdate::{Append, Chop, Full};
+
+fn frame_entry(value: &cafebabe::attributes::VerificationType<'_>) -> FrameEntry {
+    use cafebabe::attributes::VerificationType;
+    let (ty, slots) = match value {
+        VerificationType::Long | VerificationType::Double => (FrameType::Other, 2),
+        VerificationType::Object { class_name } => {
+            (FrameType::Object(ClassRef::new(class_name.as_ref())), 1)
+        }
+        VerificationType::Null => (FrameType::Null, 1),
+        _ => (FrameType::Other, 1),
+    };
+    FrameEntry { ty, slots }
+}
+
+fn frame_type(value: &cafebabe::attributes::VerificationType<'_>) -> FrameType {
+    frame_entry(value).ty
 }
 
 fn convert_instructions(

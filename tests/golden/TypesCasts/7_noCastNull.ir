@@ -1,0 +1,4 @@
+body noCastNull () -> java.lang.String access=static
+  seq
+    return
+      const null  ty=java.lang.Object  bci=0

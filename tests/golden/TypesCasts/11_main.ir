@@ -1,0 +1,57 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=8
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.TypesCasts.charArg(int) -> int  ty=int  bci=5
+          const 65  ty=int  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=11
+    expr
+      invoke virtual java.io.PrintStream.println(char) -> void  ty=void  bci=19
+        local x2.0  ty=java.io.PrintStream  bci=11
+        invoke static demo.TypesCasts.narrow(int) -> char  ty=char  bci=16
+          const 66  ty=int  bci=14
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=22
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.Object) -> void  ty=void  bci=28
+        local x3.0  ty=java.io.PrintStream  bci=22
+        invoke static demo.TypesCasts.upcast() -> java.lang.Object  ty=java.lang.Object  bci=25
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=31
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=39
+        local x4.0  ty=java.io.PrintStream  bci=31
+        invoke static demo.TypesCasts.downcastLength(java.lang.Object) -> int  ty=int  bci=36
+          const "abc"  ty=java.lang.String  bci=34
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=42
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=48
+        local x5.0  ty=java.io.PrintStream  bci=42
+        invoke static demo.TypesCasts.noCastNull() -> java.lang.String  ty=java.lang.String  bci=45
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=51
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.Object) -> void  ty=void  bci=58
+        local x6.0  ty=java.io.PrintStream  bci=51
+        invoke static demo.TypesCasts.box(int) -> java.lang.Integer  ty=java.lang.Integer  bci=55
+          const 3  ty=int  bci=54
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=61
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=71
+        local x7.0  ty=java.io.PrintStream  bci=61
+        invoke static demo.TypesCasts.unbox(java.lang.Integer) -> int  ty=int  bci=68
+          const 4  ty=java.lang.Integer  bci=64
+    decl x8.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=74
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=85
+        local x8.0  ty=java.io.PrintStream  bci=74
+        invoke interface java.util.List.size() -> int  ty=int  bci=80
+          invoke static demo.TypesCasts.emptyList() -> java.util.List  ty=java.util.List  bci=77
+    return

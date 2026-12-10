@@ -20,6 +20,7 @@ pub(crate) struct LiftOutput {
     pub types: TypeTable,
     pub vars: VarTable,
     pub ctor_head: Option<CtorHead>,
+    pub diags: Vec<crate::diag::DiagError>,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +187,7 @@ pub(crate) fn lift(
         types: lifter.types,
         vars: lifter.vars,
         ctor_head,
+        diags: lifter.diags,
     })
 }
 
@@ -431,6 +433,8 @@ struct Lifter<'a> {
     current_block: BlockId,
     fallthrough: Option<BlockId>,
     term: Option<Term>,
+    frames: Vec<crate::model::StackMapFrame>,
+    diags: Vec<crate::diag::DiagError>,
 }
 
 impl<'a> Lifter<'a> {
@@ -472,6 +476,11 @@ impl<'a> Lifter<'a> {
         };
         for (index, param) in method.desc.params.iter().enumerate() {
             let ty = types.add_resolved(param.clone());
+            if let Some(lvtt) = lvtt_for(code, slot, 0) {
+                if let Some(var) = types.vars.get_mut(ty.0 as usize) {
+                    var.signature = Some(lvtt.signature.clone());
+                }
+            }
             let local = LocalId::new(slot, 0);
             let lvt = lvt_for(code, slot, 0);
             vars.insert(VarInfo {
@@ -514,6 +523,8 @@ impl<'a> Lifter<'a> {
             current_block: BlockId(1),
             fallthrough: None,
             term: None,
+            frames: code.frames.clone(),
+            diags: Vec::new(),
         }
     }
 
@@ -1237,6 +1248,27 @@ impl<'a> Lifter<'a> {
                 "reachable block has no incoming edge",
             ));
         }
+        let frame = self.find_frame(start_pc);
+        if let Some(frame) = &frame {
+            if self.frame_conflicts(frame, incoming) {
+                self.diags.push(
+                    crate::diag::DiagError::new(
+                        crate::diag::Stage::Lift,
+                        DiagCode::DropFrame,
+                        format!(
+                            "StackMapTable frame at bci {start_pc} conflicts with a declaration; dropped"
+                        ),
+                    )
+                    .at_bci(start_pc),
+                );
+                self.frames.retain(|candidate| candidate.offset != start_pc);
+            }
+        }
+        let frame = frame.filter(|frame| {
+            self.frames
+                .iter()
+                .any(|candidate| candidate.offset == frame.offset)
+        });
         let stack_len = incoming.first().map(|entry| entry.stack.len()).unwrap_or(0);
         if incoming.iter().any(|entry| entry.stack.len() != stack_len) {
             return Err(LiftError::new(
@@ -1253,10 +1285,31 @@ impl<'a> Lifter<'a> {
                 .collect();
             if values.windows(2).all(|pair| pair[0].1 == pair[1].1) {
                 if let Some((_, value)) = values.first() {
+                    if let Some(ty) = frame
+                        .as_ref()
+                        .and_then(|frame| frame.stack.get(position))
+                        .and_then(frame_type_ref)
+                    {
+                        self.refine_value(*value, ty);
+                    }
                     stack.push(*value);
                 }
             } else {
-                let ty = self.value_type(values[0].1);
+                let first_ty = self
+                    .values
+                    .get(values[0].1)
+                    .map(|value| value.ty)
+                    .unwrap_or_else(|| self.types.add_resolved(TypeRef::Unknown));
+                let mut ty = self.value_type(values[0].1);
+                if self.type_var_open(first_ty) {
+                    if let Some(filled) = frame
+                        .as_ref()
+                        .and_then(|frame| frame.stack.get(position))
+                        .and_then(frame_type_ref)
+                    {
+                        ty = filled;
+                    }
+                }
                 let ty = self.types.add_resolved(ty);
                 let phi = self.values.push(Value {
                     op: ValueOp::Phi(values.clone()),
@@ -1293,14 +1346,31 @@ impl<'a> Lifter<'a> {
                 continue;
             };
             if per_pred.iter().all(|(_, local)| *local == first) {
+                if let Some(ty) = frame
+                    .as_ref()
+                    .and_then(|frame| frame.local(u16::try_from(slot).unwrap_or(u16::MAX)))
+                    .and_then(frame_type_ref)
+                {
+                    self.refine_var(first, ty);
+                }
                 *entry = Some(first);
                 continue;
             }
-            let ty = self
+            let mut ty = self
                 .vars
                 .get(first)
                 .map(|info| info.ty)
                 .unwrap_or_else(|| self.types.add_resolved(TypeRef::Unknown));
+            if self.type_var_open(ty) {
+                if let Some(filled) = frame
+                    .as_ref()
+                    .and_then(|frame| frame.local(u16::try_from(slot).unwrap_or(u16::MAX)))
+                    .and_then(frame_type_ref)
+                {
+                    let id = self.types.add_resolved(filled);
+                    ty = id;
+                }
+            }
             let local = self.phi_local(u16::try_from(slot).unwrap_or(u16::MAX), ty, start_pc);
             let mut args = Vec::with_capacity(per_pred.len());
             for (pred, value_local) in &per_pred {
@@ -1365,6 +1435,11 @@ impl<'a> Lifter<'a> {
             *version = version.saturating_add(1);
         }
         let lvt = lvt_for(self.code, slot, bci);
+        if let Some(lvtt) = lvtt_for(self.code, slot, bci) {
+            if let Some(var) = self.types.vars.get_mut(ty.0 as usize) {
+                var.signature = Some(lvtt.signature.clone());
+            }
+        }
         if self.vars.index_of(local).is_none() {
             self.vars.insert(VarInfo {
                 local,
@@ -1662,7 +1737,13 @@ impl<'a> Lifter<'a> {
         }
         let local = LocalId::new(slot, next_version);
         let lvt = lvt_for(self.code, slot, next_pc).or_else(|| lvt_for(self.code, slot, bci));
+        let lvtt = lvtt_for(self.code, slot, next_pc).or_else(|| lvtt_for(self.code, slot, bci));
         let ty = self.types.add_resolved(ty);
+        if let Some(lvtt) = lvtt {
+            if let Some(var) = self.types.vars.get_mut(ty.0 as usize) {
+                var.signature = Some(lvtt.signature.clone());
+            }
+        }
         if self.vars.index_of(local).is_none() {
             self.vars.insert(VarInfo {
                 local,
@@ -1691,6 +1772,84 @@ impl<'a> Lifter<'a> {
     fn lvt_type(&self, slot: u16, bci: u32) -> Option<TypeRef> {
         lvt_for(self.code, slot, bci).map(|entry| entry.ty.clone())
     }
+
+    fn find_frame(&self, start_pc: u32) -> Option<crate::model::StackMapFrame> {
+        self.frames
+            .iter()
+            .find(|frame| frame.offset == start_pc)
+            .cloned()
+    }
+
+    fn frame_conflicts(&self, frame: &crate::model::StackMapFrame, incoming: &[Incoming]) -> bool {
+        for entry in incoming {
+            for (slot, local) in entry.locals.iter().enumerate() {
+                let Some(local) = local else {
+                    continue;
+                };
+                let Some(info) = self.vars.get(*local) else {
+                    continue;
+                };
+                if !info.is_param && info.range.is_none() {
+                    continue;
+                }
+                let declared = self.types.resolved(info.ty);
+                let Some(crate::model::FrameType::Object(class)) =
+                    frame.local(u16::try_from(slot).unwrap_or(u16::MAX))
+                else {
+                    continue;
+                };
+                if !declared.is_unknown()
+                    && matches!(declared, TypeRef::Class(_) | TypeRef::Array(_, _))
+                    && declared != TypeRef::Class(class.clone())
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn refine_value(&mut self, value: ValueId, ty: TypeRef) {
+        let Some(entry) = self.values.get(value) else {
+            return;
+        };
+        let id = entry.ty;
+        if self.type_var_open(id) {
+            if let Some(var) = self.types.vars.get_mut(id.0 as usize) {
+                var.lower = ty.clone();
+                var.resolved = Some(ty);
+            }
+        }
+    }
+
+    fn type_var_open(&self, id: TypeVarId) -> bool {
+        self.types.get(id).is_some_and(|var| {
+            var.resolved
+                .as_ref()
+                .map_or(var.lower.is_unknown(), TypeRef::is_unknown)
+        })
+    }
+
+    fn refine_var(&mut self, local: LocalId, ty: TypeRef) {
+        let Some(info) = self.vars.get(local) else {
+            return;
+        };
+        let id = info.ty;
+        if self.type_var_open(id) {
+            if let Some(var) = self.types.vars.get_mut(id.0 as usize) {
+                var.lower = ty.clone();
+                var.resolved = Some(ty);
+            }
+        }
+    }
+}
+
+fn frame_type_ref(ty: &crate::model::FrameType) -> Option<TypeRef> {
+    match ty {
+        crate::model::FrameType::Object(class) => Some(TypeRef::Class(class.clone())),
+        crate::model::FrameType::Null => Some(TypeRef::Class(ClassRef::new("java/lang/Object"))),
+        crate::model::FrameType::Other => None,
+    }
 }
 
 fn lvt_for(code: &CodeView, slot: u16, bci: u32) -> Option<&crate::model::LocalVarEntry> {
@@ -1705,6 +1864,14 @@ fn lvt_range(entry: Option<&crate::model::LocalVarEntry>) -> Option<(u32, u32)> 
     entry.map(|entry| (entry.start_pc, entry.start_pc.saturating_add(entry.length)))
 }
 
+fn lvtt_for(code: &CodeView, slot: u16, bci: u32) -> Option<&crate::model::LocalVarTypeEntry> {
+    code.lvtt.iter().find(|entry| {
+        entry.slot == slot
+            && entry.start_pc <= bci
+            && bci < entry.start_pc.saturating_add(entry.length)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1714,7 +1881,8 @@ mod tests {
     use crate::diag::Budget;
     use crate::ir::body::{Body, ExprKind, LValue, Stmt};
     use crate::model::{
-        AccessFlags, ClassFile, CodeView, Instruction, LocalVarEntry, MethodDescriptor,
+        AccessFlags, ClassFile, CodeView, FrameEntry, FrameType, Instruction, LocalVarEntry,
+        MethodDescriptor, StackMapFrame,
     };
     use crate::passes;
     use crate::structure::{self, StructureOutput};
@@ -1738,6 +1906,7 @@ mod tests {
         ClassFile {
             major: 52,
             access: AccessFlags::PUBLIC,
+            signature: None,
             this_class: ClassRef::new("T"),
             super_class: Some(ClassRef::new("java/lang/Object")),
             interfaces: Vec::new(),
@@ -1761,7 +1930,9 @@ mod tests {
             lifted.ctor_head.as_ref(),
         )
         .expect("convert");
-        passes::pipeline(&mut body, class);
+        let _ = passes::pipeline(&mut body, class);
+        crate::types::coarse(&mut body, &Budget::default());
+        crate::types::fine(&mut body, &method.desc, class);
         (lifted, structured, body)
     }
 
@@ -1824,6 +1995,7 @@ mod tests {
                 },
             ],
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("f", "(I)I", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -1885,6 +2057,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("set", "()V", AccessFlags::empty(), code);
         let class = class(method.clone());
@@ -1935,6 +2108,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("a", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -1983,6 +2157,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("m", "()V", AccessFlags::empty(), code);
         let class = class(method.clone());
@@ -2017,6 +2192,7 @@ mod tests {
                 length: 2,
             }],
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("inc", "(I)V", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -2054,6 +2230,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("arr", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -2067,6 +2244,48 @@ mod tests {
         assert_eq!(new_array.args.len(), 2);
         assert_eq!(lifted.values.values[new_array.args[0].0 as usize].bci, 0);
         assert_eq!(lifted.values.values[new_array.args[1].0 as usize].bci, 1);
+    }
+
+    #[test]
+    fn a_frame_that_conflicts_with_a_declaration_is_dropped() {
+        let object = TypeRef::object();
+        let code = CodeView {
+            max_stack: 0,
+            max_locals: 1,
+            code_len: 2,
+            instrs: vec![
+                instruction(0, Instr::Goto(1)),
+                instruction(1, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: vec![LocalVarEntry {
+                slot: 0,
+                name: Arc::from("o"),
+                ty: object,
+                start_pc: 0,
+                length: 2,
+            }],
+            lvtt: Vec::new(),
+            frames: vec![StackMapFrame {
+                offset: 1,
+                locals: vec![FrameEntry {
+                    ty: FrameType::Object(ClassRef::new("java/lang/String")),
+                    slots: 1,
+                }],
+                stack: Vec::new(),
+            }],
+        };
+        let method = method("f", "(Ljava/lang/Object;)V", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        assert!(
+            lifted
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::DropFrame),
+            "expected DropFrame, got {:?}",
+            lifted.diags
+        );
     }
 
     #[test]
@@ -2088,6 +2307,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("b", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -2124,6 +2344,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("<init>", "()V", AccessFlags::PUBLIC, code);
         let class = class(method.clone());
@@ -2164,6 +2385,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("bad", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -2209,6 +2431,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("bump", "()I", AccessFlags::STATIC, code);
         let class = class(method.clone());
@@ -2301,6 +2524,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("getValue", "()I", AccessFlags::empty(), code);
         let class = class(method.clone());
@@ -2358,6 +2582,7 @@ mod tests {
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
+            frames: Vec::new(),
         };
         let method = method("make", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());

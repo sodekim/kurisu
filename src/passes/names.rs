@@ -1,57 +1,75 @@
 //! The only pass that writes `VarTable.name` (ADR 0006).
+//!
+//! Priority: `this` > LVT/LVTT name > `p<i>` > `v<seq>` > `t<k>`. Names are
+//! unique per method, real names are reserved before positional ones, a clash
+//! gets `_2`, `_3`, ..., synthetic names skip their numbering instead of
+//! taking a suffix, invalid names degrade to position names, and no variable
+//! may shadow a type simple name printed in this method.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::diag::PassStats;
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
-use crate::ir::table::VarInfo;
 use crate::ir::value::LocalId;
 use crate::model::{ClassRef, Ctx, TypeRef};
 
 pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
     let type_names = collect_type_names(body);
-    let order = var_order(&body.vars.vars);
+    let order = source_order(&body.vars.vars);
     let param_index = param_indices(&body.vars.vars);
 
-    let mut candidate: BTreeMap<LocalId, (String, bool)> = BTreeMap::new();
-    let mut synthetic_index = 0u32;
-    let mut local_index = 0u32;
-    for (position, info) in order.iter().enumerate() {
-        let (base, is_real) = if info.is_this {
-            ("this".to_string(), true)
-        } else if let Some(name) = &info.name {
-            if valid_name(name) {
-                (name.to_string(), true)
-            } else {
-                fallback(info, &param_index, &mut local_index, &mut synthetic_index)
-            }
-        } else {
-            fallback(info, &param_index, &mut local_index, &mut synthetic_index)
-        };
-        candidate.insert(info.local, (base, is_real));
-        let _ = position;
-    }
-
-    // Real names reserve their spelling first; later holders get `_2`, `_3`.
+    // A base is "real" when the LVT spelling is a legal Java identifier that
+    // is not a type name. Shadowing names still reserve their spelling so a
+    // real `String_2` keeps its name and the shadowed one lands on `String_3`.
+    let mut real_base: BTreeMap<LocalId, String> = BTreeMap::new();
     let mut owner: BTreeMap<String, LocalId> = BTreeMap::new();
     for info in &order {
-        if let Some((base, true)) = candidate.get(&info.local) {
-            owner.entry(base.clone()).or_insert(info.local);
+        if info.is_this {
+            real_base.insert(info.local, "this".to_string());
+            continue;
+        }
+        let Some(name) = info.name.as_deref() else {
+            continue;
+        };
+        if valid_name(name) {
+            real_base.insert(info.local, name.to_string());
+            owner.entry(name.to_string()).or_insert(info.local);
         }
     }
 
     let mut used: BTreeSet<String> = owner.keys().cloned().collect();
+    used.insert("this".to_string());
+
+    // Positional numbering is independent of the loop order above.
+    let mut param_cursor: BTreeMap<LocalId, usize> = BTreeMap::new();
     for info in &order {
-        let (base, is_real) = candidate
-            .get(&info.local)
-            .cloned()
-            .unwrap_or_else(|| ("v0".to_string(), false));
-        let keep = is_real && owner.get(&base) == Some(&info.local) && !type_names.contains(&base);
-        let name = if keep {
-            base
+        if info.is_param {
+            let index = param_index.get(&info.local.slot).copied().unwrap_or(0);
+            param_cursor.insert(info.local, index);
+        }
+    }
+    let mut synthetic_cursor = 0u32;
+    let v_index = value_indices(&body.vars.vars);
+
+    for info in &order {
+        let name = if info.is_this {
+            "this".to_string()
+        } else if let Some(base) = real_base.get(&info.local) {
+            let keep = owner.get(base) == Some(&info.local) && !type_names.contains(base);
+            if keep {
+                base.clone()
+            } else {
+                unique(base, &used, &type_names)
+            }
+        } else if info.is_param {
+            let base = format!("p{}", param_cursor.get(&info.local).copied().unwrap_or(0));
+            positional(&base, &used, &type_names, &mut None)
+        } else if info.synthetic {
+            positional("t", &used, &type_names, &mut Some(&mut synthetic_cursor))
         } else {
-            unique_name(&base, &used, &type_names)
+            let base = format!("v{}", v_index.get(&info.local).copied().unwrap_or(0));
+            positional(&base, &used, &type_names, &mut None)
         };
         used.insert(name.clone());
         if let Some(target) = body.vars.get_mut(info.local) {
@@ -71,30 +89,35 @@ pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
     }
 }
 
-fn fallback(
-    info: &VarInfo,
-    param_index: &BTreeMap<u16, usize>,
-    local_index: &mut u32,
-    synthetic_index: &mut u32,
-) -> (String, bool) {
-    if info.is_param {
-        let index = param_index.get(&info.local.slot).copied().unwrap_or(0);
-        return (format!("p{index}"), false);
+/// Assign a positional name. `t` uses `cursor` to skip taken numbers without
+/// a suffix; the other prefixes keep their exact spelling and are renamed with
+/// a suffix only if a real name already took it.
+fn positional(
+    base: &str,
+    used: &BTreeSet<String>,
+    type_names: &BTreeSet<String>,
+    cursor: &mut Option<&mut u32>,
+) -> String {
+    match cursor {
+        Some(cursor) => loop {
+            let candidate = format!("{base}{}", **cursor);
+            let next = (**cursor).saturating_add(1);
+            **cursor = next;
+            if !used.contains(&candidate)
+                && !type_names.contains(&candidate)
+                && valid_name(&candidate)
+            {
+                return candidate;
+            }
+        },
+        None => unique(base, used, type_names),
     }
-    if info.synthetic {
-        let index = *synthetic_index;
-        *synthetic_index = synthetic_index.saturating_add(1);
-        return (format!("t{index}"), false);
-    }
-    let index = *local_index;
-    *local_index = local_index.saturating_add(1);
-    (format!("v{index}"), false)
 }
 
-fn unique_name(base: &str, used: &BTreeSet<String>, type_names: &BTreeSet<String>) -> String {
+fn unique(base: &str, used: &BTreeSet<String>, type_names: &BTreeSet<String>) -> String {
     let mut candidate = base.to_string();
     let mut suffix = 2u32;
-    while used.contains(&candidate) || type_names.contains(&candidate) {
+    while used.contains(&candidate) || type_names.contains(&candidate) || !valid_name(&candidate) {
         candidate = format!("{base}_{suffix}");
         suffix = suffix.saturating_add(1);
         if suffix > 10_000 {
@@ -104,12 +127,20 @@ fn unique_name(base: &str, used: &BTreeSet<String>, type_names: &BTreeSet<String
     if valid_name(&candidate) {
         candidate
     } else {
-        format!("v{suffix}")
+        let mut index = 0u32;
+        loop {
+            let fallback = format!("v{index}");
+            if !used.contains(&fallback) && !type_names.contains(&fallback) {
+                return fallback;
+            }
+            index = index.saturating_add(1);
+        }
     }
 }
 
-fn var_order(vars: &[VarInfo]) -> Vec<VarInfo> {
-    let mut order: Vec<VarInfo> = vars.to_vec();
+/// Real names keep source order: `(start_pc | decl_bci, slot, version)`.
+fn source_order(vars: &[crate::ir::table::VarInfo]) -> Vec<crate::ir::table::VarInfo> {
+    let mut order: Vec<crate::ir::table::VarInfo> = vars.to_vec();
     order.sort_by_key(|info| {
         (
             info.range
@@ -123,8 +154,24 @@ fn var_order(vars: &[VarInfo]) -> Vec<VarInfo> {
     order
 }
 
-fn param_indices(vars: &[VarInfo]) -> BTreeMap<u16, usize> {
-    let mut params: Vec<VarInfo> = vars.iter().filter(|info| info.is_param).cloned().collect();
+/// `v<seq>` numbering: non-parameter, non-synthetic locals, ordered by
+/// `(slot, version)` and numbered from 0.
+fn value_indices(vars: &[crate::ir::table::VarInfo]) -> BTreeMap<LocalId, u32> {
+    let mut locals: Vec<&crate::ir::table::VarInfo> = vars
+        .iter()
+        .filter(|info| !info.is_param && !info.is_this && !info.synthetic)
+        .collect();
+    locals.sort_by_key(|info| (info.local.slot, info.local.version));
+    locals
+        .into_iter()
+        .enumerate()
+        .map(|(index, info)| (info.local, u32::try_from(index).unwrap_or(u32::MAX)))
+        .collect()
+}
+
+fn param_indices(vars: &[crate::ir::table::VarInfo]) -> BTreeMap<u16, usize> {
+    let mut params: Vec<&crate::ir::table::VarInfo> =
+        vars.iter().filter(|info| info.is_param).collect();
     params.sort_by_key(|info| info.local.slot);
     params
         .into_iter()
@@ -142,6 +189,11 @@ fn collect_type_names(body: &Body) -> BTreeSet<String> {
         if let Some(resolved) = &var.resolved {
             add_type_names(resolved, &mut names);
         }
+        if let Some(raw) = &var.signature {
+            if let Ok(sig) = crate::model::signature::parse_field(raw.as_str()) {
+                add_signature_names(&sig, &mut names);
+            }
+        }
     }
     walk_stmt(&body.root, &mut names);
     names
@@ -152,6 +204,44 @@ fn add_type_names(ty: &TypeRef, names: &mut BTreeSet<String>) {
         TypeRef::Class(class) => add_class_names(class, names),
         TypeRef::Array(element, _) => add_type_names(element, names),
         TypeRef::Primitive(_) | TypeRef::Unknown => {}
+    }
+}
+
+fn add_signature_names(ty: &crate::model::signature::TypeSig, names: &mut BTreeSet<String>) {
+    use crate::model::signature::{ClassSigType, TypeArg, TypeSig};
+    match ty {
+        TypeSig::Class(class) => {
+            add_signature_class(class, names);
+        }
+        TypeSig::Array(elem) => add_signature_names(elem, names),
+        TypeSig::Primitive(_) | TypeSig::Var(_) => {}
+    }
+
+    fn add_signature_class(class: &ClassSigType, names: &mut BTreeSet<String>) {
+        let source = class.binary_for_names();
+        for segment in source.split('.') {
+            if !segment.is_empty() {
+                names.insert(segment.to_string());
+            }
+        }
+        for arg in &class.args {
+            match arg {
+                TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => {
+                    add_signature_names(ty, names);
+                }
+                TypeArg::Any => {}
+            }
+        }
+        for segment in &class.segments {
+            for arg in &segment.args {
+                match arg {
+                    TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => {
+                        add_signature_names(ty, names);
+                    }
+                    TypeArg::Any => {}
+                }
+            }
+        }
     }
 }
 
@@ -201,8 +291,14 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
 fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>) {
     match target {
         LValue::Local(_) => {}
-        LValue::Field { target, owner, .. } => {
+        LValue::Field {
+            target,
+            owner,
+            desc,
+            ..
+        } => {
             add_class_names(owner, names);
+            add_type_names(desc, names);
             if let Some(target) = target {
                 walk_expr(target, names);
             }
@@ -217,8 +313,14 @@ fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>) {
 fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
     match &expr.kind {
         ExprKind::Const(_) | ExprKind::Local(_) => {}
-        ExprKind::FieldGet { target, owner, .. } => {
+        ExprKind::FieldGet {
+            target,
+            owner,
+            desc,
+            ..
+        } => {
             add_class_names(owner, names);
+            add_type_names(desc, names);
             if let Some(target) = target {
                 walk_expr(target, names);
             }
@@ -333,4 +435,186 @@ fn is_keyword(name: &str) -> bool {
             | "false"
             | "null"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ir::table::{TypeTable, VarInfo, VarTable};
+    use crate::ir::value::LocalId;
+    use crate::model::{AccessFlags, ClassFile};
+
+    fn class() -> ClassFile {
+        ClassFile {
+            major: 52,
+            access: AccessFlags::PUBLIC,
+            signature: None,
+            this_class: ClassRef::new("T"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    fn this_info() -> VarInfo {
+        let mut info = info(0, 0, Some("this"), false, false);
+        info.is_this = true;
+        info
+    }
+
+    fn body_with_vars(vars: Vec<VarInfo>) -> Body {
+        let mut types = TypeTable::default();
+        let mut table = VarTable::default();
+        for mut info in vars {
+            let id = types.add_resolved(TypeRef::int());
+            info.ty = id;
+            table.insert(info);
+        }
+        Body {
+            root: Stmt::Seq(Vec::new()),
+            types,
+            vars: table,
+        }
+    }
+
+    fn info(slot: u16, version: u16, name: Option<&str>, param: bool, synthetic: bool) -> VarInfo {
+        VarInfo {
+            local: LocalId::new(slot, version),
+            name: name.map(Arc::from),
+            ty: crate::ir::TypeVarId(0),
+            decl_bci: Some(u32::from(slot)),
+            range: if param || !synthetic {
+                Some((0, 100))
+            } else {
+                None
+            },
+            is_param: param,
+            is_this: false,
+            synthetic,
+        }
+    }
+
+    fn names_of(body: &Body) -> Vec<(u16, u16, String)> {
+        body.vars
+            .vars
+            .iter()
+            .map(|info| {
+                (
+                    info.local.slot,
+                    info.local.version,
+                    info.name
+                        .as_ref()
+                        .map(|name| name.to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn priority_and_suffixes_are_stable() {
+        let body = body_with_vars(vec![
+            this_info(),
+            info(1, 0, Some("n"), true, false),
+            info(2, 0, None, true, false),
+            info(3, 0, Some("n"), false, false),
+            info(4, 0, None, false, true),
+            info(5, 0, None, false, true),
+        ]);
+        let mut body = body;
+        let first = run(&mut body, &class());
+        assert!(first.changed);
+        let names = names_of(&body);
+        assert_eq!(names[0].2, "this");
+        assert_eq!(names[2].2, "p1");
+        // The second real `n` keeps a suffix; synthetic names skip numbers.
+        assert_eq!(names[3].2, "n_2");
+        assert_eq!(names[4].2, "t0");
+        assert_eq!(names[5].2, "t1");
+    }
+
+    #[test]
+    fn invalid_names_degrade_to_position_names() {
+        let mut body = body_with_vars(vec![
+            info(1, 0, Some("class"), false, false),
+            info(2, 0, Some("bad-name"), false, false),
+        ]);
+        run(&mut body, &class());
+        let names = names_of(&body);
+        assert_eq!(names[0].2, "v0");
+        assert_eq!(names[1].2, "v1");
+    }
+
+    #[test]
+    fn variables_avoid_type_simple_names() {
+        let mut body = body_with_vars(vec![info(1, 0, Some("String"), false, false)]);
+        let string = body
+            .types
+            .add_resolved(TypeRef::Class(ClassRef::new("java/lang/String")));
+        body.root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: LocalId::new(1, 0),
+            ty: string,
+            init: None,
+        }]);
+        run(&mut body, &class());
+        let names = names_of(&body);
+        assert_eq!(names[0].2, "String_2");
+    }
+
+    #[test]
+    fn synthetic_names_skip_real_names_and_do_not_take_suffixes() {
+        let mut body = body_with_vars(vec![
+            info(1, 0, Some("t0"), false, false),
+            info(2, 0, None, false, true),
+        ]);
+        run(&mut body, &class());
+        let names = names_of(&body);
+        assert_eq!(names[0].2, "t0");
+        assert_eq!(names[1].2, "t1");
+    }
+
+    #[test]
+    fn running_twice_is_byte_identical() {
+        let build = || {
+            body_with_vars(vec![
+                this_info(),
+                info(1, 0, Some("n"), true, false),
+                info(2, 0, Some("x"), false, false),
+                info(3, 0, None, false, true),
+            ])
+        };
+        let mut first = build();
+        let mut second = build();
+        run(&mut first, &class());
+        run(&mut second, &class());
+        run(&mut second, &class());
+        assert_eq!(names_of(&first), names_of(&second));
+    }
+
+    #[test]
+    fn javac_synthetic_names_are_copied() {
+        let mut body = body_with_vars(vec![
+            info(0, 0, Some("this$0"), false, false),
+            info(1, 0, Some("val$x"), false, false),
+        ]);
+        run(&mut body, &class());
+        let names = names_of(&body);
+        assert_eq!(names[0].2, "this$0");
+        assert_eq!(names[1].2, "val$x");
+    }
+
+    #[test]
+    fn underscore_and_keywords_are_invalid() {
+        assert!(!valid_name("_"));
+        assert!(!valid_name("int"));
+        assert!(valid_name("_x"));
+        assert!(valid_name("this$0"));
+        assert!(!valid_name(""));
+    }
 }

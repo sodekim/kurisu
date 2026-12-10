@@ -1,0 +1,4 @@
+body upcast () -> java.lang.Object access=static
+  seq
+    return
+      const "up"  ty=java.lang.String  bci=0
