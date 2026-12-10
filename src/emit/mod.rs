@@ -128,8 +128,9 @@ fn static_init_expr(
         }
         let mut types = TypeTable::default();
         let ty = types.add_resolved(field.desc.clone());
+        let constant = coerce_field_constant(&field.desc, constant);
         let expr = if constant.java_literal().is_some() {
-            Expr::new(ExprKind::Const(constant.clone()), ty, 0)
+            Expr::new(ExprKind::Const(constant), ty, 0)
         } else {
             diags.push(DiagError::new(
                 Stage::Emit,
@@ -163,6 +164,17 @@ fn static_init_expr(
         }));
     }
     Ok(None)
+}
+
+/// Class-file `ConstantValue` attributes store booleans as integers. Render
+/// them as Java booleans so the field initializer is assignable.
+fn coerce_field_constant(desc: &TypeRef, constant: &Constant) -> Constant {
+    match (desc, constant) {
+        (TypeRef::Primitive(Primitive::Boolean), Constant::Int(value)) => {
+            Constant::Boolean(*value != 0)
+        }
+        _ => constant.clone(),
+    }
 }
 
 fn zero_value(desc: &TypeRef) -> Constant {
@@ -423,6 +435,28 @@ mod tests {
             .diags
             .iter()
             .any(|diag| diag.code == DiagCode::Unrepresentable));
+    }
+
+    #[test]
+    fn static_boolean_constant_value_renders_as_a_boolean() {
+        let field = Arc::new(FieldInfo {
+            flags: AccessFlags::STATIC | AccessFlags::FINAL,
+            name: Arc::from("ENABLED"),
+            desc: TypeRef::boolean(),
+            signature: None,
+            constant: Some(Constant::Int(1)),
+        });
+        let class = sample_class(vec![field], Vec::new());
+        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        match &unit.root.fields[0].init {
+            Some(FieldInit { expr, .. }) => {
+                assert!(matches!(
+                    expr.kind,
+                    ExprKind::Const(Constant::Boolean(true))
+                ))
+            }
+            None => panic!("expected a boolean initializer"),
+        }
     }
 
     #[test]

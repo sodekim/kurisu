@@ -15,6 +15,8 @@ public class FieldsStatics {
 
     static final int COMPUTED;
 
+    static final boolean ENABLED = true;
+
     static int seeded;
 
     static int other;

@@ -8,6 +8,7 @@ public class FieldsStatics {
     static final char LETTER = 'F';
     static final double PI = 3.5;
     static final int COMPUTED = compute();
+    static final boolean ENABLED = true;
     static int seeded = seed();
     static int other = 11;
     int value;
