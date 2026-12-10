@@ -410,6 +410,7 @@ impl<'a> Converter<'a> {
         let kind = match &value.op {
             ValueOp::Const(constant) => ExprKind::Const(constant.clone()),
             ValueOp::LocalGet(local) => ExprKind::Local(*local),
+            ValueOp::OuterThis { level } => ExprKind::OuterThis { level: *level },
             ValueOp::LocalPut(_) => return Err(internal("local write used as an expression")),
             ValueOp::FieldGet {
                 owner,

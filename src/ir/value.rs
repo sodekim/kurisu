@@ -78,6 +78,9 @@ pub(crate) enum CtorTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CtorHead {
     pub target: CtorTarget,
+    /// Descriptor of the targeted constructor. Kept so `nest` can drop
+    /// accessor-constructor marker parameters from the head.
+    pub desc: MethodDescriptor,
     pub args: Vec<ValueId>,
 }
 
@@ -102,6 +105,12 @@ pub(crate) enum ValueOp {
     /// `effects = WRITES` so the dead-value rule never drops it and so no
     /// other expression moves across the definition point.
     LocalPut(LocalId),
+    /// An enclosing instance (`X.this`). `level` is the host-chain level
+    /// (`this$k`'s `k`), 0 being the top-level class. Produced only by
+    /// `nest`; never represents `this` itself.
+    OuterThis {
+        level: u32,
+    },
     FieldGet {
         owner: ClassRef,
         name: Arc<str>,

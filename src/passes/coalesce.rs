@@ -341,7 +341,7 @@ fn rename_lvalue(target: &mut LValue, keep: LocalId, members: &BTreeSet<LocalId>
 
 fn rename_expr(expr: &mut Expr, keep: LocalId, members: &BTreeSet<LocalId>) {
     match &mut expr.kind {
-        ExprKind::Const(_) => {}
+        ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => {
             if members.contains(local) {
                 *local = keep;
@@ -513,7 +513,7 @@ fn visit_lvalue_reads(target: &LValue, visit: &mut impl FnMut(LocalId, u32)) {
 
 fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId, u32)) {
     match &expr.kind {
-        ExprKind::Const(_) => {}
+        ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => visit(*local, expr.bci),
         ExprKind::FieldGet { target, .. } => {
             if let Some(target) = target {

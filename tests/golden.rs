@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str, &str, &str); 8] = [
+const CASES: [(&str, &str, &str, &str); 9] = [
     (
         "FieldsStatics",
         "FieldsStatics",
@@ -33,6 +33,12 @@ const CASES: [(&str, &str, &str, &str); 8] = [
     ("Enum", "Enum", "Enum", "demo.Enum"),
     ("EnumComplex", "Enum", "EnumComplex", "demo.EnumComplex"),
     ("EnumEmpty", "Enum", "EnumEmpty", "demo.EnumEmpty"),
+    (
+        "MemberInner",
+        "MemberInner",
+        "MemberInner",
+        "demo.MemberInner$Inner",
+    ),
 ];
 
 const SWITCH: [(&str, &str); 2] = [

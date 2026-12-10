@@ -501,7 +501,9 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
                 || expr_calls_enum_api(then_, class)
                 || expr_calls_enum_api(else_, class)
         }
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => false,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            false
+        }
     }
 }
 
@@ -616,7 +618,7 @@ fn param_free(expr: &Expr) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             param_free(cond) && param_free(then_) && param_free(else_)
         }
-        ExprKind::Const(_) | ExprKind::New(_) => true,
+        ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => true,
     }
 }
 
@@ -888,6 +890,7 @@ mod tests {
     fn class(fields: Vec<FieldDecl>, methods: Vec<MethodDecl>) -> ClassDecl {
         ClassDecl {
             name: class_ref("demo/T"),
+            inner_name: None,
             flags: AccessFlags::PUBLIC,
             super_: Some(class_ref("demo/Base")),
             interfaces: Vec::new(),

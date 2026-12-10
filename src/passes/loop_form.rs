@@ -607,7 +607,9 @@ fn replace_next(expr: &Expr, iterator: LocalId) -> Option<(crate::ir::table::Typ
                 )
             }
         }
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => return None,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            return None
+        }
     };
     Some((changed, Expr::new(kind, expr.ty, expr.bci)))
 }
@@ -714,7 +716,7 @@ fn lvalue_reads(target: &LValue, local: LocalId) -> bool {
 fn expr_reads(expr: &Expr, local: LocalId) -> bool {
     match &expr.kind {
         ExprKind::Local(used) => *used == local,
-        ExprKind::Const(_) | ExprKind::New(_) => false,
+        ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => false,
         ExprKind::FieldGet { target, .. } => target
             .as_ref()
             .is_some_and(|target| expr_reads(target, local)),

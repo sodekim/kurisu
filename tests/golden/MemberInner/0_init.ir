@@ -1,0 +1,5 @@
+body <init> (demo.MemberInner) -> void access=-
+  seq
+    ctor-call this
+      const 1  ty=int  bci=2
+    return

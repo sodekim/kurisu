@@ -20,6 +20,9 @@ pub(crate) struct Unit {
 #[derive(Clone, Debug)]
 pub(crate) struct ClassDecl {
     pub name: ClassRef,
+    /// `InnerClasses.inner_name` for a member-nested declaration; `None` for
+    /// the host shell and top-level classes. `name` stays the binary name.
+    pub inner_name: Option<Arc<str>>,
     pub flags: AccessFlags,
     pub super_: Option<ClassRef>,
     pub interfaces: Vec<ClassRef>,

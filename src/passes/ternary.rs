@@ -289,7 +289,9 @@ fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_uses(cond, local) + expr_uses(then_, local) + expr_uses(else_, local)
         }
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => 0,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            0
+        }
     };
     own + children
 }

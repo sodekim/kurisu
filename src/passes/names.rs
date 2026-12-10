@@ -365,7 +365,7 @@ fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>) {
 
 fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
     match &expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) => {}
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::FieldGet {
             target,
             owner,

@@ -135,6 +135,7 @@ pub fn decompile(bytes: &[u8]) -> Result<Output, DiagError> {
 pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError> {
     let class = classfile::parse(bytes)?;
     let nest = nest::plan(&class);
+    let accessors = collect_accessors(&class, &opts.budget);
     let count = class.methods.len();
     let mut bodies: Vec<Option<Body>> = vec![None; count];
     let mut stubs: Vec<Option<DiagCode>> = vec![None; count];
@@ -153,7 +154,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
             continue;
         }
         match lift::lift(&class, method, &opts.budget) {
-            Ok(lifted) => {
+            Ok(mut lifted) => {
                 collect_stage_diags(index, lifted.diags.clone(), &mut collected);
                 if &*method.name == "<init>"
                     && !is_object_ctor(&class, method)
@@ -162,11 +163,23 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                     return Err(ctor_failure(&class));
                 }
                 let mut cfg = lifted.cfg;
-                if let Err(error) = nest::lower(&mut cfg, &nest) {
+                if let Err(error) = nest::lower(
+                    &cfg,
+                    &class,
+                    method,
+                    &mut lifted.values,
+                    &mut lifted.ctor_head,
+                    &nest,
+                    &accessors,
+                ) {
+                    if error.code == DiagCode::CtorUnrepresentable {
+                        return Err(error);
+                    }
                     stub_method(
                         &class,
                         method,
                         index,
+                        error.stage,
                         error.code,
                         error.bci,
                         error.message,
@@ -188,6 +201,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             &class,
                             method,
                             index,
+                            error.stage,
                             error.code,
                             error.bci,
                             error.message,
@@ -208,6 +222,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         &class,
                         method,
                         index,
+                        error.stage,
                         error.code,
                         error.bci,
                         error.message,
@@ -278,6 +293,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 &class,
                                 method,
                                 index,
+                                error.stage,
                                 error.code,
                                 error.bci,
                                 error.message,
@@ -325,9 +341,24 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
         }
     }
 
+    if nest.restore_rejected {
+        collected.push((
+            usize::MAX,
+            DiagError::new(
+                Stage::Nest,
+                DiagCode::SugarDiverged,
+                format!(
+                    "{} keeps its this$k field: the external-instance conditions do not hold",
+                    class.this_class.source_name()
+                ),
+            ),
+        ));
+    }
     let mut unit = emit::prepare(&class, &nest, &bodies)?;
-    for method in &mut unit.root.methods {
-        method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+    if let Some(input) = find_class_mut(&mut unit.root, class.this_class.as_str()) {
+        for method in &mut input.methods {
+            method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+        }
     }
     inits::fold(&mut unit)?;
 
@@ -366,6 +397,7 @@ fn stub_method(
     class: &ClassFile,
     method: &MethodInfo,
     index: usize,
+    stage: Stage,
     code: DiagCode,
     bci: Option<u32>,
     message: String,
@@ -391,7 +423,7 @@ fn stub_method(
         stats[index] = Some(StructureStats::default());
         collected.push((
             index,
-            DiagError::new(Stage::Lift, code, message)
+            DiagError::new(stage, code, message)
                 .at_optional(bci)
                 .for_method(index),
         ));
@@ -402,7 +434,7 @@ fn stub_method(
     stats[index] = Some(StructureStats::default());
     collected.push((
         index,
-        DiagError::new(Stage::Lift, code, message)
+        DiagError::new(stage, code, message)
             .at_optional(bci)
             .for_method(index),
     ));
@@ -463,6 +495,41 @@ fn merge_passes(target: &mut PassReport, source: &PassReport) {
             }
         }
     }
+}
+
+fn collect_accessors(
+    class: &ClassFile,
+    budget: &Budget,
+) -> std::collections::BTreeMap<(String, String), nest::AccessorShape> {
+    use std::collections::BTreeMap;
+    let mut accessors = BTreeMap::new();
+    for method in &class.methods {
+        if !method.name.starts_with("access$") || method.code.is_none() {
+            continue;
+        }
+        let Ok(lifted) = lift::lift(class, method, budget) else {
+            continue;
+        };
+        if let Some(shape) = nest::accessor_shape(&lifted.values) {
+            accessors.insert((method.name.to_string(), method.desc.to_string()), shape);
+        }
+    }
+    accessors
+}
+
+fn find_class_mut<'a>(
+    root: &'a mut crate::ir::unit::ClassDecl,
+    name: &str,
+) -> Option<&'a mut crate::ir::unit::ClassDecl> {
+    if root.name.as_str() == name {
+        return Some(root);
+    }
+    for inner in &mut root.inner {
+        if let Some(found) = find_class_mut(inner, name) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn build_report(

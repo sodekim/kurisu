@@ -48,11 +48,14 @@ fn render_class(
             "annotation and module classes are not supported yet",
         ));
     }
-    if class.flags.contains(AccessFlags::INTERFACE) {
+    let is_interface = class.flags.contains(AccessFlags::INTERFACE);
+    if is_interface
+        && (!class.fields.is_empty() || !class.methods.is_empty() || class.static_init.is_some())
+    {
         return Err(DiagError::new(
             Stage::Emit,
             DiagCode::EmitFailed,
-            "interface rendering is not supported yet",
+            "interface member rendering is not supported yet",
         ));
     }
     let is_enum = class.flags.contains(AccessFlags::ENUM);
@@ -94,7 +97,7 @@ fn render_class(
             )),
         }
     }
-    if super_text.is_none() && !is_enum {
+    if super_text.is_none() && !is_enum && !is_interface {
         if let Some(super_) = &class.super_ {
             if super_.as_str() != "java/lang/Object" {
                 super_text = Some(table.class_name(super_));
@@ -108,17 +111,25 @@ fn render_class(
     } else if is_enum {
         header.push_str(&downgraded_enum_modifiers(class));
     } else {
-        header.push_str(&class_modifiers(class));
-        header.push_str("class ");
+        header.push_str(&class_modifiers(class, indent > 0));
+        if is_interface {
+            header.push_str("interface ");
+        } else {
+            header.push_str("class ");
+        }
     }
-    header.push_str(class.name.binary_simple_name());
+    header.push_str(&source_simple_name(class));
     header.push_str(&type_params);
     if let Some(super_text) = super_text {
         header.push_str(" extends ");
         header.push_str(&super_text);
     }
     if !interfaces_text.is_empty() {
-        header.push_str(" implements ");
+        if is_interface {
+            header.push_str(" extends ");
+        } else {
+            header.push_str(" implements ");
+        }
         header.push_str(&interfaces_text.join(", "));
     }
     header.push_str(" {");
@@ -148,7 +159,8 @@ fn render_class(
         if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
             continue;
         }
-        let (field_lines, field_diags) = render_field(field, table, indent + 1, &class_params)?;
+        let (field_lines, field_diags) =
+            render_field(field, class, table, indent + 1, &class_params)?;
         diags.extend(field_diags);
         members.push(field_lines);
     }
@@ -163,6 +175,11 @@ fn render_class(
             render_method(method, class, table, indent + 1, &class_params);
         diags.extend(method_diags);
         members.push(method_lines);
+    }
+    for inner in &class.inner {
+        let mut nested = Vec::new();
+        render_class(inner, table, indent + 1, &mut nested, diags)?;
+        members.push(nested);
     }
     if simple_enum && enum_constant_count == 0 && !members.is_empty() {
         // A member declaration after an empty constant list needs the
@@ -179,9 +196,20 @@ fn render_class(
     Ok(())
 }
 
-fn class_modifiers(class: &ClassDecl) -> String {
+fn class_modifiers(class: &ClassDecl, nested: bool) -> String {
     let mut parts = Vec::new();
-    if class.flags.contains(AccessFlags::PUBLIC) {
+    if nested {
+        if class.flags.contains(AccessFlags::PUBLIC) {
+            parts.push("public");
+        } else if class.flags.contains(AccessFlags::PROTECTED) {
+            parts.push("protected");
+        } else if class.flags.contains(AccessFlags::PRIVATE) {
+            parts.push("private");
+        }
+        if class.flags.contains(AccessFlags::STATIC) {
+            parts.push("static");
+        }
+    } else if class.flags.contains(AccessFlags::PUBLIC) {
         parts.push("public");
     }
     if class.flags.contains(AccessFlags::ABSTRACT) {
@@ -193,6 +221,13 @@ fn class_modifiers(class: &ClassDecl) -> String {
         String::new()
     } else {
         format!("{} ", parts.join(" "))
+    }
+}
+
+fn source_simple_name(class: &ClassDecl) -> String {
+    match &class.inner_name {
+        Some(name) => name.to_string(),
+        None => class.name.top_level_simple_name().to_string(),
     }
 }
 
@@ -234,6 +269,7 @@ fn downgraded_enum_modifiers(class: &ClassDecl) -> String {
 
 fn render_field(
     field: &FieldDecl,
+    class: &ClassDecl,
     table: &NameTable,
     indent: usize,
     class_params: &[signature::TypeParam],
@@ -291,6 +327,7 @@ fn render_field(
             &init.expr,
             &init.types,
             None,
+            class,
             table,
             &field.info.desc,
             PREC_TERNARY,
@@ -337,6 +374,7 @@ fn render_static_init(
                 render_stmt(
                     stmt,
                     body,
+                    class,
                     table,
                     indent + 1,
                     Some(&blank_finals),
@@ -351,6 +389,7 @@ fn render_static_init(
                 render_stmt(
                     stmt,
                     body,
+                    class,
                     table,
                     indent + 1,
                     Some(&blank_finals),
@@ -389,10 +428,11 @@ fn render_method(
 
     let mut body_lines = Vec::new();
     if let Some(code) = method.stub {
-        body_lines.extend(placeholder(&pad, method, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code));
     } else if let Some(body) = &method.body {
         match render_body_stmts(
             body,
+            class,
             table,
             indent + 1,
             &mut body_lines,
@@ -404,7 +444,7 @@ fn render_method(
                 let code = error.code;
                 diags.push(error.for_method(usize::from(method.id.0)));
                 body_lines.clear();
-                body_lines.extend(placeholder(&pad, method, table, code));
+                body_lines.extend(placeholder(&pad, method, class, table, code));
             }
         }
     } else {
@@ -417,7 +457,7 @@ fn render_method(
             )
             .for_method(usize::from(method.id.0)),
         );
-        body_lines.extend(placeholder(&pad, method, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code));
     }
 
     let mut lines = vec![format!("{signature} {{")];
@@ -446,7 +486,7 @@ fn method_signature(
         };
     let varargs = method.info.flags.contains(AccessFlags::VARARGS);
     let name = if &*method.info.name == "<init>" {
-        class.name.binary_simple_name().to_string()
+        source_simple_name(class)
     } else {
         method.info.name.to_string()
     };
@@ -586,7 +626,7 @@ fn method_signature_fallback(
 ) -> String {
     let mut line = method_modifiers(method);
     if &*method.info.name == "<init>" {
-        line.push_str(class.name.binary_simple_name());
+        line.push_str(&source_simple_name(class));
     } else {
         line.push_str(&table.type_name(&method.info.desc.ret));
         line.push(' ');
@@ -677,7 +717,13 @@ fn param_name(method: &MethodDecl, slot: u16, index: usize) -> Result<String, Di
         })
 }
 
-fn placeholder(pad: &str, method: &MethodDecl, table: &NameTable, code: DiagCode) -> Vec<String> {
+fn placeholder(
+    pad: &str,
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    code: DiagCode,
+) -> Vec<String> {
     let mut lines = Vec::new();
     if &*method.info.name == "<init>" {
         if let Some(body) = &method.body {
@@ -689,6 +735,7 @@ fn placeholder(pad: &str, method: &MethodDecl, table: &NameTable, code: DiagCode
                             arg,
                             &body.types,
                             Some(&body.vars),
+                            class,
                             table,
                             &TypeRef::void(),
                             PREC_TERNARY,
@@ -714,6 +761,7 @@ fn placeholder(pad: &str, method: &MethodDecl, table: &NameTable, code: DiagCode
 
 fn render_body_stmts(
     body: &Body,
+    class: &ClassDecl,
     table: &NameTable,
     indent: usize,
     out: &mut Vec<String>,
@@ -723,11 +771,31 @@ fn render_body_stmts(
     match &body.root {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, None, out, diags, method_index)?;
+                render_stmt(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    indent,
+                    None,
+                    out,
+                    diags,
+                    method_index,
+                )?;
             }
             Ok(())
         }
-        stmt => render_stmt(stmt, body, table, indent, None, out, diags, method_index),
+        stmt => render_stmt(
+            stmt,
+            body,
+            class,
+            table,
+            indent,
+            None,
+            out,
+            diags,
+            method_index,
+        ),
     }
 }
 
@@ -735,6 +803,7 @@ fn render_body_stmts(
 fn render_stmt(
     stmt: &Stmt,
     body: &Body,
+    class: &ClassDecl,
     table: &NameTable,
     indent: usize,
     blank_static_finals: Option<&BTreeSet<&str>>,
@@ -749,6 +818,7 @@ fn render_stmt(
                 render_stmt(
                     stmt,
                     body,
+                    class,
                     table,
                     indent,
                     blank_static_finals,
@@ -799,6 +869,7 @@ fn render_stmt(
                     init,
                     &body.types,
                     Some(&body.vars),
+                    class,
                     table,
                     &body.types.resolved(*ty),
                     PREC_TERNARY,
@@ -809,11 +880,12 @@ fn render_stmt(
             Ok(())
         }
         Stmt::Assign { target, value } => {
-            let target = lvalue_text(target, body, table, blank_static_finals)?;
+            let target = lvalue_text(target, body, class, table, blank_static_finals)?;
             let value = expr_text(
                 value,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(value.ty),
                 PREC_TERNARY,
@@ -833,6 +905,7 @@ fn render_stmt(
                         arg,
                         &body.types,
                         Some(&body.vars),
+                        class,
                         table,
                         &TypeRef::void(),
                         PREC_TERNARY,
@@ -847,6 +920,7 @@ fn render_stmt(
                 expr,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &TypeRef::void(),
                 PREC_TERNARY,
@@ -859,6 +933,7 @@ fn render_stmt(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
@@ -867,6 +942,7 @@ fn render_stmt(
             render_stmt(
                 then_,
                 body,
+                class,
                 table,
                 indent + 1,
                 blank_static_finals,
@@ -879,6 +955,7 @@ fn render_stmt(
                 render_stmt(
                     else_,
                     body,
+                    class,
                     table,
                     indent + 1,
                     blank_static_finals,
@@ -899,6 +976,7 @@ fn render_stmt(
                 selector,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(selector.ty),
                 PREC_TERNARY,
@@ -915,6 +993,7 @@ fn render_stmt(
                     render_stmt(
                         stmt,
                         body,
+                        class,
                         table,
                         indent + 2,
                         blank_static_finals,
@@ -932,6 +1011,7 @@ fn render_stmt(
                 render_stmt(
                     default,
                     body,
+                    class,
                     table,
                     indent + 2,
                     blank_static_finals,
@@ -951,6 +1031,7 @@ fn render_stmt(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
@@ -959,6 +1040,7 @@ fn render_stmt(
             render_stmt(
                 loop_body,
                 body,
+                class,
                 table,
                 indent + 1,
                 blank_static_finals,
@@ -977,6 +1059,7 @@ fn render_stmt(
             render_stmt(
                 loop_body,
                 body,
+                class,
                 table,
                 indent + 1,
                 blank_static_finals,
@@ -988,6 +1071,7 @@ fn render_stmt(
                 cond,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &TypeRef::boolean(),
                 PREC_TERNARY,
@@ -1003,7 +1087,7 @@ fn render_stmt(
         } => {
             let init = init
                 .iter()
-                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .map(|stmt| for_clause_text(stmt, body, class, table, blank_static_finals))
                 .collect::<Result<Vec<_>, _>>()?
                 .join(", ");
             let cond = match cond {
@@ -1011,6 +1095,7 @@ fn render_stmt(
                     cond,
                     &body.types,
                     Some(&body.vars),
+                    class,
                     table,
                     &TypeRef::boolean(),
                     PREC_TERNARY,
@@ -1019,13 +1104,14 @@ fn render_stmt(
             };
             let update = update
                 .iter()
-                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .map(|stmt| for_clause_text(stmt, body, class, table, blank_static_finals))
                 .collect::<Result<Vec<_>, _>>()?
                 .join(", ");
             out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
             render_stmt(
                 loop_body,
                 body,
+                class,
                 table,
                 indent + 1,
                 blank_static_finals,
@@ -1047,6 +1133,7 @@ fn render_stmt(
                 iterable,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(iterable.ty),
                 PREC_TERNARY,
@@ -1058,6 +1145,7 @@ fn render_stmt(
             render_stmt(
                 loop_body,
                 body,
+                class,
                 table,
                 indent + 1,
                 blank_static_finals,
@@ -1081,6 +1169,7 @@ fn render_stmt(
                 render_stmt(
                     labeled,
                     body,
+                    class,
                     table,
                     indent,
                     blank_static_finals,
@@ -1097,6 +1186,7 @@ fn render_stmt(
                 render_stmt(
                     labeled,
                     body,
+                    class,
                     table,
                     indent + 1,
                     blank_static_finals,
@@ -1134,6 +1224,7 @@ fn render_stmt(
                         value,
                         &body.types,
                         Some(&body.vars),
+                        class,
                         table,
                         &TypeRef::void(),
                         PREC_TERNARY,
@@ -1149,6 +1240,7 @@ fn render_stmt(
                 value,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &TypeRef::void(),
                 PREC_TERNARY,
@@ -1187,6 +1279,7 @@ fn label_name(label: crate::ir::region::LabelId) -> String {
 fn for_clause_text(
     stmt: &Stmt,
     body: &Body,
+    class: &ClassDecl,
     table: &NameTable,
     blank_static_finals: Option<&BTreeSet<&str>>,
 ) -> Result<String, DiagError> {
@@ -1199,6 +1292,7 @@ fn for_clause_text(
                     init,
                     &body.types,
                     Some(&body.vars),
+                    class,
                     table,
                     &body.types.resolved(*ty),
                     PREC_TERNARY,
@@ -1209,11 +1303,12 @@ fn for_clause_text(
             Ok(text)
         }
         Stmt::Assign { target, value } => {
-            let target = lvalue_text(target, body, table, blank_static_finals)?;
+            let target = lvalue_text(target, body, class, table, blank_static_finals)?;
             let value = expr_text(
                 value,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(value.ty),
                 PREC_TERNARY,
@@ -1224,6 +1319,7 @@ fn for_clause_text(
             expr,
             &body.types,
             Some(&body.vars),
+            class,
             table,
             &TypeRef::void(),
             PREC_TERNARY,
@@ -1239,6 +1335,7 @@ fn for_clause_text(
 fn lvalue_text(
     target: &LValue,
     body: &Body,
+    class: &ClassDecl,
     table: &NameTable,
     blank_static_finals: Option<&BTreeSet<&str>>,
 ) -> Result<String, DiagError> {
@@ -1266,6 +1363,7 @@ fn lvalue_text(
                 target,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(target.ty),
                 PREC_POSTFIX,
@@ -1277,6 +1375,7 @@ fn lvalue_text(
                 array,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(array.ty),
                 PREC_POSTFIX,
@@ -1285,6 +1384,7 @@ fn lvalue_text(
                 index,
                 &body.types,
                 Some(&body.vars),
+                class,
                 table,
                 &body.types.resolved(index.ty),
                 PREC_TERNARY,
@@ -1323,15 +1423,42 @@ const PREC_UNARY: u8 = 14;
 const PREC_POSTFIX: u8 = 15;
 const PREC_ATOM: u8 = 16;
 
+/// The enclosing class at `level` (0 = top-level) of a member-nested binary
+/// name. `nest` only emits `OuterThis` for member classes, whose binary names
+/// encode the host chain with `$`.
+fn enclosing_class(current: &ClassRef, level: u32) -> ClassRef {
+    let name = current.as_str();
+    let (package, simple) = match name.rfind('/') {
+        Some(index) => (&name[..=index], &name[index + 1..]),
+        None => ("", name),
+    };
+    let mut segments = simple.split('$');
+    let mut out = String::from(package);
+    if let Some(first) = segments.next() {
+        out.push_str(first);
+    }
+    for _ in 0..level {
+        match segments.next() {
+            Some(segment) => {
+                out.push('$');
+                out.push_str(segment);
+            }
+            None => break,
+        }
+    }
+    ClassRef::new(out)
+}
+
 fn expr_text(
     expr: &Expr,
     types: &TypeTable,
     vars: Option<&VarTable>,
+    class: &ClassDecl,
     table: &NameTable,
     _expected: &TypeRef,
     min_precedence: u8,
 ) -> Result<String, DiagError> {
-    let (text, precedence) = expr_text_inner(expr, types, vars, table)?;
+    let (text, precedence) = expr_text_inner(expr, types, vars, class, table)?;
     if precedence < min_precedence {
         Ok(format!("({text})"))
     } else {
@@ -1343,10 +1470,19 @@ fn expr_text_inner(
     expr: &Expr,
     types: &TypeTable,
     vars: Option<&VarTable>,
+    class: &ClassDecl,
     table: &NameTable,
 ) -> Result<(String, u8), DiagError> {
     let child = |expr: &Expr, min: u8| -> Result<String, DiagError> {
-        expr_text(expr, types, vars, table, &types.resolved(expr.ty), min)
+        expr_text(
+            expr,
+            types,
+            vars,
+            class,
+            table,
+            &types.resolved(expr.ty),
+            min,
+        )
     };
     match &expr.kind {
         ExprKind::Const(constant) => {
@@ -1376,6 +1512,10 @@ fn expr_text_inner(
                 DiagCode::EmitFailed,
                 format!("local x{}.{} has no name", local.slot, local.version),
             ))
+        }
+        ExprKind::OuterThis { level } => {
+            let target = enclosing_class(&class.name, *level);
+            Ok((format!("{}.this", table.class_name(&target)), PREC_POSTFIX))
         }
         ExprKind::FieldGet {
             target,

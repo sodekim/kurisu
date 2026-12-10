@@ -16,7 +16,7 @@ pub(crate) use ctx::Ctx;
 pub(crate) use descriptor::{
     parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
 };
-pub(crate) use nest_plan::{nest_plan, NestPlan};
+pub(crate) use nest_plan::{is_local_like, nest_plan, type_has_local_like, NestLevel, NestPlan};
 pub(crate) use signature::SignatureRef;
 
 bitflags! {
