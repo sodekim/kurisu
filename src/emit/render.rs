@@ -11,7 +11,9 @@ use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::signature;
 use crate::model::Ctx;
-use crate::model::{format_constant, AccessFlags, BinOpKind, ClassRef, TypeRef, UnOpKind};
+use crate::model::{
+    format_constant, AccessFlags, BinOpKind, ClassRef, MethodDescriptor, TypeRef, UnOpKind,
+};
 
 pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {
     let table = NameTable::new(unit);
@@ -39,14 +41,11 @@ fn render_class(
     lines: &mut Vec<String>,
     diags: &mut Vec<DiagError>,
 ) -> Result<(), DiagError> {
-    if class.flags.contains(AccessFlags::ENUM)
-        || class.flags.contains(AccessFlags::ANNOTATION)
-        || class.flags.contains(AccessFlags::MODULE)
-    {
+    if class.flags.contains(AccessFlags::ANNOTATION) || class.flags.contains(AccessFlags::MODULE) {
         return Err(DiagError::new(
             Stage::Emit,
             DiagCode::EmitFailed,
-            "enum, annotation and module classes are not supported yet",
+            "annotation and module classes are not supported yet",
         ));
     }
     if class.flags.contains(AccessFlags::INTERFACE) {
@@ -56,6 +55,8 @@ fn render_class(
             "interface rendering is not supported yet",
         ));
     }
+    let is_enum = class.flags.contains(AccessFlags::ENUM);
+    let simple_enum = is_enum && class.methods.iter().any(|method| method.enum_header);
     let pad = "    ".repeat(indent);
     let mut class_params: Vec<signature::TypeParam> = Vec::new();
     let mut type_params = String::new();
@@ -72,9 +73,11 @@ fn render_class(
             {
                 type_params = signature::render_type_params(&sig.type_params);
                 class_params = sig.type_params.clone();
-                if let Some(super_) = &class.super_ {
-                    if super_.as_str() != "java/lang/Object" {
-                        super_text = Some(signature::render_type(&sig.super_));
+                if !is_enum {
+                    if let Some(super_) = &class.super_ {
+                        if super_.as_str() != "java/lang/Object" {
+                            super_text = Some(signature::render_type(&sig.super_));
+                        }
                     }
                 }
                 interfaces_text = sig.interfaces.iter().map(signature::render_type).collect();
@@ -91,7 +94,7 @@ fn render_class(
             )),
         }
     }
-    if super_text.is_none() {
+    if super_text.is_none() && !is_enum {
         if let Some(super_) = &class.super_ {
             if super_.as_str() != "java/lang/Object" {
                 super_text = Some(table.class_name(super_));
@@ -100,8 +103,14 @@ fn render_class(
     }
     let mut header = String::new();
     header.push_str(&pad);
-    header.push_str(&class_modifiers(class));
-    header.push_str("class ");
+    if simple_enum {
+        header.push_str(&enum_modifiers(class));
+    } else if is_enum {
+        header.push_str(&downgraded_enum_modifiers(class));
+    } else {
+        header.push_str(&class_modifiers(class));
+        header.push_str("class ");
+    }
     header.push_str(class.name.binary_simple_name());
     header.push_str(&type_params);
     if let Some(super_text) = super_text {
@@ -116,7 +125,29 @@ fn render_class(
     lines.push(header);
 
     let mut members: Vec<Vec<String>> = Vec::new();
+    let mut enum_constant_count = 0;
+    if simple_enum {
+        let constants: Vec<&FieldDecl> = class
+            .fields
+            .iter()
+            .filter(|field| field.info.flags.contains(AccessFlags::ENUM))
+            .collect();
+        enum_constant_count = constants.len();
+        if !constants.is_empty() {
+            let constant_pad = "    ".repeat(indent + 1);
+            let mut lines = Vec::new();
+            let last = constants.len().saturating_sub(1);
+            for (index, field) in constants.iter().enumerate() {
+                let terminator = if index == last { ";" } else { "," };
+                lines.push(format!("{constant_pad}{}{terminator}", field.info.name));
+            }
+            members.push(lines);
+        }
+    }
     for field in &class.fields {
+        if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
+            continue;
+        }
         let (field_lines, field_diags) = render_field(field, table, indent + 1, &class_params)?;
         diags.extend(field_diags);
         members.push(field_lines);
@@ -132,6 +163,11 @@ fn render_class(
             render_method(method, class, table, indent + 1, &class_params);
         diags.extend(method_diags);
         members.push(method_lines);
+    }
+    if simple_enum && enum_constant_count == 0 && !members.is_empty() {
+        // A member declaration after an empty constant list needs the
+        // separating `;` of `EnumBodyDeclarations`.
+        members.insert(0, vec![format!("{};", "    ".repeat(indent + 1))]);
     }
     for (index, member) in members.into_iter().enumerate() {
         if index > 0 {
@@ -158,6 +194,42 @@ fn class_modifiers(class: &ClassDecl) -> String {
     } else {
         format!("{} ", parts.join(" "))
     }
+}
+
+/// `enum` replaces `final`/`abstract` in the class header.
+fn enum_modifiers(class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+    ] {
+        if class.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    parts.push("enum");
+    format!("{} ", parts.join(" "))
+}
+
+/// Complex enums are downgraded to a plain `final class`; they no longer
+/// extend `java.lang.Enum` and keep their `(String, int, ...)` constructors.
+fn downgraded_enum_modifiers(class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+    ] {
+        if class.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    parts.push("final");
+    parts.push("class");
+    format!("{} ", parts.join(" "))
 }
 
 fn render_field(
@@ -364,6 +436,14 @@ fn method_signature(
     let pad = "    ".repeat(indent);
     let mut diags = Vec::new();
     let visible = usize::from(method.elided_params);
+    // Enum constructors hide the synthesized `(String, int)` header from the
+    // source signature; complex enums keep it in the descriptor.
+    let signature_offset =
+        if class.flags.contains(AccessFlags::ENUM) && &*method.info.name == "<init>" {
+            2
+        } else {
+            0
+        };
     let varargs = method.info.flags.contains(AccessFlags::VARARGS);
     let name = if &*method.info.name == "<init>" {
         class.name.binary_simple_name().to_string()
@@ -372,8 +452,9 @@ fn method_signature(
     };
 
     if let Some(raw) = &method.info.signature {
+        let visible_desc = visible_descriptor(&method.info.desc, signature_offset);
         match signature::parse_method(raw.as_str()) {
-            Ok(sig) if signature::validate_method(&sig, &method.info.desc, class_params) => {
+            Ok(sig) if signature::validate_method(&sig, &visible_desc, class_params) => {
                 let mut line = pad.clone();
                 line.push_str(&method_modifiers(method));
                 line.push_str(&signature::render_type_params(&sig.type_params));
@@ -386,7 +467,13 @@ fn method_signature(
                 }
                 line.push_str(&name);
                 line.push('(');
-                match render_params_with_types(method, table, &sig.params, visible) {
+                match render_params_with_types(
+                    method,
+                    table,
+                    &sig.params,
+                    visible,
+                    signature_offset,
+                ) {
                     Ok(rendered) => {
                         line.push_str(&rendered);
                     }
@@ -444,6 +531,7 @@ fn render_params_with_types(
     table: &NameTable,
     types: &[signature::TypeSig],
     visible: usize,
+    signature_offset: usize,
 ) -> Result<String, DiagError> {
     let mut params = Vec::new();
     let mut slot = if method.info.flags.contains(AccessFlags::STATIC) {
@@ -456,12 +544,21 @@ fn render_params_with_types(
     for (index, param) in method.info.desc.params.iter().enumerate() {
         if index >= visible {
             let name = param_name(method, slot, index)?;
-            let mut text = match types.get(index) {
-                Some(ty) => signature::render_type(ty),
-                None => table.type_name(param),
+            let signature_index = index.saturating_sub(signature_offset);
+            let mut text = if index < signature_offset {
+                table.type_name(param)
+            } else {
+                match types.get(signature_index) {
+                    Some(ty) => signature::render_type(ty),
+                    None => table.type_name(param),
+                }
             };
-            if varargs && index == last && types.len() > index {
-                if let Some(signature::TypeSig::Array(elem)) = types.get(index) {
+            if varargs
+                && index == last
+                && types.len() > signature_index
+                && index >= signature_offset
+            {
+                if let Some(signature::TypeSig::Array(elem)) = types.get(signature_index) {
                     text = format!("{}...", signature::render_type(elem));
                 } else {
                     text.push_str("...");
@@ -472,6 +569,13 @@ fn render_params_with_types(
         slot = slot.saturating_add(param.slot_width());
     }
     Ok(params.join(", "))
+}
+
+fn visible_descriptor(desc: &MethodDescriptor, elided: usize) -> MethodDescriptor {
+    MethodDescriptor {
+        params: desc.params.iter().skip(elided).cloned().collect(),
+        ret: desc.ret.clone(),
+    }
 }
 
 fn method_signature_fallback(
@@ -1256,18 +1360,22 @@ fn expr_text_inner(
             Ok((text, PREC_ATOM))
         }
         ExprKind::Local(local) => {
-            let name = vars
+            if let Some(name) = vars
                 .and_then(|vars| vars.get(*local))
                 .and_then(|info| info.name.as_ref())
-                .map(|name| name.to_string())
-                .ok_or_else(|| {
-                    DiagError::new(
-                        Stage::Emit,
-                        DiagCode::EmitFailed,
-                        format!("local x{}.{} has no name", local.slot, local.version),
-                    )
-                })?;
-            Ok((name, PREC_ATOM))
+            {
+                return Ok((name.to_string(), PREC_ATOM));
+            }
+            // A recovered field initializer carries no `VarTable`; its only
+            // legal local is `this` (slot 0, version 0).
+            if vars.is_none() && local.slot == 0 && local.version == 0 {
+                return Ok(("this".to_string(), PREC_ATOM));
+            }
+            Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("local x{}.{} has no name", local.slot, local.version),
+            ))
         }
         ExprKind::FieldGet {
             target,

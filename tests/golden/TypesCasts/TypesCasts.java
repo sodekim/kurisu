@@ -1,11 +1,10 @@
 package demo;
 
 public class TypesCasts<T extends java.lang.Number> {
-    T value;
+    T value = null;
 
     TypesCasts() {
         super();
-        this.value = null;
         return;
     }
 

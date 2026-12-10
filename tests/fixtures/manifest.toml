@@ -124,3 +124,55 @@ main = "demo.NestedLabeled"
 stdout = "java/NestedLabeled/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "CtorChain"
+kind = "semantic"
+src = "java/CtorChain/CtorChain.java"
+main = "demo.CtorChain"
+stdout = "java/CtorChain/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FieldInitFinal"
+kind = "semantic"
+src = "java/FieldInitFinal/FieldInitFinal.java"
+main = "demo.FieldInitFinal"
+stdout = "java/FieldInitFinal/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "Enum"
+kind = "semantic"
+src = "java/Enum/Enum.java"
+main = "demo.Enum"
+stdout = "java/Enum/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumComplex"
+kind = "semantic"
+src = "java/Enum/EnumComplex.java"
+main = "demo.EnumComplex"
+stdout = "java/Enum/expected-complex.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumApi"
+kind = "reject"
+src = "java/Enum/EnumApi.java"
+main = "demo.EnumApi"
+exit = 4
+code = "Unrepresentable"
+
+[[case]]
+name = "CtorHeadOpaque"
+kind = "classfail"
+src = "java/CtorHeadOpaque/CtorHeadOpaque.java"
+main = "demo.CtorHeadOpaque"
+exit = 5
+code = "CtorUnrepresentable"
