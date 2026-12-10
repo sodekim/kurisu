@@ -1,0 +1,44 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x2.0 : java.lang.StringBuilder
+      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
+        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
+    decl x3.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=19
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=14
+          local x2.0  ty=java.lang.StringBuilder  bci=7
+          invoke static demo.WhileDoFor.whileSum(int) -> int  ty=int  bci=11
+            const 5  ty=int  bci=10
+        const " "  ty=java.lang.String  bci=17
+    decl x4.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=31
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=26
+          local x3.0  ty=java.lang.StringBuilder  bci=19
+          invoke static demo.WhileDoFor.doCountdown(int) -> int  ty=int  bci=23
+            const 5  ty=int  bci=22
+        const " "  ty=java.lang.String  bci=29
+    decl x5.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=43
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=38
+          local x4.0  ty=java.lang.StringBuilder  bci=31
+          invoke static demo.WhileDoFor.forSum(int) -> int  ty=int  bci=35
+            const 5  ty=int  bci=34
+        const " "  ty=java.lang.String  bci=41
+    decl x6.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=56
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=51
+          local x5.0  ty=java.lang.StringBuilder  bci=43
+          invoke static demo.WhileDoFor.breakContinue(int) -> int  ty=int  bci=48
+            const 10  ty=int  bci=46
+        const " "  ty=java.lang.String  bci=54
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=69
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=66
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=63
+            local x6.0  ty=java.lang.StringBuilder  bci=56
+            invoke static demo.WhileDoFor.infinite(int) -> int  ty=int  bci=60
+              const 4  ty=int  bci=59
+    return

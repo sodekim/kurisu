@@ -193,6 +193,44 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
                 walk_stmt(else_, names);
             }
         }
+        Stmt::While {
+            cond,
+            body: loop_body,
+        } => {
+            walk_expr(cond, names);
+            walk_stmt(loop_body, names);
+        }
+        Stmt::DoWhile {
+            body: loop_body,
+            cond,
+        } => {
+            walk_stmt(loop_body, names);
+            walk_expr(cond, names);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body: loop_body,
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                walk_stmt(stmt, names);
+            }
+            if let Some(cond) = cond {
+                walk_expr(cond, names);
+            }
+            walk_stmt(loop_body, names);
+        }
+        Stmt::ForEach {
+            iterable,
+            body: loop_body,
+            ..
+        } => {
+            walk_expr(iterable, names);
+            walk_stmt(loop_body, names);
+        }
+        Stmt::Labeled { body: labeled, .. } => walk_stmt(labeled, names),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
         Stmt::Return(None) | Stmt::Empty => {}
     }

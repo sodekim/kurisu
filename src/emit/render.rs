@@ -549,6 +549,131 @@ fn render_stmt(
             out.push(format!("{pad}}}"));
             Ok(())
         }
+        Stmt::While {
+            cond,
+            body: loop_body,
+        } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}while ({cond}) {{"));
+            render_stmt(loop_body, body, table, indent + 1, blank_static_finals, out)?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::DoWhile {
+            body: loop_body,
+            cond,
+        } => {
+            out.push(format!("{pad}do {{"));
+            render_stmt(loop_body, body, table, indent + 1, blank_static_finals, out)?;
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}}} while ({cond});"));
+            Ok(())
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body: loop_body,
+        } => {
+            let init = init
+                .iter()
+                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            let cond = match cond {
+                Some(cond) => expr_text(
+                    cond,
+                    &body.types,
+                    Some(&body.vars),
+                    table,
+                    &TypeRef::boolean(),
+                    PREC_TERNARY,
+                )?,
+                None => String::new(),
+            };
+            let update = update
+                .iter()
+                .map(|stmt| for_clause_text(stmt, body, table, blank_static_finals))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
+            render_stmt(loop_body, body, table, indent + 1, blank_static_finals, out)?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::ForEach {
+            local,
+            ty,
+            iterable,
+            body: loop_body,
+        } => {
+            let name = local_name(body, *local)?;
+            let iterable = expr_text(
+                iterable,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(iterable.ty),
+                PREC_TERNARY,
+            )?;
+            out.push(format!(
+                "{pad}for ({} {name} : {iterable}) {{",
+                table.type_name(&body.types.resolved(*ty))
+            ));
+            render_stmt(loop_body, body, table, indent + 1, blank_static_finals, out)?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::Labeled {
+            label,
+            body: labeled,
+        } => {
+            let is_loop = matches!(
+                &**labeled,
+                Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForEach { .. }
+            );
+            if is_loop {
+                let start = out.len();
+                render_stmt(labeled, body, table, indent, blank_static_finals, out)?;
+                if let Some(line) = out.get_mut(start) {
+                    let rest = line.trim_start_matches(&pad);
+                    *line = format!("{pad}{}: {rest}", label_name(*label));
+                }
+            } else {
+                out.push(format!("{pad}{}: {{", label_name(*label)));
+                render_stmt(labeled, body, table, indent + 1, blank_static_finals, out)?;
+                out.push(format!("{pad}}}"));
+            }
+            Ok(())
+        }
+        Stmt::Break(label) => {
+            out.push(match label {
+                Some(label) => format!("{pad}break {};", label_name(*label)),
+                None => format!("{pad}break;"),
+            });
+            Ok(())
+        }
+        Stmt::Continue(label) => {
+            out.push(match label {
+                Some(label) => format!("{pad}continue {};", label_name(*label)),
+                None => format!("{pad}continue;"),
+            });
+            Ok(())
+        }
         Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
             Stage::Emit,
             DiagCode::SyncUnpaired,
@@ -584,6 +709,62 @@ fn render_stmt(
             Ok(())
         }
         Stmt::Empty => Ok(()),
+    }
+}
+
+fn label_name(label: crate::ir::region::LabelId) -> String {
+    format!("L{}", label.0)
+}
+
+fn for_clause_text(
+    stmt: &Stmt,
+    body: &Body,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+) -> Result<String, DiagError> {
+    match stmt {
+        Stmt::VarDecl { local, ty, init } => {
+            let name = local_name(body, *local)?;
+            let mut text = format!("{} {name}", table.type_name(&body.types.resolved(*ty)));
+            if let Some(init) = init {
+                let value = expr_text(
+                    init,
+                    &body.types,
+                    Some(&body.vars),
+                    table,
+                    &body.types.resolved(*ty),
+                    PREC_TERNARY,
+                )?;
+                text.push_str(" = ");
+                text.push_str(&value);
+            }
+            Ok(text)
+        }
+        Stmt::Assign { target, value } => {
+            let target = lvalue_text(target, body, table, blank_static_finals)?;
+            let value = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(value.ty),
+                PREC_TERNARY,
+            )?;
+            Ok(format!("{target} = {value}"))
+        }
+        Stmt::Expr(expr) => expr_text(
+            expr,
+            &body.types,
+            Some(&body.vars),
+            table,
+            &TypeRef::void(),
+            PREC_TERNARY,
+        ),
+        _ => Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "statement cannot be rendered in a for clause",
+        )),
     }
 }
 

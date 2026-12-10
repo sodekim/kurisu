@@ -1,0 +1,73 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x2.0 : int[]
+      newarray int[]  ty=int[]  bci=4
+        const 3  ty=int  bci=3
+    assign array
+      local x2.0  ty=int[]  bci=4
+      const 0  ty=int  bci=7
+      const 1  ty=int  bci=8
+    assign array
+      local x2.0  ty=int[]  bci=4
+      const 1  ty=int  bci=11
+      const 2  ty=int  bci=12
+    assign array
+      local x2.0  ty=int[]  bci=4
+      const 2  ty=int  bci=15
+      const 3  ty=int  bci=16
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.ForEach.arraySum(int[]) -> int  ty=int  bci=18
+          local x2.0  ty=int[]  bci=4
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    decl x4.0 : java.lang.Integer[]
+      newarray java.lang.Integer[]  ty=java.lang.Integer[]  bci=28
+        const 3  ty=int  bci=27
+    assign array
+      local x4.0  ty=java.lang.Integer[]  bci=28
+      const 0  ty=int  bci=32
+      invoke static java.lang.Integer.valueOf(int) -> java.lang.Integer  ty=java.lang.Integer  bci=34
+        const 4  ty=int  bci=33
+    assign array
+      local x4.0  ty=java.lang.Integer[]  bci=28
+      const 1  ty=int  bci=39
+      invoke static java.lang.Integer.valueOf(int) -> java.lang.Integer  ty=java.lang.Integer  bci=41
+        const 5  ty=int  bci=40
+    assign array
+      local x4.0  ty=java.lang.Integer[]  bci=28
+      const 2  ty=int  bci=46
+      invoke static java.lang.Integer.valueOf(int) -> java.lang.Integer  ty=java.lang.Integer  bci=49
+        const 6  ty=int  bci=47
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=59
+        local x3.0  ty=java.io.PrintStream  bci=24
+        invoke static demo.ForEach.listSum(java.util.List) -> int  ty=int  bci=56
+          invoke static java.util.Arrays.asList(java.lang.Object[]) -> java.util.List  ty=java.util.List  bci=53
+            local x4.0  ty=java.lang.Integer[]  bci=28
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=62
+    decl x6.0 : java.lang.String[]
+      newarray java.lang.String[]  ty=java.lang.String[]  bci=66
+        const 3  ty=int  bci=65
+    assign array
+      local x6.0  ty=java.lang.String[]  bci=66
+      const 0  ty=int  bci=70
+      const "a"  ty=java.lang.String  bci=71
+    assign array
+      local x6.0  ty=java.lang.String[]  bci=66
+      const 1  ty=int  bci=75
+      const "b"  ty=java.lang.String  bci=76
+    assign array
+      local x6.0  ty=java.lang.String[]  bci=66
+      const 2  ty=int  bci=80
+      const "c"  ty=java.lang.String  bci=81
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=87
+        local x5.0  ty=java.io.PrintStream  bci=62
+        invoke static demo.ForEach.join(java.lang.String[]) -> java.lang.String  ty=java.lang.String  bci=84
+          local x6.0  ty=java.lang.String[]  bci=66
+    return

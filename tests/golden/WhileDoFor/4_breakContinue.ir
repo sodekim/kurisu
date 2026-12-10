@@ -1,0 +1,47 @@
+body breakContinue (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    decl x2.0 : int
+      const 0  ty=int  bci=2
+    while
+    cond
+      unop not  ty=boolean  bci=6
+        binop ge  ty=boolean  bci=6
+          local x2.0  ty=int  bci=4
+          local x0.0  ty=int  bci=5
+    body
+      seq
+        if
+          binop ne  ty=boolean  bci=11
+            local x2.0  ty=int  bci=9
+            const 2  ty=int  bci=10
+        then
+          seq
+            if
+              binop ne  ty=boolean  bci=20
+                local x2.0  ty=int  bci=17
+                const 6  ty=int  bci=18
+            then
+              seq
+                assign x1.0
+                  binop add  ty=int  bci=28
+                    local x1.0  ty=int  bci=26
+                    local x2.0  ty=int  bci=27
+                assign x2.0
+                  binop add  ty=int  bci=30
+                    local x2.0  ty=int  bci=30
+                    const 1  ty=int  bci=30
+                continue
+            else
+              seq
+                break
+        else
+          seq
+            assign x2.0
+              binop add  ty=int  bci=30
+                local x2.0  ty=int  bci=30
+                const 1  ty=int  bci=30
+            continue
+    return
+      local x1.0  ty=int  bci=36

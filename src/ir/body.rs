@@ -6,6 +6,7 @@ pub(crate) use crate::model::{
     BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
 };
 
+use crate::ir::region::LabelId;
 use crate::ir::table::{TypeTable, TypeVarId, VarTable};
 use crate::ir::value::{CtorTarget, LocalId};
 
@@ -38,6 +39,32 @@ pub(crate) enum Stmt {
         then_: Box<Stmt>,
         else_: Option<Box<Stmt>>,
     },
+    While {
+        cond: Expr,
+        body: Box<Stmt>,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        cond: Expr,
+    },
+    For {
+        init: Vec<Stmt>,
+        cond: Option<Expr>,
+        update: Vec<Stmt>,
+        body: Box<Stmt>,
+    },
+    ForEach {
+        local: LocalId,
+        ty: TypeVarId,
+        iterable: Expr,
+        body: Box<Stmt>,
+    },
+    Labeled {
+        label: LabelId,
+        body: Box<Stmt>,
+    },
+    Break(Option<LabelId>),
+    Continue(Option<LabelId>),
     MonitorEnter(Expr),
     MonitorExit(Expr),
     Return(Option<Expr>),

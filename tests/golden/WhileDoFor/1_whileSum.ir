@@ -1,0 +1,26 @@
+body whileSum (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    decl x2.0 : int
+      const 0  ty=int  bci=2
+    while
+    cond
+      unop not  ty=boolean  bci=6
+        binop ge  ty=boolean  bci=6
+          local x2.0  ty=int  bci=4
+          local x0.0  ty=int  bci=5
+    body
+      seq
+        assign x1.0
+          binop add  ty=int  bci=11
+            local x1.0  ty=int  bci=9
+            local x2.0  ty=int  bci=10
+        assign x2.0
+          binop add  ty=int  bci=13
+            local x2.0  ty=int  bci=13
+            const 1  ty=int  bci=13
+    return
+      binop add  ty=int  bci=21
+        local x1.0  ty=int  bci=19
+        local x2.0  ty=int  bci=20

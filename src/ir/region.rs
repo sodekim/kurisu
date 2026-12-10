@@ -9,7 +9,6 @@ use crate::ir::value::ValueId;
 pub(crate) struct RegionId(pub(crate) u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[allow(dead_code)]
 pub(crate) struct LabelId(pub(crate) u32);
 
 #[derive(Clone, Debug, Default)]
@@ -19,12 +18,18 @@ pub(crate) struct LabelAllocator {
 }
 
 impl LabelAllocator {
-    #[allow(dead_code)]
     pub(crate) fn alloc(&mut self) -> LabelId {
         let id = LabelId(self.next);
         self.next += 1;
         id
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LoopKind {
+    While,
+    DoWhile,
+    Infinite,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +42,19 @@ pub(crate) enum Region {
         else_: Option<RegionId>,
         follow: Option<BlockId>,
     },
-    #[allow(dead_code)] // terminal leaves; the If milestone emits them as Block terms.
+    Loop {
+        kind: LoopKind,
+        header: BlockId,
+        body: RegionId,
+        follow: Option<BlockId>,
+    },
+    Labeled {
+        label: LabelId,
+        body: RegionId,
+    },
+    Break(Option<LabelId>),
+    Continue(Option<LabelId>),
+    #[allow(dead_code)] // terminal leaves; block handlers emit returns directly.
     Return(Option<ValueId>),
     #[allow(dead_code)]
     Throw(ValueId),

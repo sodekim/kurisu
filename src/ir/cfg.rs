@@ -26,6 +26,14 @@ pub(crate) struct Block {
     pub id: BlockId,
     pub start_pc: u32,
     pub end_pc: u32,
+    /// Instruction-index range in `model::CodeView` (contract §3.1). `convert`
+    /// never reads it; statement ownership uses `Value.def_block`.
+    #[allow(dead_code)]
+    pub instrs: std::ops::Range<usize>,
+    /// The block is exactly one `goto` instruction and carries no statements.
+    /// `lift` derives it once; `structure` uses it to fold javac's empty
+    /// break/continue trampolines without reading instructions.
+    pub trampoline: bool,
     pub stack_in: Vec<ValueId>,
     pub term: Term,
     pub succ: SmallVec<[BlockId; 2]>,

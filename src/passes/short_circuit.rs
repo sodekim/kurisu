@@ -33,6 +33,18 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 stats.changed = true;
             }
         }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            rewrite(body, stats)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                rewrite(stmt, stats);
+            }
+            rewrite(body, stats);
+        }
+        Stmt::ForEach { body, .. } => rewrite(body, stats),
         _ => {}
     }
 }

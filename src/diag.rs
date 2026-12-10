@@ -592,6 +592,47 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                 }
             }
         }
+        Region::Loop {
+            kind,
+            header,
+            body,
+            follow,
+        } => {
+            let kind = match kind {
+                crate::ir::region::LoopKind::While => "while",
+                crate::ir::region::LoopKind::DoWhile => "do-while",
+                crate::ir::region::LoopKind::Infinite => "infinite",
+            };
+            let follow = follow
+                .map(|block| format!("b{}", block.0))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(
+                out,
+                "{indent}loop kind={} header=b{} follow={}",
+                kind, header.0, follow
+            );
+            if let Some(region) = arena.get(*body) {
+                dump_region_node(out, arena, region, depth + 1);
+            }
+        }
+        Region::Labeled { label, body } => {
+            let _ = writeln!(out, "{indent}labeled label=lbl{}", label.0);
+            if let Some(region) = arena.get(*body) {
+                dump_region_node(out, arena, region, depth + 1);
+            }
+        }
+        Region::Break(label) => {
+            let _ = match label {
+                Some(label) => writeln!(out, "{indent}break lbl{}", label.0),
+                None => writeln!(out, "{indent}break"),
+            };
+        }
+        Region::Continue(label) => {
+            let _ = match label {
+                Some(label) => writeln!(out, "{indent}continue lbl{}", label.0),
+                None => writeln!(out, "{indent}continue"),
+            };
+        }
         Region::Return(Some(value)) => {
             let _ = writeln!(out, "{indent}return v{}", value.0);
         }
@@ -700,6 +741,89 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                 let _ = writeln!(out, "{indent}else");
                 dump_stmt(out, body, else_, depth + 1);
             }
+        }
+        Stmt::While {
+            cond,
+            body: loop_body,
+        } => {
+            let _ = writeln!(out, "{indent}while");
+            let _ = writeln!(out, "{indent}cond");
+            dump_expr(out, body, cond, depth + 1);
+            let _ = writeln!(out, "{indent}body");
+            dump_stmt(out, body, loop_body, depth + 1);
+        }
+        Stmt::DoWhile {
+            body: loop_body,
+            cond,
+        } => {
+            let _ = writeln!(out, "{indent}do-while");
+            let _ = writeln!(out, "{indent}body");
+            dump_stmt(out, body, loop_body, depth + 1);
+            let _ = writeln!(out, "{indent}cond");
+            dump_expr(out, body, cond, depth + 1);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body: loop_body,
+        } => {
+            let _ = writeln!(out, "{indent}for");
+            if !init.is_empty() {
+                let _ = writeln!(out, "{indent}init");
+                for stmt in init {
+                    dump_stmt(out, body, stmt, depth + 1);
+                }
+            }
+            if let Some(cond) = cond {
+                let _ = writeln!(out, "{indent}cond");
+                dump_expr(out, body, cond, depth + 1);
+            }
+            if !update.is_empty() {
+                let _ = writeln!(out, "{indent}step");
+                for stmt in update {
+                    dump_stmt(out, body, stmt, depth + 1);
+                }
+            }
+            let _ = writeln!(out, "{indent}body");
+            dump_stmt(out, body, loop_body, depth + 1);
+        }
+        Stmt::ForEach {
+            local,
+            ty,
+            iterable,
+            body: loop_body,
+        } => {
+            let _ = writeln!(
+                out,
+                "{indent}foreach x{}.{} : {}",
+                local.slot,
+                local.version,
+                body.types.resolved(*ty).source_name()
+            );
+            let _ = writeln!(out, "{indent}iterable");
+            dump_expr(out, body, iterable, depth + 1);
+            let _ = writeln!(out, "{indent}body");
+            dump_stmt(out, body, loop_body, depth + 1);
+        }
+        Stmt::Labeled {
+            label,
+            body: labeled,
+        } => {
+            let _ = writeln!(out, "{indent}labeled lbl{}", label.0);
+            dump_stmt(out, body, labeled, depth + 1);
+        }
+        Stmt::Break(label) => {
+            let _ = match label {
+                Some(label) => writeln!(out, "{indent}break lbl{}", label.0),
+                None => writeln!(out, "{indent}break"),
+            };
+        }
+        Stmt::Continue(label) => {
+            let _ = match label {
+                Some(label) => writeln!(out, "{indent}continue lbl{}", label.0),
+                None => writeln!(out, "{indent}continue"),
+            };
         }
         Stmt::MonitorEnter(expr) => {
             let _ = writeln!(out, "{indent}monitor-enter");
