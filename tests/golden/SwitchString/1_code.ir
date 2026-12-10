@@ -10,79 +10,84 @@ body code (java.lang.String) -> int access=static
     assign x10.0
       local x3.0  ty=int  bci=8
     switch
-      invoke virtual java.lang.String.hashCode() -> int  ty=int  bci=5
-        local x1.0  ty=java.lang.String  bci=4
-    case 92909918:
-      decl x4.0 : int
-        local x2.0  ty=int  bci=50
-      assign x10.0
-        local x4.0  ty=int  bci=50
-      if
-        unop not  ty=boolean  bci=50
-          unop not  ty=boolean  bci=50
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=47
-              local x1.0  ty=java.lang.String  bci=44
-              const "alpha"  ty=java.lang.String  bci=45
-      then
-        seq
-          decl x2.1 : int
-            const 0  ty=int  bci=53
-          decl x5.0 : int
-            local x2.1  ty=int  bci=55
-          assign x10.0
-            local x5.0  ty=int  bci=55
-    case 3020272:
-      decl x6.0 : int
-        local x2.0  ty=int  bci=64
-      assign x10.0
-        local x6.0  ty=int  bci=64
-      if
-        unop not  ty=boolean  bci=64
-          unop not  ty=boolean  bci=64
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=61
-              local x1.0  ty=java.lang.String  bci=58
-              const "beta"  ty=java.lang.String  bci=59
-      then
-        seq
-          decl x2.2 : int
-            const 1  ty=int  bci=67
-          decl x7.0 : int
-            local x2.2  ty=int  bci=69
-          assign x10.0
-            local x7.0  ty=int  bci=69
-    case 98120615:
-      decl x8.0 : int
-        local x2.0  ty=int  bci=78
-      assign x10.0
-        local x8.0  ty=int  bci=78
-      if
-        unop not  ty=boolean  bci=78
-          unop not  ty=boolean  bci=78
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=75
-              local x1.0  ty=java.lang.String  bci=72
-              const "gamma"  ty=java.lang.String  bci=73
-      then
-        seq
-          decl x2.3 : int
-            const 2  ty=int  bci=81
-          decl x9.0 : int
-            local x2.3  ty=int  bci=82
-          assign x10.0
-            local x9.0  ty=int  bci=82
+      selector
+        invoke virtual java.lang.String.hashCode() -> int  ty=int  bci=5
+          local x1.0  ty=java.lang.String  bci=4
+      case 92909918:
+        decl x4.0 : int
+          local x2.0  ty=int  bci=50
+        assign x10.0
+          local x4.0  ty=int  bci=50
+        if
+          cond
+            unop not  ty=boolean  bci=50
+              unop not  ty=boolean  bci=50
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=47
+                  local x1.0  ty=java.lang.String  bci=44
+                  const "alpha"  ty=java.lang.String  bci=45
+          then
+            seq
+              decl x2.1 : int
+                const 0  ty=int  bci=53
+              decl x5.0 : int
+                local x2.1  ty=int  bci=55
+              assign x10.0
+                local x5.0  ty=int  bci=55
+      case 3020272:
+        decl x6.0 : int
+          local x2.0  ty=int  bci=64
+        assign x10.0
+          local x6.0  ty=int  bci=64
+        if
+          cond
+            unop not  ty=boolean  bci=64
+              unop not  ty=boolean  bci=64
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=61
+                  local x1.0  ty=java.lang.String  bci=58
+                  const "beta"  ty=java.lang.String  bci=59
+          then
+            seq
+              decl x2.2 : int
+                const 1  ty=int  bci=67
+              decl x7.0 : int
+                local x2.2  ty=int  bci=69
+              assign x10.0
+                local x7.0  ty=int  bci=69
+      case 98120615:
+        decl x8.0 : int
+          local x2.0  ty=int  bci=78
+        assign x10.0
+          local x8.0  ty=int  bci=78
+        if
+          cond
+            unop not  ty=boolean  bci=78
+              unop not  ty=boolean  bci=78
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=75
+                  local x1.0  ty=java.lang.String  bci=72
+                  const "gamma"  ty=java.lang.String  bci=73
+          then
+            seq
+              decl x2.3 : int
+                const 2  ty=int  bci=81
+              decl x9.0 : int
+                local x2.3  ty=int  bci=82
+              assign x10.0
+                local x9.0  ty=int  bci=82
     decl x2.4 : int
       local x10.0  ty=int  bci=83
     switch
-      local x2.4  ty=int  bci=83
-    case 0:
-      return
-        const 1  ty=int  bci=112
-    case 1:
-      return
-        const 2  ty=int  bci=114
-    case 2:
-      return
-        const 3  ty=int  bci=116
-    default:
-      seq
+      selector
+        local x2.4  ty=int  bci=83
+      case 0:
         return
-          const 0  ty=int  bci=118
+          const 1  ty=int  bci=112
+      case 1:
+        return
+          const 2  ty=int  bci=114
+      case 2:
+        return
+          const 3  ty=int  bci=116
+      default:
+        seq
+          return
+            const 0  ty=int  bci=118

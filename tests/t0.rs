@@ -278,6 +278,13 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
             "{}: --dump={kind} must end with exactly one LF",
             case.name
         );
+        for marker in ["error[", "warn["] {
+            assert!(
+                !text.contains(marker),
+                "{}: --dump={kind} must not contain diagnostic text {marker}",
+                case.name
+            );
+        }
         let second = run_dump(bin, &class_file, kind, None, &case.args);
         assert_eq!(
             text,
@@ -361,6 +368,40 @@ fn run_reject(case: &Case, fixtures: &Path, work: &Path, bin: &str) {
     assert!(
         stderr.contains(&format!("[{code}]")),
         "{}: stderr does not contain [{code}]:\n{stderr}",
+        case.name
+    );
+
+    // A dump replaces source output but not diagnostics: stdout stays dump
+    // text, stderr keeps the stable line.
+    let dump = Command::new(bin)
+        .args(&case.args)
+        .arg("--dump=body")
+        .arg(&class_file)
+        .output()
+        .unwrap_or_else(|error| panic!("{}: cannot run kurisu dump: {error}", case.name));
+    assert_eq!(
+        dump.status.code(),
+        Some(case.exit),
+        "{}: --dump=body exit",
+        case.name
+    );
+    let text = String::from_utf8_lossy(&dump.stdout);
+    assert!(
+        text.ends_with('\n') && !text.ends_with("\n\n"),
+        "{}: --dump=body must end with exactly one LF",
+        case.name
+    );
+    for marker in ["error[", "warn["] {
+        assert!(
+            !text.contains(marker),
+            "{}: --dump=body must not contain diagnostic text {marker}",
+            case.name
+        );
+    }
+    let dump_stderr = String::from_utf8_lossy(&dump.stderr);
+    assert!(
+        dump_stderr.contains(&format!("[{code}]")),
+        "{}: dump stderr does not contain [{code}]:\n{dump_stderr}",
         case.name
     );
 }

@@ -342,22 +342,28 @@ pub(crate) fn dump_cfg(method: &MethodInfo, cfg: &Cfg) -> String {
             );
         }
     }
-    for block in &cfg.blocks {
+    let mut blocks: Vec<&crate::ir::cfg::Block> = cfg.blocks.iter().collect();
+    blocks.sort_unstable_by_key(|block| block.id);
+    for block in blocks {
         let stack: Vec<String> = block
             .stack_in
             .iter()
             .map(|value| format!("v{}", value.0))
             .collect();
-        let preds = block
-            .pred
+        let mut preds: Vec<u32> = block.pred.iter().map(|id| id.0).collect();
+        preds.sort_unstable();
+        preds.dedup();
+        let preds = preds
             .iter()
-            .map(|id| format!("b{}", id.0))
+            .map(|id| format!("b{id}"))
             .collect::<Vec<_>>()
             .join(",");
-        let succs = block
-            .succ
+        let mut succs: Vec<u32> = block.succ.iter().map(|id| id.0).collect();
+        succs.sort_unstable();
+        succs.dedup();
+        let succs = succs
             .iter()
-            .map(|id| format!("b{}", id.0))
+            .map(|id| format!("b{id}"))
             .collect::<Vec<_>>()
             .join(",");
         let where_ = if block.id == cfg.entry {
@@ -390,12 +396,17 @@ fn term_text(term: &Term) -> String {
             cond,
             if_true,
             if_false,
-        } => format!("branch v{} -> b{} else b{}", cond.0, if_true.0, if_false.0),
+        } => format!(
+            "branch v{}  if_true=b{} if_false=b{}",
+            cond.0, if_true.0, if_false.0
+        ),
         Term::Switch {
             key,
             cases,
             default,
         } => {
+            let mut cases: Vec<(i32, BlockId)> = cases.clone();
+            cases.sort_by_key(|(key, _)| *key);
             let cases = cases
                 .iter()
                 .map(|(key, block)| format!("{key}->b{}", block.0))
@@ -429,17 +440,38 @@ pub(crate) fn dump_values(method: &MethodInfo, arena: &ValueArena, types: &TypeT
         access_text(method.flags),
         arena.values.len()
     );
-    let mut unresolved: Vec<u32> = Vec::new();
+    let mut unresolved: Vec<u32> = arena
+        .values
+        .iter()
+        .filter_map(|value| match types.get(value.ty) {
+            Some(var) => match &var.resolved {
+                Some(resolved) if !resolved.is_unknown() => None,
+                _ => Some(value.ty.0),
+            },
+            None => Some(value.ty.0),
+        })
+        .collect();
+    unresolved.sort_unstable();
+    unresolved.dedup();
+    if !unresolved.is_empty() {
+        out.push_str("  types\n");
+        for id in &unresolved {
+            if let Some(var) = types.get(TypeVarId(*id)) {
+                let _ = writeln!(
+                    out,
+                    "    t{} ?  lower={}  upper={}",
+                    id,
+                    var.lower.source_name(),
+                    var.upper.source_name()
+                );
+            }
+        }
+    }
     for (id, value) in arena.values.iter().enumerate() {
         let ty = match types.get(value.ty) {
             Some(var) => match &var.resolved {
                 Some(resolved) if !resolved.is_unknown() => resolved.source_name(),
-                _ => {
-                    if !unresolved.contains(&value.ty.0) {
-                        unresolved.push(value.ty.0);
-                    }
-                    format!("?t{}", value.ty.0)
-                }
+                _ => format!("?t{}", value.ty.0),
             },
             None => format!("?t{}", value.ty.0),
         };
@@ -474,21 +506,6 @@ pub(crate) fn dump_values(method: &MethodInfo, arena: &ValueArena, types: &TypeT
         }
         out.push_str(&line);
         out.push('\n');
-    }
-    if !unresolved.is_empty() {
-        unresolved.sort_unstable();
-        out.push_str("  types\n");
-        for id in unresolved {
-            if let Some(var) = types.get(TypeVarId(id)) {
-                let _ = writeln!(
-                    out,
-                    "    t{} ?  lower={}  upper={}",
-                    id,
-                    var.lower.source_name(),
-                    var.upper.source_name()
-                );
-            }
-        }
     }
     out
 }
@@ -641,24 +658,40 @@ pub(crate) fn dump_region(method: &MethodInfo, arena: &RegionArena) -> String {
         arena.regions.len(),
         arena.labels.next
     );
-    if let Some(root) = arena.regions.last() {
-        dump_region_node(&mut out, arena, root, 1);
+    if let Some(root) = arena.regions.len().checked_sub(1) {
+        dump_region_node(
+            &mut out,
+            arena,
+            crate::ir::RegionId(u32::try_from(root).unwrap_or(u32::MAX)),
+            1,
+            None,
+        );
     }
     out
 }
 
-fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, depth: usize) {
+fn dump_region_node(
+    out: &mut String,
+    arena: &RegionArena,
+    id: crate::ir::RegionId,
+    depth: usize,
+    prefix: Option<&str>,
+) {
+    let Some(region) = arena.get(id) else {
+        return;
+    };
     let indent = "  ".repeat(depth);
+    let child_indent = "  ".repeat(depth + 1);
+    let prefix = prefix.unwrap_or("");
+    let tag = format!("r{}", id.0);
     match region {
         Region::Block(block) => {
-            let _ = writeln!(out, "{indent}block b{}", block.0);
+            let _ = writeln!(out, "{indent}{prefix}{tag} block b{}", block.0);
         }
         Region::Seq(children) => {
-            let _ = writeln!(out, "{indent}seq");
+            let _ = writeln!(out, "{indent}{prefix}{tag} seq");
             for child in children {
-                if let Some(region) = arena.get(*child) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                dump_region_node(out, arena, *child, depth + 1, None);
             }
         }
         Region::If {
@@ -670,16 +703,14 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
             let follow = follow
                 .map(|block| format!("b{}", block.0))
                 .unwrap_or_else(|| "-".to_string());
-            let _ = writeln!(out, "{indent}if b{} follow={}", branch.0, follow);
-            let _ = writeln!(out, "{indent} then");
-            if let Some(region) = arena.get(*then_) {
-                dump_region_node(out, arena, region, depth + 1);
-            }
+            let _ = writeln!(
+                out,
+                "{indent}{prefix}{tag} if branch=b{} follow={}",
+                branch.0, follow
+            );
+            dump_region_node(out, arena, *then_, depth + 1, Some("then "));
             if let Some(else_) = else_ {
-                let _ = writeln!(out, "{indent} else");
-                if let Some(region) = arena.get(*else_) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                dump_region_node(out, arena, *else_, depth + 1, Some("else "));
             }
         }
         Region::Switch {
@@ -691,7 +722,11 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
             let follow = follow
                 .map(|block| format!("b{}", block.0))
                 .unwrap_or_else(|| "-".to_string());
-            let _ = writeln!(out, "{indent}switch header=b{} follow={}", header.0, follow);
+            let _ = writeln!(
+                out,
+                "{indent}{prefix}{tag} switch header=b{} follow={}",
+                header.0, follow
+            );
             // Keys sharing one case body share its `RegionId`; group them so
             // the body is dumped once (IR contract §4.2 #6). The default body
             // may be the same region as a case body, so it is folded into that
@@ -710,7 +745,7 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
             }
             for (region, keys) in grouped {
                 if Some(region) == *default {
-                    let _ = writeln!(out, "{indent} default:");
+                    let _ = writeln!(out, "{child_indent}default:");
                 }
                 if !keys.is_empty() {
                     let keys = keys
@@ -718,11 +753,9 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                         .map(|key| key.to_string())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let _ = writeln!(out, "{indent} case {keys}:");
+                    let _ = writeln!(out, "{child_indent}case {keys}:");
                 }
-                if let Some(region) = arena.get(region) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                dump_region_node(out, arena, region, depth + 2, None);
             }
         }
         Region::Loop {
@@ -741,18 +774,14 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                 .unwrap_or_else(|| "-".to_string());
             let _ = writeln!(
                 out,
-                "{indent}loop kind={} header=b{} follow={}",
+                "{indent}{prefix}{tag} loop kind={} header=b{} follow={}",
                 kind, header.0, follow
             );
-            if let Some(region) = arena.get(*body) {
-                dump_region_node(out, arena, region, depth + 1);
-            }
+            dump_region_node(out, arena, *body, depth + 1, None);
         }
         Region::Labeled { label, body } => {
-            let _ = writeln!(out, "{indent}labeled label=lbl{}", label.0);
-            if let Some(region) = arena.get(*body) {
-                dump_region_node(out, arena, region, depth + 1);
-            }
+            let _ = writeln!(out, "{indent}{prefix}{tag} labeled label=lbl{}", label.0);
+            dump_region_node(out, arena, *body, depth + 1, None);
         }
         Region::Try {
             body,
@@ -761,13 +790,11 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
         } => {
             let declared = arena.entry(*body).map(|block| format!("b{}", block.0));
             let _ = match declared {
-                Some(entry) => writeln!(out, "{indent}try entry={entry}"),
-                None => writeln!(out, "{indent}try entry=-"),
+                Some(entry) => writeln!(out, "{indent}{prefix}{tag} try entry={entry}"),
+                None => writeln!(out, "{indent}{prefix}{tag} try entry=-"),
             };
-            let _ = writeln!(out, "{indent} body");
-            if let Some(region) = arena.get(*body) {
-                dump_region_node(out, arena, region, depth + 1);
-            }
+            let _ = writeln!(out, "{child_indent}body");
+            dump_region_node(out, arena, *body, depth + 2, None);
             for clause in catches {
                 let kinds = match &clause.kinds {
                     CatchKinds::Any => "any".to_string(),
@@ -777,47 +804,41 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                         .collect::<Vec<_>>()
                         .join(" | "),
                 };
-                let _ = writeln!(out, "{indent} catch [{kinds}]:");
-                if let Some(region) = arena.get(clause.body) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                let _ = writeln!(out, "{child_indent}catch [{kinds}]:");
+                dump_region_node(out, arena, clause.body, depth + 2, None);
             }
             if let Some(finally_) = finally_ {
-                let _ = writeln!(out, "{indent} finally:");
-                if let Some(region) = arena.get(*finally_) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                let _ = writeln!(out, "{child_indent}finally:");
+                dump_region_node(out, arena, *finally_, depth + 2, None);
             }
         }
         Region::Dispatch { entry, blocks } => {
-            let _ = writeln!(out, "{indent}dispatch entry=b{}", entry.0);
+            let _ = writeln!(out, "{indent}{prefix}{tag} dispatch entry=b{}", entry.0);
             for (index, region) in blocks.iter().enumerate() {
-                let _ = writeln!(out, "{indent} state {index}:");
-                if let Some(region) = arena.get(*region) {
-                    dump_region_node(out, arena, region, depth + 1);
-                }
+                let _ = writeln!(out, "{child_indent}state {index}:");
+                dump_region_node(out, arena, *region, depth + 2, None);
             }
         }
         Region::Break(label) => {
             let _ = match label {
-                Some(label) => writeln!(out, "{indent}break lbl{}", label.0),
-                None => writeln!(out, "{indent}break"),
+                Some(label) => writeln!(out, "{indent}{prefix}{tag} break lbl{}", label.0),
+                None => writeln!(out, "{indent}{prefix}{tag} break"),
             };
         }
         Region::Continue(label) => {
             let _ = match label {
-                Some(label) => writeln!(out, "{indent}continue lbl{}", label.0),
-                None => writeln!(out, "{indent}continue"),
+                Some(label) => writeln!(out, "{indent}{prefix}{tag} continue lbl{}", label.0),
+                None => writeln!(out, "{indent}{prefix}{tag} continue"),
             };
         }
         Region::Return(Some(value)) => {
-            let _ = writeln!(out, "{indent}return v{}", value.0);
+            let _ = writeln!(out, "{indent}{prefix}{tag} return v{}", value.0);
         }
         Region::Return(None) => {
-            let _ = writeln!(out, "{indent}return");
+            let _ = writeln!(out, "{indent}{prefix}{tag} return");
         }
         Region::Throw(value) => {
-            let _ = writeln!(out, "{indent}throw v{}", value.0);
+            let _ = writeln!(out, "{indent}{prefix}{tag} throw v{}", value.0);
         }
     }
 }
@@ -844,6 +865,7 @@ pub(crate) fn dump_body(method: &MethodInfo, body: &Body) -> String {
 
 fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
     let indent = "  ".repeat(depth);
+    let child_indent = "  ".repeat(depth + 1);
     match stmt {
         Stmt::Seq(children) => {
             let _ = writeln!(out, "{indent}seq");
@@ -914,12 +936,13 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
         }
         Stmt::If { cond, then_, else_ } => {
             let _ = writeln!(out, "{indent}if");
-            dump_expr(out, body, cond, depth + 1);
-            let _ = writeln!(out, "{indent}then");
-            dump_stmt(out, body, then_, depth + 1);
+            let _ = writeln!(out, "{child_indent}cond");
+            dump_expr(out, body, cond, depth + 2);
+            let _ = writeln!(out, "{child_indent}then");
+            dump_stmt(out, body, then_, depth + 2);
             if let Some(else_) = else_ {
-                let _ = writeln!(out, "{indent}else");
-                dump_stmt(out, body, else_, depth + 1);
+                let _ = writeln!(out, "{child_indent}else");
+                dump_stmt(out, body, else_, depth + 2);
             }
         }
         Stmt::Switch {
@@ -928,10 +951,11 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             default,
         } => {
             let _ = writeln!(out, "{indent}switch");
-            dump_expr(out, body, selector, depth + 1);
+            let _ = writeln!(out, "{child_indent}selector");
+            dump_expr(out, body, selector, depth + 2);
             for case in cases {
                 if case.is_default {
-                    let _ = writeln!(out, "{indent}default:");
+                    let _ = writeln!(out, "{child_indent}default:");
                 }
                 if !case.keys.is_empty() {
                     let keys = case
@@ -940,15 +964,15 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                         .map(|key| key.to_string())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let _ = writeln!(out, "{indent}case {keys}:");
+                    let _ = writeln!(out, "{child_indent}case {keys}:");
                 }
                 for stmt in &case.body {
-                    dump_stmt(out, body, stmt, depth + 1);
+                    dump_stmt(out, body, stmt, depth + 2);
                 }
             }
             if let Some(default) = default {
-                let _ = writeln!(out, "{indent}default:");
-                dump_stmt(out, body, default, depth + 1);
+                let _ = writeln!(out, "{child_indent}default:");
+                dump_stmt(out, body, default, depth + 2);
             }
         }
         Stmt::While {
@@ -956,20 +980,20 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             body: loop_body,
         } => {
             let _ = writeln!(out, "{indent}while");
-            let _ = writeln!(out, "{indent}cond");
-            dump_expr(out, body, cond, depth + 1);
-            let _ = writeln!(out, "{indent}body");
-            dump_stmt(out, body, loop_body, depth + 1);
+            let _ = writeln!(out, "{child_indent}cond");
+            dump_expr(out, body, cond, depth + 2);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, loop_body, depth + 2);
         }
         Stmt::DoWhile {
             body: loop_body,
             cond,
         } => {
             let _ = writeln!(out, "{indent}do-while");
-            let _ = writeln!(out, "{indent}body");
-            dump_stmt(out, body, loop_body, depth + 1);
-            let _ = writeln!(out, "{indent}cond");
-            dump_expr(out, body, cond, depth + 1);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, loop_body, depth + 2);
+            let _ = writeln!(out, "{child_indent}cond");
+            dump_expr(out, body, cond, depth + 2);
         }
         Stmt::For {
             init,
@@ -979,23 +1003,23 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
         } => {
             let _ = writeln!(out, "{indent}for");
             if !init.is_empty() {
-                let _ = writeln!(out, "{indent}init");
+                let _ = writeln!(out, "{child_indent}init");
                 for stmt in init {
-                    dump_stmt(out, body, stmt, depth + 1);
+                    dump_stmt(out, body, stmt, depth + 2);
                 }
             }
             if let Some(cond) = cond {
-                let _ = writeln!(out, "{indent}cond");
-                dump_expr(out, body, cond, depth + 1);
+                let _ = writeln!(out, "{child_indent}cond");
+                dump_expr(out, body, cond, depth + 2);
             }
             if !update.is_empty() {
-                let _ = writeln!(out, "{indent}step");
+                let _ = writeln!(out, "{child_indent}step");
                 for stmt in update {
-                    dump_stmt(out, body, stmt, depth + 1);
+                    dump_stmt(out, body, stmt, depth + 2);
                 }
             }
-            let _ = writeln!(out, "{indent}body");
-            dump_stmt(out, body, loop_body, depth + 1);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, loop_body, depth + 2);
         }
         Stmt::ForEach {
             local,
@@ -1010,10 +1034,10 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                 local.version,
                 body.types.resolved(*ty).source_name()
             );
-            let _ = writeln!(out, "{indent}iterable");
-            dump_expr(out, body, iterable, depth + 1);
-            let _ = writeln!(out, "{indent}body");
-            dump_stmt(out, body, loop_body, depth + 1);
+            let _ = writeln!(out, "{child_indent}iterable");
+            dump_expr(out, body, iterable, depth + 2);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, loop_body, depth + 2);
         }
         Stmt::Labeled {
             label,
@@ -1032,15 +1056,15 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             for resource in resources {
                 let _ = writeln!(
                     out,
-                    "{indent} resource x{}.{} : {}",
+                    "{child_indent}resource x{}.{} : {}",
                     resource.local.slot,
                     resource.local.version,
                     body.types.resolved(resource.ty).source_name()
                 );
-                dump_expr(out, body, &resource.init, depth + 1);
+                dump_expr(out, body, &resource.init, depth + 2);
             }
-            let _ = writeln!(out, "{indent} body");
-            dump_stmt(out, body, try_body, depth + 1);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, try_body, depth + 2);
             for clause in catches {
                 let kinds = match &clause.kinds {
                     CatchKinds::Any => "any".to_string(),
@@ -1052,14 +1076,14 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                 };
                 let _ = writeln!(
                     out,
-                    "{indent} catch [{kinds}] (x{}.{}):",
+                    "{child_indent}catch [{kinds}] (x{}.{}):",
                     clause.param.slot, clause.param.version
                 );
-                dump_stmt(out, body, &clause.body, depth + 1);
+                dump_stmt(out, body, &clause.body, depth + 2);
             }
             if let Some(finally_) = finally_ {
-                let _ = writeln!(out, "{indent} finally:");
-                dump_stmt(out, body, finally_, depth + 1);
+                let _ = writeln!(out, "{child_indent}finally:");
+                dump_stmt(out, body, finally_, depth + 2);
             }
         }
         Stmt::Break(label) => {
@@ -1087,8 +1111,10 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             body: sync_body,
         } => {
             let _ = writeln!(out, "{indent}synchronized");
-            dump_expr(out, body, lock, depth + 1);
-            dump_stmt(out, body, sync_body, depth + 1);
+            let _ = writeln!(out, "{child_indent}lock");
+            dump_expr(out, body, lock, depth + 2);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, body, sync_body, depth + 2);
         }
         Stmt::Return(expr) => {
             let _ = writeln!(out, "{indent}return");
@@ -1108,6 +1134,7 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
 
 fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
     let indent = "  ".repeat(depth);
+    let child_indent = "  ".repeat(depth + 1);
     let ty = body.types.resolved(expr.ty).source_name();
     match &expr.kind {
         ExprKind::Const(constant) => {
@@ -1285,11 +1312,11 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
                 expr.bci
             );
             for capture in captures {
-                let _ = writeln!(out, "{indent}capture");
-                dump_expr(out, body, capture, depth + 1);
+                let _ = writeln!(out, "{child_indent}capture");
+                dump_expr(out, body, capture, depth + 2);
             }
-            let _ = writeln!(out, "{indent}body");
-            dump_stmt(out, nested, &nested.root, depth + 1);
+            let _ = writeln!(out, "{child_indent}body");
+            dump_stmt(out, nested, &nested.root, depth + 2);
         }
         ExprKind::MethodRef {
             form,
@@ -1348,5 +1375,225 @@ fn access_text(flags: AccessFlags) -> String {
         "-".to_string()
     } else {
         parts.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::cfg::{Block, Cfg};
+    use crate::ir::region::{CatchClause, Region};
+    use crate::ir::table::VarTable;
+    use crate::ir::value::{EffectMask, Value, ValueId};
+    use crate::model::{Constant, MethodDescriptor};
+    use smallvec::SmallVec;
+    use std::sync::Arc;
+
+    fn method() -> MethodInfo {
+        MethodInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from("m"),
+            desc: MethodDescriptor::parse("(I)I").expect("test descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: None,
+        }
+    }
+
+    fn block(id: u32, term: Term, succ: &[u32]) -> Block {
+        let mut successors = SmallVec::new();
+        successors.extend(succ.iter().copied().map(BlockId));
+        Block {
+            id: BlockId(id),
+            start_pc: id,
+            end_pc: id + 1,
+            instrs: 0..0,
+            trampoline: false,
+            stack_in: Vec::new(),
+            term,
+            succ: successors,
+            pred: SmallVec::new(),
+        }
+    }
+
+    #[test]
+    fn cfg_terms_use_the_contract_spelling() {
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1)), &[1]),
+                block(
+                    1,
+                    Term::Branch {
+                        cond: ValueId(4),
+                        if_true: BlockId(3),
+                        if_false: BlockId(2),
+                    },
+                    &[3, 2],
+                ),
+                block(2, Term::Goto(BlockId(3)), &[3]),
+                block(3, Term::Return(None), &[]),
+            ],
+            Vec::new(),
+            BlockId(0),
+            BlockId(3),
+        );
+        let text = dump_cfg(&method(), &cfg);
+        assert!(
+            text.contains("    branch v4  if_true=b3 if_false=b2\n"),
+            "{text}"
+        );
+        assert!(text.contains("succs=[b2,b3]"), "{text}");
+        assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "{text}");
+    }
+
+    #[test]
+    fn cfg_switch_cases_are_key_sorted() {
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1)), &[1]),
+                block(
+                    1,
+                    Term::Switch {
+                        key: ValueId(5),
+                        cases: vec![(1, BlockId(3)), (0, BlockId(2))],
+                        default: BlockId(4),
+                    },
+                    &[2, 3, 4],
+                ),
+                block(2, Term::Return(None), &[]),
+                block(3, Term::Return(None), &[]),
+                block(4, Term::Return(None), &[]),
+            ],
+            Vec::new(),
+            BlockId(0),
+            BlockId(4),
+        );
+        let text = dump_cfg(&method(), &cfg);
+        assert!(
+            text.contains("switch v5  cases=[0->b2, 1->b3] default=b4"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn region_nodes_carry_ids_and_if_prefixes() {
+        let mut arena = RegionArena::default();
+        let b1 = arena.push(Region::Block(BlockId(1)));
+        let seq = arena.push(Region::Seq(vec![b1]));
+        let then_ = arena.push(Region::Block(BlockId(2)));
+        let if_ = arena.push(Region::If {
+            branch: BlockId(1),
+            then_,
+            else_: None,
+            follow: Some(BlockId(3)),
+        });
+        let _root = arena.push(Region::Seq(vec![seq, if_]));
+        let text = dump_region(&method(), &arena);
+        assert!(text.contains("  r4 seq\n"), "{text}");
+        assert!(text.contains("    r1 seq\n"), "{text}");
+        assert!(text.contains("      r0 block b1\n"), "{text}");
+        assert!(
+            text.contains("    r3 if branch=b1 follow=b3\n      then r2 block b2\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn region_try_keeps_the_body_and_catch_prefixes() {
+        let mut arena = RegionArena::default();
+        let body = arena.push(Region::Block(BlockId(1)));
+        let handler = arena.push(Region::Block(BlockId(2)));
+        let try_ = arena.push(Region::Try {
+            body,
+            catches: vec![CatchClause {
+                kinds: CatchKinds::Any,
+                body: handler,
+            }],
+            finally_: None,
+        });
+        let _root = arena.push(Region::Seq(vec![try_]));
+        let text = dump_region(&method(), &arena);
+        assert!(text.contains("    r2 try entry=b1\n"), "{text}");
+        assert!(text.contains("      body\n        r0 block b1\n"), "{text}");
+        assert!(
+            text.contains("      catch [any]:\n        r1 block b2\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn values_types_block_is_after_the_header() {
+        let mut types = TypeTable::default();
+        let unresolved = types.add(TypeRef::object(), TypeRef::object());
+        let mut arena = ValueArena::default();
+        arena.push(Value {
+            op: ValueOp::Const(Constant::Null),
+            args: SmallVec::new(),
+            ty: unresolved,
+            bci: 0,
+            def_block: BlockId(1),
+            effects: EffectMask::PURE,
+        });
+        let text = dump_values(&method(), &arena, &types);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.get(1).copied(), Some("  types"), "{text}");
+        assert_eq!(
+            lines.get(2).copied(),
+            Some("    t0 ?  lower=java.lang.Object  upper=java.lang.Object"),
+            "{text}"
+        );
+        assert!(
+            lines.get(3).is_some_and(|line| line.starts_with("  v0  ")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn body_if_switch_and_synchronized_have_named_children() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let one = Expr {
+            kind: ExprKind::Const(Constant::Int(1)),
+            ty: int,
+            bci: 0,
+        };
+        let two = Expr {
+            kind: ExprKind::Const(Constant::Int(2)),
+            ty: int,
+            bci: 1,
+        };
+        let body = Body {
+            root: Stmt::Seq(vec![
+                Stmt::If {
+                    cond: one.clone(),
+                    then_: Box::new(Stmt::Empty),
+                    else_: Some(Box::new(Stmt::Empty)),
+                },
+                Stmt::Synchronized {
+                    lock: two,
+                    body: Box::new(Stmt::Empty),
+                },
+                Stmt::Switch {
+                    selector: one,
+                    cases: vec![crate::ir::body::SwitchCase {
+                        keys: vec![0],
+                        body: vec![Stmt::Empty],
+                        falls_through: false,
+                        is_default: false,
+                    }],
+                    default: None,
+                },
+            ]),
+            types,
+            vars: VarTable::default(),
+        };
+        let text = dump_body(&method(), &body);
+        for expected in [
+            "    if\n      cond\n        const 1  ty=int  bci=0\n      then\n        empty\n      else\n        empty\n",
+            "    synchronized\n      lock\n        const 2  ty=int  bci=1\n      body\n        empty\n",
+            "    switch\n      selector\n        const 1  ty=int  bci=0\n      case 0:\n        empty\n",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
     }
 }

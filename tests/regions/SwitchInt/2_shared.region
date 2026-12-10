@@ -1,0 +1,16 @@
+region shared (int) -> int access=static  regions=11 labels=0
+  r10 seq
+    r0 switch header=b1 follow=-
+      case 0, 1:
+        r2 seq
+          r1 block b2
+      case 2:
+        r5 seq
+          r3 block b3
+          r4 block b6
+      case 3:
+        r7 seq
+          r6 block b4
+      default:
+        r9 seq
+          r8 block b5

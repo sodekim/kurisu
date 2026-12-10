@@ -1,24 +1,26 @@
 body sign (int) -> int access=static
   seq
     if
-      binop le  ty=boolean  bci=1
-        local x0.0  ty=int  bci=0
-        const 0  ty=int  bci=1
-    then
-      seq
-        if
-          binop ge  ty=boolean  bci=7
-            local x0.0  ty=int  bci=6
-            const 0  ty=int  bci=7
-        then
-          seq
-            return
-              const 0  ty=int  bci=12
-        else
-          seq
-            return
-              const -1  ty=int  bci=10
-    else
-      seq
-        return
-          const 1  ty=int  bci=4
+      cond
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+      then
+        seq
+          if
+            cond
+              binop ge  ty=boolean  bci=7
+                local x0.0  ty=int  bci=6
+                const 0  ty=int  bci=7
+            then
+              seq
+                return
+                  const 0  ty=int  bci=12
+            else
+              seq
+                return
+                  const -1  ty=int  bci=10
+      else
+        seq
+          return
+            const 1  ty=int  bci=4

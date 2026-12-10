@@ -728,6 +728,23 @@ mod tests {
     }
 
     #[test]
+    fn naming_does_not_depend_on_source_file() {
+        let mut first = body_with_vars(vec![
+            this_info(),
+            info(1, 0, Some("n"), true, false),
+            info(2, 0, None, false, true),
+        ]);
+        let mut second = first.clone();
+        let mut first_class = class();
+        first_class.source_file = Some(Arc::from("First.java"));
+        let mut second_class = class();
+        second_class.source_file = Some(Arc::from("Second.java"));
+        run(&mut first, &first_class);
+        run(&mut second, &second_class);
+        assert_eq!(names_of(&first), names_of(&second));
+    }
+
+    #[test]
     fn javac_synthetic_names_are_copied() {
         let mut body = body_with_vars(vec![
             info(0, 0, Some("this$0"), false, false),

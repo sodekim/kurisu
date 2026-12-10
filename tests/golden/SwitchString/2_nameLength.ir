@@ -14,84 +14,89 @@ body nameLength (java.lang.String) -> int access=static
     assign x13.0
       local x4.0  ty=int  bci=10
     switch
-      invoke virtual java.lang.String.hashCode() -> int  ty=int  bci=7
-        local x2.0  ty=java.lang.String  bci=6
-    case 0:
-      decl x5.0 : int
-        local x3.0  ty=int  bci=58
-      assign x13.0
-        local x5.0  ty=int  bci=58
-      if
-        unop not  ty=boolean  bci=58
-          unop not  ty=boolean  bci=58
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=55
-              local x2.0  ty=java.lang.String  bci=52
-              const ""  ty=java.lang.String  bci=53
-      then
-        seq
-          decl x3.1 : int
-            const 0  ty=int  bci=61
-          decl x6.0 : int
-            local x3.1  ty=int  bci=63
-          assign x13.0
-            local x6.0  ty=int  bci=63
-    case 3105:
-      decl x7.0 : int
-        local x3.0  ty=int  bci=72
-      assign x13.0
-        local x7.0  ty=int  bci=72
-      if
-        unop not  ty=boolean  bci=72
-          unop not  ty=boolean  bci=72
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=69
-              local x2.0  ty=java.lang.String  bci=66
-              const "ab"  ty=java.lang.String  bci=67
-      then
-        seq
-          decl x3.2 : int
-            const 1  ty=int  bci=75
-          decl x8.0 : int
-            local x3.2  ty=int  bci=77
-          assign x13.0
-            local x8.0  ty=int  bci=77
-    case 96354:
-      decl x9.0 : int
-        local x3.0  ty=int  bci=86
-      assign x13.0
-        local x9.0  ty=int  bci=86
-      if
-        unop not  ty=boolean  bci=86
-          unop not  ty=boolean  bci=86
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=83
-              local x2.0  ty=java.lang.String  bci=80
-              const "abc"  ty=java.lang.String  bci=81
-      then
-        seq
-          decl x3.3 : int
-            const 2  ty=int  bci=89
-          decl x10.0 : int
-            local x3.3  ty=int  bci=91
-          assign x13.0
-            local x10.0  ty=int  bci=91
-    case 2987074:
-      decl x11.0 : int
-        local x3.0  ty=int  bci=100
-      assign x13.0
-        local x11.0  ty=int  bci=100
-      if
-        unop not  ty=boolean  bci=100
-          unop not  ty=boolean  bci=100
-            invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=97
-              local x2.0  ty=java.lang.String  bci=94
-              const "abcd"  ty=java.lang.String  bci=95
-      then
-        seq
-          decl x3.4 : int
-            const 3  ty=int  bci=103
-          decl x12.0 : int
-            local x3.4  ty=int  bci=104
-          assign x13.0
-            local x12.0  ty=int  bci=104
+      selector
+        invoke virtual java.lang.String.hashCode() -> int  ty=int  bci=7
+          local x2.0  ty=java.lang.String  bci=6
+      case 0:
+        decl x5.0 : int
+          local x3.0  ty=int  bci=58
+        assign x13.0
+          local x5.0  ty=int  bci=58
+        if
+          cond
+            unop not  ty=boolean  bci=58
+              unop not  ty=boolean  bci=58
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=55
+                  local x2.0  ty=java.lang.String  bci=52
+                  const ""  ty=java.lang.String  bci=53
+          then
+            seq
+              decl x3.1 : int
+                const 0  ty=int  bci=61
+              decl x6.0 : int
+                local x3.1  ty=int  bci=63
+              assign x13.0
+                local x6.0  ty=int  bci=63
+      case 3105:
+        decl x7.0 : int
+          local x3.0  ty=int  bci=72
+        assign x13.0
+          local x7.0  ty=int  bci=72
+        if
+          cond
+            unop not  ty=boolean  bci=72
+              unop not  ty=boolean  bci=72
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=69
+                  local x2.0  ty=java.lang.String  bci=66
+                  const "ab"  ty=java.lang.String  bci=67
+          then
+            seq
+              decl x3.2 : int
+                const 1  ty=int  bci=75
+              decl x8.0 : int
+                local x3.2  ty=int  bci=77
+              assign x13.0
+                local x8.0  ty=int  bci=77
+      case 96354:
+        decl x9.0 : int
+          local x3.0  ty=int  bci=86
+        assign x13.0
+          local x9.0  ty=int  bci=86
+        if
+          cond
+            unop not  ty=boolean  bci=86
+              unop not  ty=boolean  bci=86
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=83
+                  local x2.0  ty=java.lang.String  bci=80
+                  const "abc"  ty=java.lang.String  bci=81
+          then
+            seq
+              decl x3.3 : int
+                const 2  ty=int  bci=89
+              decl x10.0 : int
+                local x3.3  ty=int  bci=91
+              assign x13.0
+                local x10.0  ty=int  bci=91
+      case 2987074:
+        decl x11.0 : int
+          local x3.0  ty=int  bci=100
+        assign x13.0
+          local x11.0  ty=int  bci=100
+        if
+          cond
+            unop not  ty=boolean  bci=100
+              unop not  ty=boolean  bci=100
+                invoke virtual java.lang.String.equals(java.lang.Object) -> boolean  ty=boolean  bci=97
+                  local x2.0  ty=java.lang.String  bci=94
+                  const "abcd"  ty=java.lang.String  bci=95
+          then
+            seq
+              decl x3.4 : int
+                const 3  ty=int  bci=103
+              decl x12.0 : int
+                local x3.4  ty=int  bci=104
+              assign x13.0
+                local x12.0  ty=int  bci=104
     decl x3.5 : int
       local x13.0  ty=int  bci=105
     decl x14.0 : int
@@ -99,45 +104,46 @@ body nameLength (java.lang.String) -> int access=static
     assign x16.0
       local x14.0  ty=int  bci=106
     switch
-      local x3.5  ty=int  bci=105
-    case 0:
-      assign x1.0
-        const 0  ty=int  bci=136
-      decl x17.0 : int
-        local x1.0  ty=int  bci=138
-      assign x21.0
-        local x17.0  ty=int  bci=138
-    case 1:
-      assign x1.0
-        const 2  ty=int  bci=141
-      decl x18.0 : int
-        local x1.0  ty=int  bci=143
-      assign x21.0
-        local x18.0  ty=int  bci=143
-    case 2:
-      assign x1.0
-        const 3  ty=int  bci=146
-      decl x15.0 : int
-        local x1.0  ty=int  bci=147
-      assign x16.0
-        local x15.0  ty=int  bci=147
-    case 3:
-      assign x1.0
-        local x16.0  ty=int  bci=148
-      assign x1.0 op=add
-        const 4  ty=int  bci=148
-      decl x19.0 : int
-        local x1.0  ty=int  bci=151
-      assign x21.0
-        local x19.0  ty=int  bci=151
-    default:
-      seq
+      selector
+        local x3.5  ty=int  bci=105
+      case 0:
         assign x1.0
-          const -1  ty=int  bci=154
-        decl x20.0 : int
-          local x1.0  ty=int  bci=155
+          const 0  ty=int  bci=136
+        decl x17.0 : int
+          local x1.0  ty=int  bci=138
         assign x21.0
-          local x20.0  ty=int  bci=155
+          local x17.0  ty=int  bci=138
+      case 1:
+        assign x1.0
+          const 2  ty=int  bci=141
+        decl x18.0 : int
+          local x1.0  ty=int  bci=143
+        assign x21.0
+          local x18.0  ty=int  bci=143
+      case 2:
+        assign x1.0
+          const 3  ty=int  bci=146
+        decl x15.0 : int
+          local x1.0  ty=int  bci=147
+        assign x16.0
+          local x15.0  ty=int  bci=147
+      case 3:
+        assign x1.0
+          local x16.0  ty=int  bci=148
+        assign x1.0 op=add
+          const 4  ty=int  bci=148
+        decl x19.0 : int
+          local x1.0  ty=int  bci=151
+        assign x21.0
+          local x19.0  ty=int  bci=151
+      default:
+        seq
+          assign x1.0
+            const -1  ty=int  bci=154
+          decl x20.0 : int
+            local x1.0  ty=int  bci=155
+          assign x21.0
+            local x20.0  ty=int  bci=155
     assign x1.0
       local x21.0  ty=int  bci=156
     return

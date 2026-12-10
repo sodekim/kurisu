@@ -1,0 +1,13 @@
+region defaultChain (int) -> int access=static  regions=9 labels=0
+  r8 seq
+    r0 switch header=b1 follow=b5
+      case 0:
+        r2 seq
+          r1 block b2
+      case 3:
+        r6 seq
+          r5 block b4
+      default:
+        r4 seq
+          r3 block b3
+    r7 block b5

@@ -74,19 +74,19 @@ body main (java.lang.String[]) -> void access=public static
           local x1.0  ty=demo.SyncLoopReturn  bci=105
           const 4  ty=int  bci=106
     try
-     body
-      seq
-        decl x11.0 : int
-          invoke virtual demo.SyncLoopReturn.throwInLoop(int) -> int  ty=int  bci=115
-            local x1.0  ty=demo.SyncLoopReturn  bci=113
-            const 5  ty=int  bci=114
-     catch [java.lang.IllegalStateException] (x2.0):
-      seq
-        decl x12.0 : java.io.PrintStream
-          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=123
-        expr
-          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=130
-            local x12.0  ty=java.io.PrintStream  bci=123
-            invoke virtual java.lang.IllegalStateException.getMessage() -> java.lang.String  ty=java.lang.String  bci=127
-              local x2.0  ty=java.lang.IllegalStateException  bci=126
+      body
+        seq
+          decl x11.0 : int
+            invoke virtual demo.SyncLoopReturn.throwInLoop(int) -> int  ty=int  bci=115
+              local x1.0  ty=demo.SyncLoopReturn  bci=113
+              const 5  ty=int  bci=114
+      catch [java.lang.IllegalStateException] (x2.0):
+        seq
+          decl x12.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=123
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=130
+              local x12.0  ty=java.io.PrintStream  bci=123
+              invoke virtual java.lang.IllegalStateException.getMessage() -> java.lang.String  ty=java.lang.String  bci=127
+                local x2.0  ty=java.lang.IllegalStateException  bci=126
     return

@@ -3,11 +3,11 @@ body arraySum (int[]) -> int access=static
     decl x1.0 : int
       const 0  ty=int  bci=0
     foreach x5.0 : int
-    iterable
-      local x0.0  ty=int[]  bci=2
-    body
-      seq
-        assign x1.0 op=add
-          local x5.0  ty=int  bci=23
+      iterable
+        local x0.0  ty=int[]  bci=2
+      body
+        seq
+          assign x1.0 op=add
+            local x5.0  ty=int  bci=23
     return
       local x1.0  ty=int  bci=33

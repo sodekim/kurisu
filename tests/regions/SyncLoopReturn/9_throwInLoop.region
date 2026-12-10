@@ -1,0 +1,21 @@
+region throwInLoop (int) -> int access=-  regions=18 labels=0
+  r17 seq
+    r0 block b1
+    r16 try entry=b2
+      body
+        r12 seq
+          r1 block b2
+          r2 loop kind=while header=b3 follow=b7
+            r9 seq
+              r8 if branch=b4 follow=-
+                then r5 seq
+                  r3 block b6
+                  r4 continue
+                else r7 seq
+                  r6 block b5
+          r10 block b7
+          r11 block b8
+      catch [any]:
+        r15 seq
+          r13 block b9
+          r14 block b10

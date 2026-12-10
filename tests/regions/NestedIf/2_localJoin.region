@@ -1,0 +1,10 @@
+region localJoin (int, int) -> int access=static  regions=9 labels=0
+  r8 seq
+    r6 if branch=b1 follow=b5
+      then r5 seq
+        r4 if branch=b2 follow=-
+          then r1 seq
+            r0 block b4
+          else r3 seq
+            r2 block b3
+    r7 block b5

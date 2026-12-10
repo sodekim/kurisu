@@ -9,30 +9,31 @@ body defaultChain (int) -> int access=static
     assign x4.0
       local x2.0  ty=int  bci=3
     switch
-      local x0.0  ty=int  bci=2
-    case 0:
-      assign x1.0
-        const 1  ty=int  bci=28
-      decl x3.0 : int
-        local x1.0  ty=int  bci=29
-      assign x4.0
-        local x3.0  ty=int  bci=29
-    default:
-      assign x1.0
-        local x4.0  ty=int  bci=30
-      assign x1.0 op=add
-        const 5  ty=int  bci=30
-      decl x5.0 : int
-        local x1.0  ty=int  bci=33
-      assign x7.0
-        local x5.0  ty=int  bci=33
-    case 3:
-      assign x1.0
-        const 9  ty=int  bci=36
-      decl x6.0 : int
-        local x1.0  ty=int  bci=38
-      assign x7.0
-        local x6.0  ty=int  bci=38
+      selector
+        local x0.0  ty=int  bci=2
+      case 0:
+        assign x1.0
+          const 1  ty=int  bci=28
+        decl x3.0 : int
+          local x1.0  ty=int  bci=29
+        assign x4.0
+          local x3.0  ty=int  bci=29
+      default:
+        assign x1.0
+          local x4.0  ty=int  bci=30
+        assign x1.0 op=add
+          const 5  ty=int  bci=30
+        decl x5.0 : int
+          local x1.0  ty=int  bci=33
+        assign x7.0
+          local x5.0  ty=int  bci=33
+      case 3:
+        assign x1.0
+          const 9  ty=int  bci=36
+        decl x6.0 : int
+          local x1.0  ty=int  bci=38
+        assign x7.0
+          local x6.0  ty=int  bci=38
     assign x1.0
       local x7.0  ty=int  bci=39
     return

@@ -1,0 +1,34 @@
+region multi (int) -> java.lang.String access=static  regions=28 labels=0
+  r27 seq
+    r26 try entry=b1
+      body
+        r14 seq
+          r13 if branch=b1 follow=-
+            then r10 seq
+              r9 if branch=b3 follow=-
+                then r6 seq
+                  r5 if branch=b5 follow=-
+                    then r2 seq
+                      r0 block b7
+                      r1 block b8
+                    else r4 seq
+                      r3 block b6
+                else r8 seq
+                  r7 block b4
+            else r12 seq
+              r11 block b2
+      catch [java.lang.IllegalStateException]:
+        r17 seq
+          r15 block b9
+          r16 block b10
+      catch [java.lang.UnsupportedOperationException]:
+        r20 seq
+          r18 block b11
+          r19 block b12
+      catch [java.lang.RuntimeException]:
+        r23 seq
+          r21 block b13
+          r22 block b14
+      catch [any]:
+        r25 seq
+          r24 block b15

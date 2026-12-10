@@ -6,31 +6,34 @@ body breakExit (int) -> int access=-
       fieldget virtual demo.SyncLoopReturn.lock : java.lang.Object  ty=java.lang.Object  bci=3
         local x0.0  ty=demo.SyncLoopReturn  bci=2
     synchronized
-      local x6.0  ty=java.lang.Object  bci=3
-      seq
-        decl x4.0 : int
-          const 0  ty=int  bci=9
-        while
-        cond
-          unop not  ty=boolean  bci=16
-            binop ge  ty=boolean  bci=16
-              local x4.0  ty=int  bci=12
-              const 10  ty=int  bci=14
-        body
-          seq
-            if
-              binop ne  ty=boolean  bci=22
-                local x4.0  ty=int  bci=19
-                local x1.0  ty=int  bci=21
-            then
+      lock
+        local x6.0  ty=java.lang.Object  bci=3
+      body
+        seq
+          decl x4.0 : int
+            const 0  ty=int  bci=9
+          while
+            cond
+              unop not  ty=boolean  bci=16
+                binop ge  ty=boolean  bci=16
+                  local x4.0  ty=int  bci=12
+                  const 10  ty=int  bci=14
+            body
               seq
-                assign x2.0 op=add
-                  local x4.0  ty=int  bci=29
-                assign x4.0 op=add
-                  const 1  ty=int  bci=33
-                continue
-            else
-              seq
-                break
+                if
+                  cond
+                    binop ne  ty=boolean  bci=22
+                      local x4.0  ty=int  bci=19
+                      local x1.0  ty=int  bci=21
+                  then
+                    seq
+                      assign x2.0 op=add
+                        local x4.0  ty=int  bci=29
+                      assign x4.0 op=add
+                        const 1  ty=int  bci=33
+                      continue
+                  else
+                    seq
+                      break
     return
       local x2.0  ty=int  bci=51

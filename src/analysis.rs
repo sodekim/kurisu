@@ -186,15 +186,12 @@ pub(crate) struct NaturalLoop {
     pub header: BlockId,
     pub latches: Vec<BlockId>,
     pub blocks: BTreeSet<BlockId>,
-    /// Number of immediate-dominator steps from the method entry; outer loops
-    /// sort before inner loops.
-    pub depth: usize,
 }
 
 /// Natural loops over normal control flow. A back edge `latch -> header` is
 /// only accepted when `header` dominates `latch`; the body is the set of
-/// blocks dominated by the header that can reach a latch. Loops are keyed by
-/// header and ordered by header domination depth.
+/// blocks dominated by the header that can reach a latch. Loops are keyed and
+/// ordered by `BlockId`; depth is descriptive only.
 pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<NaturalLoop> {
     let dominators = idom(cfg);
     let mut latches: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
@@ -229,10 +226,9 @@ pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<NaturalLoop> {
             header,
             latches,
             blocks: body,
-            depth: dominator_depth(&dominators, header),
         });
     }
-    loops.sort_by_key(|natural| (natural.depth, natural.header));
+    loops.sort_by_key(|natural| natural.header);
     loops
 }
 
@@ -253,21 +249,6 @@ fn dominates(dominators: &[Option<BlockId>], dominator: BlockId, block: BlockId)
         }
     }
     false
-}
-
-fn dominator_depth(dominators: &[Option<BlockId>], block: BlockId) -> usize {
-    let mut depth = 0usize;
-    let mut current = dominators.get(block.0 as usize).copied().flatten();
-    let mut steps = 0usize;
-    while let Some(node) = current {
-        if node == block || steps > dominators.len() {
-            break;
-        }
-        depth = depth.saturating_add(1);
-        steps = steps.saturating_add(1);
-        current = dominators.get(node.0 as usize).copied().flatten();
-    }
-    depth
 }
 
 /// One bounded-copy request: clone `target` and redirect the incoming edge

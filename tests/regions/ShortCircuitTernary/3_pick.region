@@ -1,0 +1,8 @@
+region pick (boolean, int, int) -> int access=static  regions=7 labels=0
+  r6 seq
+    r4 if branch=b1 follow=b4
+      then r1 seq
+        r0 block b3
+      else r3 seq
+        r2 block b2
+    r5 block b4

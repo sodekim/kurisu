@@ -1,0 +1,46 @@
+region withCatch (byte[]) -> int access=static  regions=38 labels=0
+  r37 seq
+    r35 try entry=b1
+      body
+        r32 seq
+          r0 block b1
+          r31 try entry=b2
+            body
+              r14 seq
+                r1 block b2
+                r13 if branch=b3 follow=-
+                  then r12 seq
+                    r11 if branch=b4 follow=-
+                      then r3 seq
+                        r2 block b8
+                      else r10 seq
+                        r9 try entry=b5
+                          body
+                            r6 seq
+                              r4 block b5
+                              r5 block b6
+                          catch [java.lang.Throwable]:
+                            r8 seq
+                              r7 block b7
+            catch [java.lang.Throwable]:
+              r16 seq
+                r15 block b10
+            catch [any]:
+              r30 seq
+                r17 block b11
+                r29 if branch=b12 follow=-
+                  then r19 seq
+                    r18 block b18
+                  else r28 seq
+                    r27 if branch=b13 follow=-
+                      then r22 seq
+                        r20 block b17
+                        r21 block b18
+                      else r26 seq
+                        r23 block b14
+                        r24 block b15
+                        r25 block b18
+      catch [java.io.IOException]:
+        r34 seq
+          r33 block b19
+    r36 block b9

@@ -1,0 +1,19 @@
+region nested (int) -> int access=static  regions=18 labels=1
+  r17 seq
+    r0 block b1
+    r15 labeled label=lbl0
+      r1 loop kind=while header=b2 follow=b11
+        r14 seq
+          r2 block b3
+          r3 loop kind=while header=b4 follow=b10
+            r12 seq
+              r11 if branch=b5 follow=-
+                then r9 seq
+                  r8 if branch=b7 follow=-
+                    then r6 seq
+                      r4 block b9
+                      r5 continue
+                    else r7 break lbl0
+                else r10 continue lbl0
+          r13 block b10
+    r16 block b11

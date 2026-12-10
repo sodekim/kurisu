@@ -1,0 +1,21 @@
+region ordered (int) -> int access=static  regions=17 labels=0
+  r16 seq
+    r15 try entry=b1
+      body
+        r10 seq
+          r9 if branch=b1 follow=-
+            then r6 seq
+              r5 if branch=b3 follow=-
+                then r2 seq
+                  r0 block b5
+                  r1 block b6
+                else r4 seq
+                  r3 block b4
+            else r8 seq
+              r7 block b2
+      catch [java.lang.ArithmeticException]:
+        r12 seq
+          r11 block b7
+      catch [java.lang.RuntimeException]:
+        r14 seq
+          r13 block b8

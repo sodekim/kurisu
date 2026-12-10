@@ -3,13 +3,13 @@ body infinite (int) -> int access=static
     decl x1.0 : int
       const 0  ty=int  bci=0
     while
-    cond
-      binop lt  ty=boolean  bci=4
-        local x1.0  ty=int  bci=2
-        local x0.0  ty=int  bci=3
-    body
-      seq
-        assign x1.0 op=add
-          const 1  ty=int  bci=10
+      cond
+        binop lt  ty=boolean  bci=4
+          local x1.0  ty=int  bci=2
+          local x0.0  ty=int  bci=3
+      body
+        seq
+          assign x1.0 op=add
+            const 1  ty=int  bci=10
     return
       local x1.0  ty=int  bci=16

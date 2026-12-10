@@ -1,0 +1,41 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=8
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.StraightArith.add(int, int) -> int  ty=int  bci=5
+          const 2  ty=int  bci=3
+          const 3  ty=int  bci=4
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=11
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=11
+        invoke static demo.StraightArith.add(int, int) -> int  ty=int  bci=18
+          const 10  ty=int  bci=14
+          const -4  ty=int  bci=16
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=33
+        local x3.0  ty=java.io.PrintStream  bci=24
+        invoke static demo.StraightArith.mix(int, int) -> int  ty=int  bci=30
+          const 5  ty=int  bci=27
+          const 7  ty=int  bci=28
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+    expr
+      invoke virtual java.io.PrintStream.println(long) -> void  ty=void  bci=44
+        local x4.0  ty=java.io.PrintStream  bci=36
+        invoke static demo.StraightArith.widen(int) -> long  ty=long  bci=41
+          const 7  ty=int  bci=39
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=47
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=54
+        local x5.0  ty=java.io.PrintStream  bci=47
+        invoke static demo.StraightArith.locals(int) -> int  ty=int  bci=51
+          const 4  ty=int  bci=50
+    return

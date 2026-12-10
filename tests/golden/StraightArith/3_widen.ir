@@ -1,0 +1,7 @@
+body widen (int) -> long access=static
+  seq
+    return
+      binop mul  ty=long  bci=5
+        cast long  ty=long  bci=1
+          local x0.0  ty=int  bci=0
+        const 3L  ty=long  bci=2
