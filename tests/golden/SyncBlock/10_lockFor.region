@@ -1,3 +1,0 @@
-region lockFor () -> java.lang.Object access=private  regions=2 labels=0
-  seq
-    block b1

@@ -1,0 +1,6 @@
+region clamp (int) -> int access=static  regions=5 labels=0
+  r4 seq
+    r2 if branch=b1 follow=b3
+      then r1 seq
+        r0 block b2
+    r3 block b3

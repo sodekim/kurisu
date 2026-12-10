@@ -3,10 +3,10 @@ body serializable () -> java.lang.Runnable access=-
     return
       cast java.lang.Runnable & java.io.Serializable  ty=java.io.Serializable  bci=5
         lambda params=[]  ty=java.lang.Runnable  bci=0
-        body
-          seq
-            expr
-              invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
-                fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
-                const 303  ty=int  bci=3
-            return
+          body
+            seq
+              expr
+                invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
+                  fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+                  const 303  ty=int  bci=3
+              return

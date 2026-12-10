@@ -1,0 +1,3 @@
+region main (java.lang.String[]) -> void access=public static  regions=2 labels=0
+  r1 seq
+    r0 block b1

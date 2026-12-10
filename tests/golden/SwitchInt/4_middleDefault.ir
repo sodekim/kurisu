@@ -1,13 +1,14 @@
 body middleDefault (int) -> int access=static
   seq
     switch
-      local x0.0  ty=int  bci=0
-    case 0:
-      return
-        const 0  ty=int  bci=28
-    default:
-      return
-        const -1  ty=int  bci=30
-    case 2:
-      return
-        const 2  ty=int  bci=32
+      selector
+        local x0.0  ty=int  bci=0
+      case 0:
+        return
+          const 0  ty=int  bci=28
+      default:
+        return
+          const -1  ty=int  bci=30
+      case 2:
+        return
+          const 2  ty=int  bci=32

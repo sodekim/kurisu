@@ -1,0 +1,14 @@
+region typed (int) -> int access=static  regions=11 labels=0
+  r10 seq
+    r9 try entry=b1
+      body
+        r6 seq
+          r5 if branch=b1 follow=-
+            then r2 seq
+              r0 block b3
+              r1 block b4
+            else r4 seq
+              r3 block b2
+      catch [java.lang.ArithmeticException]:
+        r8 seq
+          r7 block b5

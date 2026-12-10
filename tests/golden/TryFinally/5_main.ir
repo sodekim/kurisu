@@ -25,22 +25,22 @@ body main (java.lang.String[]) -> void access=public static
         invoke static demo.TryFinally.thrower(int) -> int  ty=int  bci=29
           const 7  ty=int  bci=27
     try
-     body
-      seq
-        decl x5.0 : java.io.PrintStream
-          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=35
-        expr
-          invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=43
-            local x5.0  ty=java.io.PrintStream  bci=35
-            invoke static demo.TryFinally.thrower(int) -> int  ty=int  bci=40
-              const -7  ty=int  bci=38
-     catch [java.lang.IllegalArgumentException] (x1.0):
-      seq
-        decl x6.0 : java.io.PrintStream
-          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=50
-        expr
-          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
-            local x6.0  ty=java.io.PrintStream  bci=50
-            invoke virtual java.lang.IllegalArgumentException.getMessage() -> java.lang.String  ty=java.lang.String  bci=54
-              local x1.0  ty=java.lang.IllegalArgumentException  bci=53
+      body
+        seq
+          decl x5.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=35
+          expr
+            invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=43
+              local x5.0  ty=java.io.PrintStream  bci=35
+              invoke static demo.TryFinally.thrower(int) -> int  ty=int  bci=40
+                const -7  ty=int  bci=38
+      catch [java.lang.IllegalArgumentException] (x1.0):
+        seq
+          decl x6.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=50
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
+              local x6.0  ty=java.io.PrintStream  bci=50
+              invoke virtual java.lang.IllegalArgumentException.getMessage() -> java.lang.String  ty=java.lang.String  bci=54
+                local x1.0  ty=java.lang.IllegalArgumentException  bci=53
     return

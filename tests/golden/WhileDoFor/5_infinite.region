@@ -1,8 +1,0 @@
-region infinite (int) -> int access=static  regions=7 labels=0
-  seq
-    block b1
-    loop kind=while header=b2 follow=b3
-      seq
-        block b4
-    block b3
-    block b5

@@ -1,0 +1,8 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.SyncLoopReturn.lock : java.lang.Object
+      local x0.0  ty=demo.SyncLoopReturn  bci=4
+      invoke special java.lang.Object.<init>() -> void  ty=java.lang.Object  bci=9
+        new java.lang.Object  ty=java.lang.Object  bci=5
+    return

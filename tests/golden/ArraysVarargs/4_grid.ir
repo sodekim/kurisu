@@ -5,42 +5,42 @@ body grid (int, int) -> int[][] access=static
         local x0.0  ty=int  bci=0
         local x1.0  ty=int  bci=1
     for
-    init
-      decl x3.0 : int
-        const 0  ty=int  bci=7
-    cond
-      unop not  ty=boolean  bci=11
-        binop ge  ty=boolean  bci=11
-          local x3.0  ty=int  bci=9
-          local x0.0  ty=int  bci=10
-    step
-      assign x3.0 op=add
-        const 1  ty=int  bci=41
-    body
-      seq
-        for
-        init
-          decl x4.0 : int
-            const 0  ty=int  bci=14
-        cond
-          unop not  ty=boolean  bci=20
-            binop ge  ty=boolean  bci=20
-              local x4.0  ty=int  bci=17
-              local x1.0  ty=int  bci=19
-        step
-          assign x4.0 op=add
-            const 1  ty=int  bci=35
-        body
-          seq
-            assign array
-              arrayload  ty=int[]  bci=25
-                local x2.0  ty=int[][]  bci=23
-                local x3.0  ty=int  bci=24
-              local x4.0  ty=int  bci=26
-              binop add  ty=int  bci=33
-                binop mul  ty=int  bci=30
-                  local x3.0  ty=int  bci=28
-                  local x1.0  ty=int  bci=29
-                local x4.0  ty=int  bci=31
+      init
+        decl x3.0 : int
+          const 0  ty=int  bci=7
+      cond
+        unop not  ty=boolean  bci=11
+          binop ge  ty=boolean  bci=11
+            local x3.0  ty=int  bci=9
+            local x0.0  ty=int  bci=10
+      step
+        assign x3.0 op=add
+          const 1  ty=int  bci=41
+      body
+        seq
+          for
+            init
+              decl x4.0 : int
+                const 0  ty=int  bci=14
+            cond
+              unop not  ty=boolean  bci=20
+                binop ge  ty=boolean  bci=20
+                  local x4.0  ty=int  bci=17
+                  local x1.0  ty=int  bci=19
+            step
+              assign x4.0 op=add
+                const 1  ty=int  bci=35
+            body
+              seq
+                assign array
+                  arrayload  ty=int[]  bci=25
+                    local x2.0  ty=int[][]  bci=23
+                    local x3.0  ty=int  bci=24
+                  local x4.0  ty=int  bci=26
+                  binop add  ty=int  bci=33
+                    binop mul  ty=int  bci=30
+                      local x3.0  ty=int  bci=28
+                      local x1.0  ty=int  bci=29
+                    local x4.0  ty=int  bci=31
     return
       local x2.0  ty=int[][]  bci=47

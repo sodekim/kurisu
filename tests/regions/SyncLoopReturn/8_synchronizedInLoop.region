@@ -1,0 +1,17 @@
+region synchronizedInLoop (int) -> int access=-  regions=14 labels=0
+  r13 seq
+    r0 block b1
+    r1 loop kind=while header=b2 follow=b9
+      r11 seq
+        r2 block b3
+        r9 try entry=b4
+          body
+            r5 seq
+              r3 block b4
+              r4 block b5
+          catch [any]:
+            r8 seq
+              r6 block b6
+              r7 block b7
+        r10 block b8
+    r12 block b9

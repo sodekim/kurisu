@@ -2,53 +2,56 @@ body nested (int, int) -> int access=static
   seq
     decl x7.0 : int
     if
-      binop le  ty=boolean  bci=1
-        local x0.0  ty=int  bci=0
-        const 0  ty=int  bci=1
-    then
-      seq
-        if
-          binop ne  ty=boolean  bci=19
-            local x0.0  ty=int  bci=18
-            const 0  ty=int  bci=19
-        then
-          seq
-            decl x2.3 : int
-              const 4  ty=int  bci=27
-            decl x6.0 : int
-              local x2.3  ty=int  bci=28
-            assign x7.0
-              local x6.0  ty=int  bci=28
-        else
-          seq
-            decl x2.2 : int
-              const 3  ty=int  bci=22
-            decl x5.0 : int
-              local x2.2  ty=int  bci=24
-            assign x7.0
-              local x5.0  ty=int  bci=24
-    else
-      seq
-        if
-          binop le  ty=boolean  bci=5
-            local x1.0  ty=int  bci=4
-            const 0  ty=int  bci=5
-        then
-          seq
-            decl x2.1 : int
-              const 2  ty=int  bci=13
-            decl x4.0 : int
-              local x2.1  ty=int  bci=15
-            assign x7.0
-              local x4.0  ty=int  bci=15
-        else
-          seq
-            decl x2.0 : int
-              const 1  ty=int  bci=8
-            decl x3.0 : int
-              local x2.0  ty=int  bci=10
-            assign x7.0
-              local x3.0  ty=int  bci=10
+      cond
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+      then
+        seq
+          if
+            cond
+              binop ne  ty=boolean  bci=19
+                local x0.0  ty=int  bci=18
+                const 0  ty=int  bci=19
+            then
+              seq
+                decl x2.3 : int
+                  const 4  ty=int  bci=27
+                decl x6.0 : int
+                  local x2.3  ty=int  bci=28
+                assign x7.0
+                  local x6.0  ty=int  bci=28
+            else
+              seq
+                decl x2.2 : int
+                  const 3  ty=int  bci=22
+                decl x5.0 : int
+                  local x2.2  ty=int  bci=24
+                assign x7.0
+                  local x5.0  ty=int  bci=24
+      else
+        seq
+          if
+            cond
+              binop le  ty=boolean  bci=5
+                local x1.0  ty=int  bci=4
+                const 0  ty=int  bci=5
+            then
+              seq
+                decl x2.1 : int
+                  const 2  ty=int  bci=13
+                decl x4.0 : int
+                  local x2.1  ty=int  bci=15
+                assign x7.0
+                  local x4.0  ty=int  bci=15
+            else
+              seq
+                decl x2.0 : int
+                  const 1  ty=int  bci=8
+                decl x3.0 : int
+                  local x2.0  ty=int  bci=10
+                assign x7.0
+                  local x3.0  ty=int  bci=10
     decl x2.4 : int
       local x7.0  ty=int  bci=29
     return

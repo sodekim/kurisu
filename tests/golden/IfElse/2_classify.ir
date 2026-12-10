@@ -2,25 +2,26 @@ body classify (int) -> int access=static
   seq
     decl x4.0 : int
     if
-      binop lt  ty=boolean  bci=3
-        local x0.0  ty=int  bci=0
-        const 10  ty=int  bci=1
-    then
-      seq
-        decl x1.1 : int
-          const 1  ty=int  bci=11
-        decl x3.0 : int
-          local x1.1  ty=int  bci=12
-        assign x4.0
-          local x3.0  ty=int  bci=12
-    else
-      seq
-        decl x1.0 : int
-          const 2  ty=int  bci=6
-        decl x2.0 : int
-          local x1.0  ty=int  bci=8
-        assign x4.0
-          local x2.0  ty=int  bci=8
+      cond
+        binop lt  ty=boolean  bci=3
+          local x0.0  ty=int  bci=0
+          const 10  ty=int  bci=1
+      then
+        seq
+          decl x1.1 : int
+            const 1  ty=int  bci=11
+          decl x3.0 : int
+            local x1.1  ty=int  bci=12
+          assign x4.0
+            local x3.0  ty=int  bci=12
+      else
+        seq
+          decl x1.0 : int
+            const 2  ty=int  bci=6
+          decl x2.0 : int
+            local x1.0  ty=int  bci=8
+          assign x4.0
+            local x2.0  ty=int  bci=8
     decl x1.2 : int
       local x4.0  ty=int  bci=13
     return

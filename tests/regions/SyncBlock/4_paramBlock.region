@@ -1,0 +1,13 @@
+region paramBlock (java.lang.Object) -> void access=-  regions=10 labels=0
+  r9 seq
+    r0 block b1
+    r7 try entry=b2
+      body
+        r3 seq
+          r1 block b2
+          r2 block b3
+      catch [any]:
+        r6 seq
+          r4 block b4
+          r5 block b5
+    r8 block b6

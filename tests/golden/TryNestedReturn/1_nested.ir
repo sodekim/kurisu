@@ -1,52 +1,53 @@
 body nested (int) -> int access=static
   seq
     try
-     body
-      seq
-        if
-          binop ge  ty=boolean  bci=1
-            local x0.0  ty=int  bci=0
-            const 0  ty=int  bci=1
-        then
-          seq
-            decl x1.1 : int
-              binop add  ty=int  bci=36
-                local x0.0  ty=int  bci=34
-                const 1  ty=int  bci=35
-            decl x6.0 : int
-              local x1.1  ty=int  bci=63
-            return
-              local x6.0  ty=int  bci=63
-        else
-          seq
-            decl x1.0 : int
-              unop neg  ty=int  bci=5
-                local x0.0  ty=int  bci=4
-            return
-              local x1.0  ty=int  bci=32
-     catch [java.lang.IllegalStateException] (x1.2):
-      seq
-        decl x2.0 : int
-          const 7  ty=int  bci=66
-        return
-          local x2.0  ty=int  bci=94
-     catch [java.lang.RuntimeException] (x1.3):
-      seq
-        decl x2.1 : int
-          const -1  ty=int  bci=97
-        return
-          local x2.1  ty=int  bci=124
-     finally:
-      seq
-        decl x9.0 : java.io.PrintStream
-          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=127
-        expr
-          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=149
-            local x9.0  ty=java.io.PrintStream  bci=127
-            invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=146
-              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=143
-                invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=139
-                  invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=134
-                    new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=130
-                  const "nested "  ty=java.lang.String  bci=137
-                local x0.0  ty=int  bci=142
+      body
+        seq
+          if
+            cond
+              binop ge  ty=boolean  bci=1
+                local x0.0  ty=int  bci=0
+                const 0  ty=int  bci=1
+            then
+              seq
+                decl x1.1 : int
+                  binop add  ty=int  bci=36
+                    local x0.0  ty=int  bci=34
+                    const 1  ty=int  bci=35
+                decl x6.0 : int
+                  local x1.1  ty=int  bci=63
+                return
+                  local x6.0  ty=int  bci=63
+            else
+              seq
+                decl x1.0 : int
+                  unop neg  ty=int  bci=5
+                    local x0.0  ty=int  bci=4
+                return
+                  local x1.0  ty=int  bci=32
+      catch [java.lang.IllegalStateException] (x1.2):
+        seq
+          decl x2.0 : int
+            const 7  ty=int  bci=66
+          return
+            local x2.0  ty=int  bci=94
+      catch [java.lang.RuntimeException] (x1.3):
+        seq
+          decl x2.1 : int
+            const -1  ty=int  bci=97
+          return
+            local x2.1  ty=int  bci=124
+      finally:
+        seq
+          decl x9.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=127
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=149
+              local x9.0  ty=java.io.PrintStream  bci=127
+              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=146
+                invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=143
+                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=139
+                    invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=134
+                      new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=130
+                    const "nested "  ty=java.lang.String  bci=137
+                  local x0.0  ty=int  bci=142

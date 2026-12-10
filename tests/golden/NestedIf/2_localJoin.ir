@@ -8,32 +8,34 @@ body localJoin (int, int) -> int access=static
     assign x6.0
       local x3.0  ty=int  bci=3
     if
-      unop not  ty=boolean  bci=3
-        binop le  ty=boolean  bci=3
-          local x0.0  ty=int  bci=2
-          const 0  ty=int  bci=3
-    then
-      seq
-        if
-          binop le  ty=boolean  bci=7
-            local x1.0  ty=int  bci=6
-            const 0  ty=int  bci=7
-        then
-          seq
-            assign x2.0
-              const 20  ty=int  bci=16
-            decl x5.0 : int
-              local x2.0  ty=int  bci=18
-            assign x6.0
-              local x5.0  ty=int  bci=18
-        else
-          seq
-            assign x2.0
-              const 10  ty=int  bci=10
-            decl x4.0 : int
-              local x2.0  ty=int  bci=13
-            assign x6.0
-              local x4.0  ty=int  bci=13
+      cond
+        unop not  ty=boolean  bci=3
+          binop le  ty=boolean  bci=3
+            local x0.0  ty=int  bci=2
+            const 0  ty=int  bci=3
+      then
+        seq
+          if
+            cond
+              binop le  ty=boolean  bci=7
+                local x1.0  ty=int  bci=6
+                const 0  ty=int  bci=7
+            then
+              seq
+                assign x2.0
+                  const 20  ty=int  bci=16
+                decl x5.0 : int
+                  local x2.0  ty=int  bci=18
+                assign x6.0
+                  local x5.0  ty=int  bci=18
+            else
+              seq
+                assign x2.0
+                  const 10  ty=int  bci=10
+                decl x4.0 : int
+                  local x2.0  ty=int  bci=13
+                assign x6.0
+                  local x4.0  ty=int  bci=13
     assign x2.0
       local x6.0  ty=int  bci=19
     return

@@ -1,0 +1,15 @@
+body sign (int) -> int access=static
+  seq
+    if
+      cond
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+      then
+        seq
+          return
+            const -1  ty=int  bci=6
+      else
+        seq
+          return
+            const 1  ty=int  bci=4

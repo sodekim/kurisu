@@ -4,23 +4,24 @@ body labeledBlock (int) -> int access=static
     decl x1.0 : int
       const 0  ty=int  bci=0
     if
-      binop le  ty=boolean  bci=3
-        local x0.0  ty=int  bci=2
-        const 0  ty=int  bci=3
-    then
-      seq
-        assign x1.0
-          const 1  ty=int  bci=9
-        decl x3.0 : int
-          local x1.0  ty=int  bci=10
-        assign x4.0
-          local x3.0  ty=int  bci=10
-    else
-      seq
-        decl x2.0 : int
-          local x1.0  ty=int  bci=6
-        assign x4.0
-          local x2.0  ty=int  bci=6
+      cond
+        binop le  ty=boolean  bci=3
+          local x0.0  ty=int  bci=2
+          const 0  ty=int  bci=3
+      then
+        seq
+          assign x1.0
+            const 1  ty=int  bci=9
+          decl x3.0 : int
+            local x1.0  ty=int  bci=10
+          assign x4.0
+            local x3.0  ty=int  bci=10
+      else
+        seq
+          decl x2.0 : int
+            local x1.0  ty=int  bci=6
+          assign x4.0
+            local x2.0  ty=int  bci=6
     assign x1.0
       local x4.0  ty=int  bci=11
     return

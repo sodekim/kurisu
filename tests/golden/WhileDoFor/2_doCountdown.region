@@ -1,7 +1,0 @@
-region doCountdown (int) -> int access=static  regions=6 labels=0
-  seq
-    block b1
-    loop kind=do-while header=b2 follow=b3
-      seq
-        block b2
-    block b3

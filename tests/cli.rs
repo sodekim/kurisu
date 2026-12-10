@@ -40,8 +40,10 @@ fn help_and_version_short_circuit() {
     assert_exit(&help, 0);
     let help_wins = run(&["--dump=nope", "--help"]);
     assert_exit(&help_wins, 0);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: kurisu"));
-    assert!(!String::from_utf8_lossy(&help.stdout).contains("--struct-limit"));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("Usage: kurisu"));
+    assert!(!help_text.contains("--struct-limit"));
+    assert!(!help_text.contains("--bless"));
 
     let version = run(&["--version", "ignored"]);
     assert_exit(&version, 0);

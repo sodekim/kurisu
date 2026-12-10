@@ -1,8 +1,8 @@
 body empty (java.io.Closeable) -> void access=static
   seq
     try
-     resource x1.0 : java.io.Closeable
-      local x0.0  ty=java.io.Closeable  bci=0
-     body
-      seq
+      resource x1.0 : java.io.Closeable
+        local x0.0  ty=java.io.Closeable  bci=0
+      body
+        seq
     return

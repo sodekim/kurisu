@@ -57,6 +57,8 @@ impl Constant {
     /// string fallback, which is shown as raw bytes.
     pub(crate) fn dump_literal(&self) -> String {
         match self {
+            Constant::Float(value) => format_dump_f32(*value),
+            Constant::Double(value) => format_dump_f64(*value),
             Constant::MethodType(desc) => format!("methodtype({desc})"),
             Constant::MethodHandle(handle) => format!(
                 "methodhandle({} {}.{}{})",
@@ -89,12 +91,7 @@ fn format_f32(value: f32) -> String {
             "Float.POSITIVE_INFINITY".to_string()
         };
     }
-    let mut text = format!("{value}");
-    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
-        text.push_str(".0");
-    }
-    text.push('f');
-    text
+    format_finite(value.is_sign_negative(), shortest_f32(value), "f")
 }
 
 fn format_f64(value: f64) -> String {
@@ -108,11 +105,116 @@ fn format_f64(value: f64) -> String {
             "Double.POSITIVE_INFINITY".to_string()
         };
     }
-    let mut text = format!("{value}");
-    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
-        text.push_str(".0");
+    format_finite(value.is_sign_negative(), shortest_f64(value), "")
+}
+
+fn format_dump_f32(value: f32) -> String {
+    if value.is_nan() {
+        return "NaNf".to_string();
     }
-    text
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinityf".to_string()
+        } else {
+            "Infinityf".to_string()
+        };
+    }
+    format_finite(value.is_sign_negative(), shortest_f32(value), "f")
+}
+
+fn format_dump_f64(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        };
+    }
+    format_finite(value.is_sign_negative(), shortest_f64(value), "")
+}
+
+/// Shortest significant digits that parse back to the same `f32`, plus a
+/// decimal exponent. The search only uses Rust's correctly-rounded formatter
+/// and a parse-back check; the digits themselves do not come from `Debug`.
+fn shortest_f32(value: f32) -> (String, i32) {
+    for precision in 0..=8 {
+        let text = format!("{:.*e}", precision, value);
+        if let Ok(parsed) = text.parse::<f32>() {
+            if parsed.to_bits() == value.to_bits() {
+                return split_scientific(&text);
+            }
+        }
+    }
+    split_scientific(&format!("{value:e}"))
+}
+
+fn shortest_f64(value: f64) -> (String, i32) {
+    for precision in 0..=16 {
+        let text = format!("{:.*e}", precision, value);
+        if let Ok(parsed) = text.parse::<f64>() {
+            if parsed.to_bits() == value.to_bits() {
+                return split_scientific(&text);
+            }
+        }
+    }
+    split_scientific(&format!("{value:e}"))
+}
+
+fn split_scientific(text: &str) -> (String, i32) {
+    let rest = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = rest.split_once('e').unwrap_or((rest, "0"));
+    let exponent = exponent.parse::<i32>().unwrap_or(0);
+    let mut digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    (digits, exponent)
+}
+
+fn format_finite(negative: bool, (digits, exponent): (String, i32), suffix: &str) -> String {
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if !(-4..=15).contains(&exponent) {
+        let mut chars = digits.chars();
+        if let Some(first) = chars.next() {
+            out.push(first);
+        }
+        out.push('.');
+        let rest: String = chars.collect();
+        if rest.is_empty() {
+            out.push('0');
+        } else {
+            out.push_str(&rest);
+        }
+        out.push('e');
+        out.push_str(&exponent.to_string());
+    } else if exponent < 0 {
+        out.push_str("0.");
+        for _ in 0..(-exponent - 1) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        let split = usize::try_from(exponent + 1).unwrap_or(usize::MAX);
+        if split >= digits.len() {
+            out.push_str(&digits);
+            for _ in digits.len()..split {
+                out.push('0');
+            }
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..split]);
+            out.push('.');
+            out.push_str(&digits[split..]);
+        }
+    }
+    out.push_str(suffix);
+    out
 }
 
 pub(crate) fn format_constant(constant: &Constant) -> Option<String> {
@@ -181,6 +283,84 @@ mod tests {
         assert_eq!(
             Constant::Char('\n').java_literal().as_deref(),
             Some("'\\n'")
+        );
+    }
+
+    #[test]
+    fn floating_literals_are_shortest_round_trip() {
+        assert_eq!(format_f32(1.0), "1.0f");
+        assert_eq!(format_f32(0.5), "0.5f");
+        assert_eq!(format_f32(1.1), "1.1f");
+        assert_eq!(format_f32(1.0e20), "1.0e20f");
+        assert_eq!(format_f32(1.0e-5), "1.0e-5f");
+        assert_eq!(format_f32(1.0e-4), "0.0001f");
+        assert_eq!(format_f32(-0.0), "-0.0f");
+        assert_eq!(format_f64(1.0), "1.0");
+        assert_eq!(format_f64(0.5), "0.5");
+        assert_eq!(format_f64(0.1), "0.1");
+        assert_eq!(format_f64(1.0e300), "1.0e300");
+        assert_eq!(format_f64(1.0e-5), "1.0e-5");
+        assert_eq!(format_f64(-0.0), "-0.0");
+    }
+
+    #[test]
+    fn floating_literals_parse_back_to_the_same_bits() {
+        for value in [
+            0.0f32,
+            -0.0,
+            1.0,
+            1.1,
+            0.1,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            1.4e-45,
+            -3.4028235e38,
+        ] {
+            let text = format_f32(value);
+            let literal = text.strip_suffix('f').expect("float suffix");
+            let parsed: f32 = literal.parse().expect("float literal");
+            assert_eq!(parsed.to_bits(), value.to_bits(), "{text}");
+        }
+        for value in [
+            0.0f64,
+            -0.0,
+            1.0,
+            1.1,
+            0.1,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            5.0e-324,
+            -1.7976931348623157e308,
+        ] {
+            let text = format_f64(value);
+            let parsed: f64 = text.parse().expect("double literal");
+            assert_eq!(parsed.to_bits(), value.to_bits(), "{text}");
+        }
+    }
+
+    #[test]
+    fn dump_special_floats_use_the_contract_spelling() {
+        assert_eq!(Constant::Float(f32::NAN).dump_literal(), "NaNf");
+        assert_eq!(Constant::Float(f32::INFINITY).dump_literal(), "Infinityf");
+        assert_eq!(
+            Constant::Float(f32::NEG_INFINITY).dump_literal(),
+            "-Infinityf"
+        );
+        assert_eq!(Constant::Double(f64::NAN).dump_literal(), "NaN");
+        assert_eq!(Constant::Double(f64::INFINITY).dump_literal(), "Infinity");
+        assert_eq!(
+            Constant::Double(f64::NEG_INFINITY).dump_literal(),
+            "-Infinity"
+        );
+        assert_eq!(
+            Constant::Float(f32::NAN).java_literal().as_deref(),
+            Some("Float.NaN")
+        );
+        assert_eq!(
+            Constant::Double(f64::NEG_INFINITY)
+                .java_literal()
+                .as_deref(),
+            Some("Double.NEGATIVE_INFINITY")
         );
     }
 

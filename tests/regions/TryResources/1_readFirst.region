@@ -1,0 +1,37 @@
+region readFirst (byte[]) -> int access=static  regions=31 labels=0
+  r30 seq
+    r0 block b1
+    r29 try entry=b2
+      body
+        r15 seq
+          r1 block b2
+          r13 if branch=b3 follow=b9
+            then r12 seq
+              r11 if branch=b4 follow=-
+                then r3 seq
+                  r2 block b8
+                else r10 seq
+                  r9 try entry=b5
+                    body
+                      r6 seq
+                        r4 block b5
+                        r5 block b6
+                    catch [java.lang.Throwable]:
+                      r8 seq
+                        r7 block b7
+          r14 block b9
+      catch [java.lang.Throwable]:
+        r17 seq
+          r16 block b10
+      catch [any]:
+        r28 seq
+          r18 block b11
+          r26 if branch=b12 follow=b18
+            then r25 seq
+              r24 if branch=b13 follow=-
+                then r20 seq
+                  r19 block b17
+                else r23 seq
+                  r21 block b14
+                  r22 block b15
+          r27 block b18

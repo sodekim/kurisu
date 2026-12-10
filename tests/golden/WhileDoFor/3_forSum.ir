@@ -3,20 +3,20 @@ body forSum (int) -> int access=static
     decl x1.0 : int
       const 0  ty=int  bci=0
     for
-    init
-      decl x2.0 : int
-        const 1  ty=int  bci=2
-    cond
-      unop not  ty=boolean  bci=6
-        binop gt  ty=boolean  bci=6
-          local x2.0  ty=int  bci=4
-          local x0.0  ty=int  bci=5
-    step
-      assign x2.0 op=add
-        const 1  ty=int  bci=13
-    body
-      seq
-        assign x1.0 op=add
-          local x2.0  ty=int  bci=10
+      init
+        decl x2.0 : int
+          const 1  ty=int  bci=2
+      cond
+        unop not  ty=boolean  bci=6
+          binop gt  ty=boolean  bci=6
+            local x2.0  ty=int  bci=4
+            local x0.0  ty=int  bci=5
+      step
+        assign x2.0 op=add
+          const 1  ty=int  bci=13
+      body
+        seq
+          assign x1.0 op=add
+            local x2.0  ty=int  bci=10
     return
       local x1.0  ty=int  bci=19

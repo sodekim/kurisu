@@ -1,0 +1,8 @@
+body add (int, int) -> int access=static
+  seq
+    return
+      binop add  ty=int  bci=6
+        binop add  ty=int  bci=2
+          local x0.0  ty=int  bci=0
+          local x1.0  ty=int  bci=1
+        fieldget static demo.StraightArith.base : int  ty=int  bci=3

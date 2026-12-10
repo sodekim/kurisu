@@ -1,7 +1,0 @@
-region whileSum (int) -> int access=static  regions=6 labels=0
-  seq
-    block b1
-    loop kind=while header=b2 follow=b4
-      seq
-        block b3
-    block b4

@@ -1,0 +1,10 @@
+region noDefault (int) -> int access=static  regions=8 labels=0
+  r7 seq
+    r0 switch header=b1 follow=b4
+      case 1:
+        r2 seq
+          r1 block b2
+      case 2:
+        r4 seq
+          r3 block b3
+    r6 block b4
