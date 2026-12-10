@@ -56,6 +56,10 @@ _Avoid_: 类型环境、类型池
 反编译器查询类级元数据的唯一接口；外部类信息未知时返回 `None`，不承诺 classpath 解析。
 _Avoid_: 符号表、类池
 
+**ClassRef**:
+interned 的二进制类名（`pkg/Outer$Inner`），**也承载数组描述符**（`[I`、`[Ljava/lang/String;`）；它只是身份，不承诺有 classfile 元数据。
+_Avoid_: 类名、类型引用
+
 **VarTable**:
 方法作用域内局部变量版本的表，以 **LocalId** 为键。
 _Avoid_: 局部变量表、槽位表

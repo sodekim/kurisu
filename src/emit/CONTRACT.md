@@ -224,7 +224,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | `Ternary` | `cond ? then : else`，嵌套时加括号 |
 
 - `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；`super(...)` / `this(...)` 只在构造器首条语句位置渲染；其余 `Invoke(Special)` → `target.m(args)`。
-- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 只要求 `dims.len() == rank` 的全给定形态。
+- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。
 - `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
 - 匿名类 `New` + 匿名体不在 v0.1，降级/失败，归 [#10](https://github.com/sodekim/kurisu/issues/10)。
 
@@ -258,7 +258,7 @@ pub struct EmitOutput {
 ```
 
 - **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、`NewArray` 形态不支持、`InstanceOf` 基本类型。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -277,5 +277,6 @@ pub struct EmitOutput {
 
 - 先改本文件，再改代码；输出层形状或渲染范围的变更需要新的 ADR。
 - 新增 `Stmt` / `ExprKind` 变体必须同时更新本文件的渲染表、`emit` 与 dump。
+- 数组创建的部分维度渲染由 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md) 从「只支持 `dims.len() == rank`」放宽为 `1 <= dims.len() <= rank`。
 - `prepare` 的过滤规则变化必须同步更新 golden 与 `Unit` 的 dump 期望。
 - 新增 Java 语法（Java 9+）不在本契约内；`source_level` 固定 52。
