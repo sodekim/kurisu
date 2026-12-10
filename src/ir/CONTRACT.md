@@ -1086,6 +1086,7 @@ body sumTo (int) -> int access=static
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
 - `Stmt::ForEach` 是 [#28](https://github.com/sodekim/kurisu/issues/28) 的加法形状：`structure` 只产 `LoopKind::While`，`loop_form` 从规范数组/`Iterator` 形状提升，emit 与 body dump 同步渲染；`Region` 仍不出现 `LoopKind::For`。
+- `ForEach`/`ArrayInit`/`Caught`/`LocalPut` 与 Try 不变量松弛的单一落点见 [`docs/adr/0013-v0.1-implementation-erratum.md`](../../docs/adr/0013-v0.1-implementation-erratum.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
 
 ### 9.1 #30 施工补充（异常、finally、TWR）

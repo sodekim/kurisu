@@ -15,11 +15,13 @@
 
 | 分类 | 行数 |
 | --- | ---: |
-| 同形 | 9 |
-| 结构差异 | 11 |
-| 语义差异 | 3 |
+| 同形 | 10 |
+| 结构差异 | 13 |
+| 语义差异 | 0 |
 | 对方失败 | 0 |
 | **合计** | **23** |
+
+> **Corrective pass（2026-12-11）**：原报告的 3 条语义差异（`Annotations`、`Generics`、`TryFinally`）已修复；三份输出现在都通过 `javac 8`。分类按修复后的形状重判：`Generics` 归同形，`Annotations`/`TryFinally` 仍有注解丢弃/嵌套 try 占位等结构差异。
 
 判读口径：成员/调用名重合度、Java 控制关键字计数、token Jaccard 只用于定位差异；最终分类由人工在覆盖文件中确认。`ok +占位` 表示 kurisu 产出源码但含方法级占位体。
 
@@ -39,17 +41,17 @@
 | 10 | jackson_databind | `com/fasterxml/jackson/databind/AbstractTypeResolver.class` | ok | ok | ok | ok | 同形 | 抽象方法签名一致；构造器名造成的 token 差异。 |
 | 11 | jackson_databind | `com/fasterxml/jackson/databind/annotation/NoClass.class` | ok | ok | ok | ok | 同形 | 字段/构造器形状一致。 |
 | 12 | jackson_databind | `com/fasterxml/jackson/databind/AnnotationIntrospector.class` | ok | ok | ok | ok | 同形 | 方法名重合度 99%；少量默认实现的 if 展开差异。 |
-| 13 | edge_javac | `javac8/edge/Annotations.class` | ok | ok | ok | ok | 语义差异 | 注解/类型注解不输出；泛型 varargs 方法丢失 `E` 类型实参，生成源码被 javac 8 拒绝。 |
+| 13 | edge_javac | `javac8/edge/Annotations.class` | ok | ok | ok | ok | 结构差异 | 注解/类型注解不输出；泛型 varargs 的 `E` 类型实参与增强 for 元素类型已修复，生成源码通过 javac 8。 |
 | 14 | edge_javac | `javac8/edge/Anonymous.class` | ok +占位 | ok | ok | ok | 结构差异 | 匿名类方法落方法级占位（单 classfile 输入边界）；类壳一致。 |
 | 15 | edge_javac | `javac8/edge/Arrays.class` | ok | ok | ok | ok | 同形 | 数组/varargs 方法一致；仅 FQN、构造器名与返回风格差异。 |
 | 16 | edge_javac | `javac8/edge/BitOps.class` | ok | ok | ok | ok | 同形 | 位运算/窄化方法一致；仅构造器名 token 差异。 |
 | 17 | edge_javac | `javac8/edge/Constructors.class` | ok | ok | ok | ok | 同形 | 构造器链/字段初值一致；显式 `return;` 风格差异。 |
 | 18 | edge_javac | `javac8/edge/Enums.class` | ok +占位 | ok | ok | ok | 结构差异 | 复杂 enum 降级为 `final class`；`values()` 调用点方法级 `Unrepresentable`。 |
 | 19 | edge_javac | `javac8/edge/EnumSwitch.class` | ok +占位 | ok | ok | ok | 结构差异 | enum switch 的 `$SwitchMap` 跨类引用，方法级 `NestUnresolved`（ADR 0011）。 |
-| 20 | edge_javac | `javac8/edge/Generics.class` | ok | ok | ok | ok | 语义差异 | 带 Signature 的 void 方法丢失 `void`；泛型循环丢失类型实参，生成源码被 javac 8 拒绝。 |
+| 20 | edge_javac | `javac8/edge/Generics.class` | ok | ok | ok | ok | 同形 | 带 Signature 的 void 返回类型与泛型循环元素类型已修复，生成源码通过 javac 8。 |
 | 21 | edge_javac | `javac8/edge/LambdaCapture.class` | ok | ok | ok | ok | 结构差异 | lambda 形态一致；嵌套 lambda 的字符串拼接保留 `StringBuilder` 链。 |
 | 22 | edge_javac | `javac8/edge/Synchronized.class` | ok | ok | ok | ok | 同形 | monitor 配对与 `synchronized` 结构一致；参考工具多出 `monitorexit` token。 |
-| 23 | edge_javac | `javac8/edge/TryFinally.class` | ok +占位 | ok | ok | ok | 语义差异 | 嵌套 try/finally 方法 `UnsupportedBytecode`；`loop` 的循环出口临时变量在 break 路径未初始化，生成源码被 javac 8 拒绝。 |
+| 23 | edge_javac | `javac8/edge/TryFinally.class` | ok +占位 | ok | ok | ok | 结构差异 | 嵌套 try/finally 方法仍 `UnsupportedBytecode`；`loop` 的循环出口临时变量已初始化且语义与原始类一致，生成源码通过 javac 8。 |
 
 ## edge 样本 javac 8 抽查
 
@@ -57,22 +59,22 @@
 
 | # | 类 | kurisu 输出 | javac 8 |
 | ---: | --- | --- | --- |
-| 13 | `javac8/edge/Annotations.class` | ok | 失败 |
+| 13 | `javac8/edge/Annotations.class` | ok | 通过 |
 | 14 | `javac8/edge/Anonymous.class` | ok +占位 | 通过 |
 | 15 | `javac8/edge/Arrays.class` | ok | 通过 |
 | 16 | `javac8/edge/BitOps.class` | ok | 通过 |
 | 17 | `javac8/edge/Constructors.class` | ok | 通过 |
 | 18 | `javac8/edge/Enums.class` | ok +占位 | 通过 |
 | 19 | `javac8/edge/EnumSwitch.class` | ok +占位 | 通过 |
-| 20 | `javac8/edge/Generics.class` | ok | 失败 |
+| 20 | `javac8/edge/Generics.class` | ok | 通过 |
 | 21 | `javac8/edge/LambdaCapture.class` | ok | 通过 |
 | 22 | `javac8/edge/Synchronized.class` | ok | 通过 |
-| 23 | `javac8/edge/TryFinally.class` | ok +占位 | 失败 |
+| 23 | `javac8/edge/TryFinally.class` | ok +占位 | 通过 |
 
 ## 观测
 
-- 未发现静默语义错误：kurisu 的失败均以类级拒绝、方法级占位体或 javac 拒绝显式暴露。
-- `edge_javac` 的 11 个抽样中，8 个 kurisu 输出通过 javac 8；3 个失败：`Annotations`（泛型 varargs 类型实参丢失）、`Generics`（带 Signature 的 void 返回类型丢失、泛型循环类型丢失）、`TryFinally`（循环出口临时变量在 break 路径未初始化）。这三条是可复现的 T3 诊断，不设门，建议另开收窄票。
+- corrective pass 前未发现静默语义错误；复查时发现 D 有界复制的原始块条件被错误替换为克隆值（`FallbackDuplication` 会死循环），已在 `analysis::split` 修复并加入 T0 fixture。当前抽样未再发现静默语义错误：kurisu 的失败均以类级拒绝、方法级占位体或 javac 拒绝显式暴露。
+- `edge_javac` 的 11 个抽样现在全部通过 javac 8（corrective pass 前为 8/11）。修复点：`Annotations` 的泛型 varargs/增强 for 元素类型、`Generics` 的 void 返回类型与泛型循环元素类型、`TryFinally.loop` 的循环出口临时变量与 finally 折叠安全。`TryFinally.nested` 仍按设计落方法级占位。
 - 其余差异集中在：显式方法级占位（`Sdp`/`Processor`/`AbstractIterator`/`Anonymous`）、复杂 enum/annotation/enum switch 的边界降级、整方法 dispatcher（`Ascii`）、糖形状（字符串拼接、FQN/import、显式 `return;`）。
 - 参考实现对 `access$`/局部匿名类等跨类引用的处理依赖同目录 class 或 classpath；kurisu 单 classfile 边界下按设计拒绝。T3 不改变该边界。
 - 分类不是门：报告用于人工判断下一轮收窄点；T2 baseline 才是 ratchet 来源。
