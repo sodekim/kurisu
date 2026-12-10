@@ -1,0 +1,9 @@
+10 13 2 -1
+5 5 8 7 9
+one hundred minus seven other
+0 2 -1
+1 2 0
+10 20 -1
+2 3 2 2
+6 9 5
+1 2 2

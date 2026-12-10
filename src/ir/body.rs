@@ -38,11 +38,32 @@ pub(crate) enum Stmt {
         then_: Box<Stmt>,
         else_: Option<Box<Stmt>>,
     },
+    Switch {
+        selector: Expr,
+        cases: Vec<SwitchCase>,
+        default: Option<Box<Stmt>>,
+    },
     MonitorEnter(Expr),
     MonitorExit(Expr),
     Return(Option<Expr>),
     Throw(Expr),
     Empty,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SwitchCase {
+    /// Keys sharing one case body; unique and ascending. Empty for a
+    /// `default:`-only group.
+    pub keys: Vec<i32>,
+    pub body: Vec<Stmt>,
+    /// `false` makes `emit` append `break;` when the body can complete
+    /// normally; the flag is derived from the case-body terminators, not
+    /// stored in `Region` (IR contract §4.2 invariant 6).
+    pub falls_through: bool,
+    /// This group also carries the `default:` label. Used when the default
+    /// body is not the last group, or when it shares a body with case keys;
+    /// `Stmt::Switch.default` is the last-`group`-only form of the same fact.
+    pub is_default: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -160,6 +160,21 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
                 refine_stmt(else_, types);
             }
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            refine_expr(selector, types);
+            for case in cases {
+                for stmt in &mut case.body {
+                    refine_stmt(stmt, types);
+                }
+            }
+            if let Some(default) = default {
+                refine_stmt(default, types);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => refine_expr(expr, types),
         Stmt::Return(None) | Stmt::Empty => {}
     }
@@ -406,6 +421,22 @@ fn walk_uses_stmt(
                 walk_uses_stmt(else_, expected, types, vars, uses);
             }
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            // `tableswitch`/`lookupswitch` select on an int.
+            walk_uses_expr(selector, Context::Numeric, uses);
+            for case in cases {
+                for stmt in &case.body {
+                    walk_uses_stmt(stmt, expected, types, vars, uses);
+                }
+            }
+            if let Some(default) = default {
+                walk_uses_stmt(default, expected, types, vars, uses);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             walk_uses_expr(expr, Context::Reference, uses)
         }
@@ -557,6 +588,22 @@ impl<'a> Walker<'a> {
                 self.stmt(then_, ret);
                 if let Some(else_) = else_ {
                     self.stmt(else_, ret);
+                }
+            }
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+            } => {
+                let int = TypeRef::int();
+                self.expr(selector, &int);
+                for case in cases {
+                    for stmt in &mut case.body {
+                        self.stmt(stmt, ret);
+                    }
+                }
+                if let Some(default) = default {
+                    self.stmt(default, ret);
                 }
             }
             Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => self.expr_any(expr),
@@ -1027,6 +1074,21 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
             sanitize_stmt(then_, diags);
             if let Some(else_) = else_ {
                 sanitize_stmt(else_, diags);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            sanitize_expr(selector, diags);
+            for case in cases {
+                for stmt in &mut case.body {
+                    sanitize_stmt(stmt, diags);
+                }
+            }
+            if let Some(default) = default {
+                sanitize_stmt(default, diags);
             }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => sanitize_expr(expr, diags),

@@ -390,6 +390,21 @@ fn term_text(term: &Term) -> String {
             if_true,
             if_false,
         } => format!("branch v{} -> b{} else b{}", cond.0, if_true.0, if_false.0),
+        Term::Switch {
+            key,
+            cases,
+            default,
+        } => {
+            let cases = cases
+                .iter()
+                .map(|(key, block)| format!("{key}->b{}", block.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "switch v{}  cases=[{}] default=b{}",
+                key.0, cases, default.0
+            )
+        }
         Term::Return(Some(value)) => format!("return v{}", value.0),
         Term::Return(None) => "return".to_string(),
         Term::Throw(value) => format!("throw v{}", value.0),
@@ -604,6 +619,57 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                 }
             }
         }
+        Region::Switch {
+            header,
+            cases,
+            default,
+            follow,
+        } => {
+            let follow = follow
+                .map(|block| format!("b{}", block.0))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(out, "{indent}switch header=b{} follow={}", header.0, follow);
+            // Keys sharing one case body share its `RegionId`; group them so
+            // the body is dumped once (IR contract §4.2 #6). The default body
+            // may be the same region as a case body, so it is folded into that
+            // group as well.
+            let mut grouped: Vec<(crate::ir::RegionId, Vec<i32>)> = Vec::new();
+            for (key, region) in cases {
+                match grouped.iter_mut().find(|(id, _)| id == region) {
+                    Some((_, keys)) => keys.push(*key),
+                    None => grouped.push((*region, vec![*key])),
+                }
+            }
+            if let Some(default) = default {
+                if !grouped.iter().any(|(id, _)| id == default) {
+                    grouped.push((*default, Vec::new()));
+                }
+            }
+            for (region, keys) in grouped {
+                if Some(region) == *default {
+                    let _ = writeln!(out, "{indent} default:");
+                }
+                if !keys.is_empty() {
+                    let keys = keys
+                        .iter()
+                        .map(|key| key.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "{indent} case {keys}:");
+                }
+                if let Some(region) = arena.get(region) {
+                    dump_region_node(out, arena, region, depth + 1);
+                }
+            }
+        }
+        Region::Break(label) => match label {
+            Some(label) => {
+                let _ = writeln!(out, "{indent}break lbl{}", label.0);
+            }
+            None => {
+                let _ = writeln!(out, "{indent}break");
+            }
+        },
         Region::Return(Some(value)) => {
             let _ = writeln!(out, "{indent}return v{}", value.0);
         }
@@ -711,6 +777,35 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             if let Some(else_) = else_ {
                 let _ = writeln!(out, "{indent}else");
                 dump_stmt(out, body, else_, depth + 1);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            let _ = writeln!(out, "{indent}switch");
+            dump_expr(out, body, selector, depth + 1);
+            for case in cases {
+                if case.is_default {
+                    let _ = writeln!(out, "{indent}default:");
+                }
+                if !case.keys.is_empty() {
+                    let keys = case
+                        .keys
+                        .iter()
+                        .map(|key| key.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "{indent}case {keys}:");
+                }
+                for stmt in &case.body {
+                    dump_stmt(out, body, stmt, depth + 1);
+                }
+            }
+            if let Some(default) = default {
+                let _ = writeln!(out, "{indent}default:");
+                dump_stmt(out, body, default, depth + 1);
             }
         }
         Stmt::MonitorEnter(expr) => {

@@ -1,0 +1,44 @@
+region nameLength (java.lang.String) -> int access=static  regions=31 labels=0
+  seq
+    switch header=b1 follow=b10
+     case 0:
+      seq
+        if b2 follow=-
+         then
+          seq
+            block b3
+     case 3105:
+      seq
+        if b4 follow=-
+         then
+          seq
+            block b5
+     case 96354:
+      seq
+        if b6 follow=-
+         then
+          seq
+            block b7
+     case 2987074:
+      seq
+        if b8 follow=-
+         then
+          seq
+            block b9
+    switch header=b10 follow=b16
+     case 0:
+      seq
+        block b11
+     case 1:
+      seq
+        block b12
+     case 2:
+      seq
+        block b13
+     case 3:
+      seq
+        block b14
+     default:
+      seq
+        block b15
+    block b16

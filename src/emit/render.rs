@@ -786,6 +786,59 @@ fn render_stmt(
             out.push(format!("{pad}}}"));
             Ok(())
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            let selector = expr_text(
+                selector,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(selector.ty),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}switch ({selector}) {{"));
+            for case in cases {
+                if case.is_default {
+                    out.push(format!("{pad}    default:"));
+                }
+                for key in &case.keys {
+                    out.push(format!("{pad}    case {key}:"));
+                }
+                for stmt in &case.body {
+                    render_stmt(
+                        stmt,
+                        body,
+                        table,
+                        indent + 2,
+                        blank_static_finals,
+                        out,
+                        diags,
+                        method_index,
+                    )?;
+                }
+                if !case.falls_through && stmt_list_completes(&case.body) {
+                    out.push(format!("{pad}        break;"));
+                }
+            }
+            if let Some(default) = default {
+                out.push(format!("{pad}    default:"));
+                render_stmt(
+                    default,
+                    body,
+                    table,
+                    indent + 2,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                )?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
         Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
             Stage::Emit,
             DiagCode::SyncUnpaired,
@@ -821,6 +874,26 @@ fn render_stmt(
             Ok(())
         }
         Stmt::Empty => Ok(()),
+    }
+}
+
+/// Whether a statement list can complete normally (JLS 14.21). Used to keep
+/// the `break;` that a non-falling `SwitchCase` needs off an unreachable
+/// position after `return`/`throw`/`break`/`continue`.
+fn stmt_list_completes(stmts: &[Stmt]) -> bool {
+    stmts.last().is_none_or(stmt_completes)
+}
+
+fn stmt_completes(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Seq(stmts) => stmt_list_completes(stmts),
+        Stmt::If {
+            then_,
+            else_: Some(else_),
+            ..
+        } => stmt_completes(then_) || stmt_completes(else_),
+        Stmt::Return(_) | Stmt::Throw(_) => false,
+        _ => true,
     }
 }
 

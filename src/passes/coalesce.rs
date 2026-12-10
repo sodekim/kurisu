@@ -197,6 +197,21 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
                 rename_stmt(else_, keep, members);
             }
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            rename_expr(selector, keep, members);
+            for case in cases {
+                for stmt in &mut case.body {
+                    rename_stmt(stmt, keep, members);
+                }
+            }
+            if let Some(default) = default {
+                rename_stmt(default, keep, members);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_expr(expr, keep, members),
         Stmt::Return(None) | Stmt::Empty => {}
     }
@@ -241,6 +256,16 @@ fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
             fold_decls(then_, keep, plan, seen);
             if let Some(else_) = else_ {
                 fold_decls(else_, keep, plan, seen);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &mut case.body {
+                    fold_decls(stmt, keep, plan, seen);
+                }
+            }
+            if let Some(default) = default {
+                fold_decls(default, keep, plan, seen);
             }
         }
     }
@@ -372,6 +397,21 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
             visit_reads(then_, visit);
             if let Some(else_) = else_ {
                 visit_reads(else_, visit);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            visit_expr_reads(selector, visit);
+            for case in cases {
+                for stmt in &case.body {
+                    visit_reads(stmt, visit);
+                }
+            }
+            if let Some(default) = default {
+                visit_reads(default, visit);
             }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_expr_reads(expr, visit),

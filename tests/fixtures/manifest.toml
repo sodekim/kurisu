@@ -46,6 +46,24 @@ exit = 0
 code = ""
 
 [[case]]
+name = "SwitchInt"
+kind = "semantic"
+src = "java/SwitchInt/SwitchInt.java"
+main = "demo.SwitchInt"
+stdout = "java/SwitchInt/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SwitchString"
+kind = "semantic"
+src = "java/SwitchString/SwitchString.java"
+main = "demo.SwitchString"
+stdout = "java/SwitchString/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "MemberInput"
 kind = "classfail"
 src = "java/MemberInput/MemberInput.java"

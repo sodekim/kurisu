@@ -283,6 +283,21 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
                 walk_stmt(else_, names);
             }
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            walk_expr(selector, names);
+            for case in cases {
+                for stmt in &case.body {
+                    walk_stmt(stmt, names);
+                }
+            }
+            if let Some(default) = default {
+                walk_stmt(default, names);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
         Stmt::Return(None) | Stmt::Empty => {}
     }
