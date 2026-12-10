@@ -1,7 +1,11 @@
 /target/
 *.tmp
+__pycache__/
+*.pyc
 
 # Corpus content is local-only; manifests and baselines are tracked.
 /corpus/*
 !/corpus/MANIFEST.toml
 !/corpus/baseline.toml
+!/corpus/edge/
+/corpus/edge/classes/
