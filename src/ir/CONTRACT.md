@@ -190,7 +190,7 @@ pub struct VarTable { /* vars: Vec<VarInfo> */ }
 
 pub struct VarInfo {
     pub local: LocalId,
-    pub name: Option<Arc<str>>,     // LVT/LVTT，命名 pass 可覆盖
+    pub name: Option<Arc<str>>,     // LVT/LVTT 名；names pass 之后必有且方法内唯一
     pub ty: TypeVarId,
     pub decl_bci: Option<u32>,
     pub range: Option<(u32, u32)>,  // LVT 作用域
@@ -203,7 +203,7 @@ pub struct VarInfo {
 
 `TypeVar.signature` 只在声明位置（方法返回/参数、字段、局部变量）携带泛型签名，供 `emit` 打印；它**不参与** `lower`/`upper` 的比较与 LUB。`SignatureRef` 由 `model` 拥有（原始字符串或其解析结果），`ir` 不解析签名。`model::TypeRef` 的 `Parameterized { raw, args }` 变体只表示可打印的泛型实参，**不得**出现在 `lower`/`upper`/`resolved` 里——求解格一律用擦除类型。
 
-`VarInfo.range` 是 LVT 证据，不新增字段：`coalesce` pass 用它把同一区间的多个 `LocalId` 版本合并成一个可赋值变量，命名 pass 在其后运行；`range.is_some()` 即「源码变量」，永不内联。
+`VarInfo.range` 是 LVT 证据，不新增字段：`coalesce` pass 用它把同一区间的多个 `LocalId` 版本合并成一个可赋值变量，`names` pass 在其后运行并填 `name`；`range.is_some()` 即「源码变量」，永不内联。命名规则（证据优先级、位置名、唯一性、声明落点）以 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md) 为准。
 
 ### 3.4 IR-A 不变量
 
@@ -423,7 +423,7 @@ pub struct BlockResult {
 1. `Body.root` 是 `Stmt::Seq`。
 2. `Return`/`Throw` 只在 `Stmt` 层；`ExprKind` 没有 return/throw。
 3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量。
-4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`name` 在方法作用域内唯一（命名 pass 后）。
+4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
 6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`。
 7. `Stmt::Try` 的 catches 按异常表顺序；`finally_` 只在折叠成功后存在。
@@ -807,6 +807,7 @@ body sumTo (int) -> int access=static
 ### 8.7 pass 名
 
 - `passes` 模块持有唯一一张注册表 `PASSES: &[&str]`；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
+- 变量相关的固定顺序：`coalesce` → `names` → 糖 passes。`names` 是唯一写 `VarTable.name` 的 pass，跑完每个 `LocalId` 必有名（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 - pass 名与 Rust 标识符逐字相同（`snake_case`），不做 kebab 转换。
 - **半公开**：文档与 `--help` 列出当前集合，但不承诺稳定；改名不需要别名或兼容层，改名 PR 须写明哪个 pass 改了名，因为 golden 变更必须能追溯到 pass。
 

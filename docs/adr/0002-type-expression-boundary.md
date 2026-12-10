@@ -126,7 +126,7 @@ inline(v) 当且仅当 uses(v) == 1 且 move_is_legal(v)
 - 每个版本的使用都在其支配范围内（栈 SSA 已保证）；
 - 没有版本在区间外被读。
 
-失败则退回「每版本独立命名」（`i`、`i_1`）并记 `CoalesceFailed`。合并是独立的 IR-B pass `coalesce`，在命名 pass 之前跑——这样 `VarInfo.range` 还是原始 LVT 证据。
+失败则退回「每版本独立命名」（`i`、`i_2`、`i_3`，后缀自 `_2` 起）并记 `CoalesceFailed`。合并是独立的 IR-B pass `coalesce`，在命名 pass 之前跑——这样 `VarInfo.range` 还是原始 LVT 证据。后缀规则与命名细节已被 [`docs/adr/0006-local-naming.md`](0006-local-naming.md) 覆盖（原文写作 `i`、`i_1`）。
 
 不合并等于放弃 LVT 唯一的语法价值：`-g` 编译的循环变量会退化成 `i/i_1/i_2`。
 
@@ -154,7 +154,7 @@ cast 到形参类型同时保护重载选择：方向是「贴住已解析的那
 | 泛型实参推断（`new ArrayList<>()`） | ❌ | 擦除类型 + raw `new ArrayList()`，或照抄 `Signature` 实参 |
 | 交集类型 / capture / 通配符求解 | ❌ | 擦到第一个上界，记诊断 |
 | 跨方法类型传播 | ❌ | 只信 `Ctx` 给的描述符，未知即 `None` |
-| `MethodParameters` 参数名 | ❌ | `p0..pn` |
+| `MethodParameters` 参数名 | ❌ | `p0..pn`（[ADR 0006](0006-local-naming.md) §2） |
 | 注解 / 类型注解输出 | ❌ | 丢弃，记诊断 |
 | `Signature` 参与类型格 | ❌ | §11 |
 | `null` / nullness 分析 | ❌ | `Unknown` 不输出，落 `Object` |
