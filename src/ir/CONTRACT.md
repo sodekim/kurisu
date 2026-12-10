@@ -355,7 +355,7 @@ pub enum Region {
     },
     Try {
         body: RegionId,
-        catches: Vec<(CatchKind, RegionId)>,
+        catches: Vec<CatchClause>,
         finally_: Option<RegionId>,
     },
     Dispatch {
@@ -370,6 +370,16 @@ pub enum Region {
 }
 
 pub enum LoopKind { While, DoWhile, Infinite }
+
+pub struct CatchClause {
+    pub kinds: CatchKinds,
+    pub body: RegionId,
+}
+
+pub enum CatchKinds {
+    Any,
+    Types(Vec<ClassRef>),   // 异常表顺序；同一 handler 的多个类型合并成一条 multi-catch
+}
 ```
 
 `Region` 只持 `BlockId`/`ValueId`/`LabelId`，不持表达式。条件与 selector 在 `convert` 时从 `branch`/`header` 的 `Term` + `ValueArena` 取。
@@ -385,9 +395,11 @@ pub enum LoopKind { While, DoWhile, Infinite }
 7. `Break`/`Continue` 的 label 必须指向外层 `Labeled`/`Loop`；`Continue` 只能指向循环；最内层目标用无 label 形式。
 8. `Labeled` 只在被 `Break`/`Continue` 引用时生成；label 在源与目标的 LCA 分配，按 Region 树前序首次引用稳定编号。
 9. `Return`/`Throw` 只作为 Region 叶子出现；`Seq` 的最后一个元素可以是它们。
-10. `Try` 在区域入口与异常范围同 `start_pc` 时优先于同起点的 `Loop`/`If`；异常边不参与支配/后支配/`follow`/`can_close`；body 的块集合限制在 `[start_pc, end_pc)`，正常出口是 `end_pc` 块；范围只允许嵌套或不相交，部分重叠与 `finally_` 匹配归 `#9`。
-11. `Dispatch.entry` 必须是 `blocks` 中某个 `Region::Block` 的块；每个 `blocks` 元素都是 `Region::Block`；`Dispatch` 不嵌套；状态编号按 `blocks` 顺序分配，状态转移由这些块的 `Term` 读取，`Dispatch` 的状态图可以有环但 Region 树无环。
-12. `Region` 不出现 `LoopKind::For`；`for`/for-each 由 IR-B 的 pass 从 `Stmt::While` 提升。
+10. `Try` 在区域入口与某处理器组的最小 `start_pc` 相同时建立，优先于同起点的 `Loop`/`If`；异常边不参与支配/后支配/`follow`/`can_close`。处理器组是共享同一 `handler` 块的异常表条目，自覆盖条目（`handler` 落在自身 `[start_pc, end_pc)` 内）在分组前丢弃；同一 handler 的不同 `kinds` 的 covered 必须相同，`Any` 与 `Type` 不得混挂。组间关系按正常可达块集合判：真包含 → 嵌套，相等 → 同 Try 兄弟子句，不相交 → 并列，其余（部分重叠）→ `TryOverlap` 方法级拒绝。
+11. `Try.body` 由普通 outside-in 区域递归从组入口产出，**不被单区间或 covered 集合裁剪**——多段组的各段靠范围外的收尾块（`monitorexit` 后的 `goto`、finally 复制体、close stub）连成一个区域，`structure` 不识别它们；`covered` 只决定入口与 handler 归属。
+12. `Try` 的 follow 取 covered 出口块的局部 ipdom，不唯一时封顶到外层区域出口。
+13. `Dispatch.entry` 必须是 `blocks` 中某个 `Region::Block` 的块；每个 `blocks` 元素都是 `Region::Block`；`Dispatch` 不嵌套；状态编号按 `blocks` 顺序分配，状态转移由这些块的 `Term` 读取，`Dispatch` 的状态图可以有环但 Region 树无环。
+14. `Region` 不出现 `LoopKind::For`；`for`/for-each 由 IR-B 的 pass 从 `Stmt::While` 提升。
 
 ## 5. IR-B
 
@@ -423,6 +435,7 @@ pub enum Stmt {
         default: Option<Box<Stmt>>,
     },
     Try {
+        resources: Vec<Resource>,
         body: Box<Stmt>,
         catches: Vec<Catch>,
         finally_: Option<Box<Stmt>>,
@@ -443,9 +456,15 @@ pub struct SwitchCase {
 }
 
 pub struct Catch {
-    pub catch: CatchKind,
+    pub kinds: CatchKinds,
     pub param: LocalId,
     pub body: Box<Stmt>,
+}
+
+pub struct Resource {
+    pub local: LocalId,
+    pub ty: TypeVarId,
+    pub init: Expr,
 }
 
 pub enum LValue {
@@ -535,12 +554,13 @@ pub struct BlockResult {
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
 6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`。
-7. `Stmt::Try` 的 catches 按异常表顺序；`finally_` 只在折叠成功后存在。
-8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；emit 输出 `synchronized`，不输出裸 monitor。
-9. `Expr.bci` 是源值/指令偏移；合成节点取最小子节点 bci，未知为 `0`。
-10. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
-11. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
-12. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
+7. `Stmt::Try` 的 catches 按异常表顺序；`resources` 按源码顺序；`finally_` 只在折叠成功后存在。
+8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；enter/exit 与 catch 体必须用同一个 `LocalId`；emit 输出 `synchronized`，不输出裸 monitor。
+9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
+10. `Expr.bci` 是源值/指令偏移；合成节点取最小子节点 bci，未知为 `0`。
+11. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
+12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
+13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 
 ## 6. Ctx
 
@@ -624,6 +644,8 @@ pub enum DiagCode {
     StructDepthExceeded,
     StructTargetInterior,
     StructJumpIntoLoop,
+    TryOverlap,
+    SyncUnpaired,
     CopyBudgetExceeded,
     MethodTooLarge,
     StructVisitExceeded,
@@ -641,6 +663,7 @@ pub enum DiagCode {
 pub struct PassStats {
     pub changed: bool,
     pub rewritten: u32,
+    pub skipped: u32,
     pub budget_hit: Option<DiagCode>,
 }
 
@@ -911,7 +934,7 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`body`/`catch <type> (x<n>):`/`finally:`）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。

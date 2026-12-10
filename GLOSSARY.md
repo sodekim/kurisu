@@ -42,6 +42,10 @@ _Avoid_: 状态机回退、switch 展开
 `convert` 阶段的块视图，由语句列表与终结符组成；它不进入最终 **IR-B**。
 _Avoid_: 基本块、语句块
 
+**处理器组 (Handler Group)**:
+共享同一 `handler` 块的异常表条目集合；它的 covered 区间集合与 kinds 列表是 **IR** 中 `try`/`catch`/`finally`/`synchronized`/TWR 的识别单元。
+_Avoid_: 异常表项、handler 记录
+
 ### 类型与元数据
 
 **TypeVar**:
