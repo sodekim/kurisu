@@ -26,5 +26,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Product code has no unwrap/expect
+        run: python3 tools/check_no_unwrap.py
       - name: Test
         run: cargo test --workspace

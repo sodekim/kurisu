@@ -736,9 +736,9 @@ Try 'kurisu --help' for more information.
 
 ### 9.4 T2
 
-- 语料：`cfr_tests` 的 `src_8`（3,244）+ JDK 8 `rt.jar`（19,502）+ 91 个边缘 class = 22,837；`corpus/MANIFEST.toml` 记录 license/attribution/rev/checksum；`corpus/` 除 `MANIFEST.toml`/`baseline.toml` 外 gitignore。
-- 流程：逐 class 调 `decompile_with`；per-class 120s 看门狗；记录 `Report`；聚合 baseline；任何 panic 算失败。
-- 门：解析 22,837/22,837；无 panic；`class_failures`、每个阈值触发计数 ≤ baseline；D+S 率不比 baseline 高 0.5pp；T1 不新增 S。
+- 语料：四个常用库（commons-lang3 3.14.0、guava 33.0.0-jre、jackson-databind 2.17.0、asm 9.6，合计 3,244）+ JDK 8 `rt.jar`（19,502）+ 91 个边缘 class = 22,837；`corpus/MANIFEST.toml` 记录 license/attribution/rev/checksum；`corpus/` 除 `MANIFEST.toml`/`baseline.toml` 与 `edge/` 生成器/源码外 gitignore。**勘误（#39）**：本规格早期把 3,244 写成 `cfr_tests/src_8`；该目录实际只有 297 个 `.java`，研究笔记的 3,244 是上述四库 jar，逐 jar 计数为 403 + 2,018 + 784 + 39。详见附录 D。
+- 流程：逐 class 调 `decompile_with`；per-class 120s 看门狗；记录 `Report`；聚合 baseline；任何 panic 算失败。语料同时做 cafebabe 解析门（`parsed`/`parse_failures`），以产品 `decompile_with` 结果做 `class_failures` ratchet；major ≠ 52 的输入按 §12 计入 `out_of_scope`，不伪造成功。
+- 门：cafebabe 解析 22,837/22,837（`parse_failures == 0`）；无 panic；`class_failures`、`out_of_scope`、每个阈值触发计数 ≤ baseline；D+S 率不比 baseline 高 0.5pp；T1 不新增 S。
 - 时间只报告；`[timing]` 不参与 ratchet。
 - 收窄循环：每次发布取 T2 中 count 最大的 reason，补一个 fixture、实现对应模式；baseline 只降不升。
 
@@ -831,7 +831,7 @@ M2/M3 都只依赖 M1；发布顺序固定 M2 → M3，但可并行开发、合�
 
 验收：
 
-- T2 22,837/22,837 解析零失败、无 panic、per-class 120s 看门狗。
+- T2 22,837/22,837 parser 成功零失败（`parse_failures == 0`）、无 panic、per-class 120s 看门狗。
 - `class_failures`、每个阈值触发计数 ≤ baseline；D+S 率 ≤ baseline + 0.5pp；T1 不新增 S。
 - 全语料双跑逐字节一致（或逐类一致）；T3 差分报告生成、不设门。
 - `cargo build --release` + CLI 退出码矩阵 + `--help`/`--version` 复验。
@@ -993,8 +993,9 @@ file_count = 19502
 sha256 = "<rt.jar sha256>"
 ```
 
-- `corpus/` 除 `MANIFEST.toml` 与 `baseline.toml` 外全部 gitignore。
+- `corpus/` 除 `MANIFEST.toml`、`baseline.toml` 与 `edge/`（生成器 + 源码）外全部 gitignore。
 - T2 缺任何 corpus 条目/校验失败必须失败，不 skip。
+- #39 的实现扩展（`source`、`tree_sha256`、`note`、`kind = "generated"`）见附录 D。
 
 ### B.3 `corpus/baseline.toml`
 
@@ -1025,6 +1026,7 @@ peak_rss_kb = 0
 - ratchet：`classes`/`methods` 必须相等；`class_failures`、`placeholders`、三个 `fallback_*`、`reasons` 每项计数 ≤ baseline；`timing` 不设门。
 - 每个 corpus 一个顶级表；新增 corpus 时必须同时加 `MANIFEST.toml` 与 baseline 段。
 - baseline 由 T2 harness 生成，人工评审后提交；不得手写伪造。
+- #39 的实现扩展（`rev`、`parsed`、`parse_failures`、`in_scope`、`out_of_scope`、`decompiled`、`panics`、`failure_codes`、`diag_codes`）见附录 D。
 
 ## 附录 C：契约勘误清单（随本规格落地）
 
@@ -1036,3 +1038,45 @@ peak_rss_kb = 0
 | `src/ir/CONTRACT.md` | §8.8 | `.ir` 按方法（带索引）；`.java` 按输出单元 |
 
 除此之外不改契约。ADR 0008/0009/0010/0011/0012 要求的形状已在两份契约中；本规格的施工按契约执行。
+
+## 附录 D：T2 语料与 baseline 勘误（#39 收口）
+
+### D.1 语料来源
+
+- 规格 §9.4 早期写「`cfr_tests` 的 `src_8`（3,244）」。复核（#39）：`cfr_tests` 的 `src_8` 只有 297 个 `.java`；与 `src_6` 支撑源码一起用 JDK 8 编译得到 2,315 个 class。研究笔记 `docs/research/cafebabe-corpus.md` 的 3,244 是四个库 jar（commons-lang3 3.14.0 403 + guava 33.0.0-jre 2,018 + jackson-databind 2.17.0 784 + asm 9.6 39）。T2 按四库组成执行，`corpus/MANIFEST.toml` 的注释与 attribution 记录同一勘误。
+- 语料总数为 22,837：19,502（rt.jar）+ 3,244（四库）+ 91（边缘）。其中 60 个不是 major 52（13 个 rt.jar 的 major 45 RMI stub/tie、38 个 asm major 49、1 个 asm module-info major 53、8 个边缘 javac7 major 51），按 §12 由产品拒绝并计入 `out_of_scope`。
+- 91 个边缘 class 的原始文件未提交；`corpus/edge/generate.py` 用固定 JDK/参数重建 26 + 26 + 26 + 5 + 8 = 91 的代表性集合；源与生成器入库，class 文件不入库。它不是原 91 个文件的逐字节副本。
+
+### D.2 `MANIFEST.toml` 扩展
+
+在附录 B.2 的字段之外，每个条目可带：
+
+- `source`：本地归档相对 `corpus/` 的路径；T2 校验其 SHA-256。
+- `tree_sha256`：抽取目录内所有 `.class` 按相对路径排序后的
+  `sha256(relpath_utf8 || 0x00 || len_u64_be || file_bytes ...)`；T2 每次校验。
+- `note`：来源、MR 元数据剔除、major 分布、生成器说明。
+- `kind = "generated"`：本地生成语料；`source`/`sha256` 为空，`rev` 指向生成器版本。
+
+### D.3 `baseline.toml` 扩展
+
+在附录 B.3 的字段之外，每个 corpus 表增加：
+
+- `rev`：manifest 的版本/构建标识。
+- `parsed`：cafebabe 解析成功数；必须等于 `classes`。
+- `parse_failures`：解析失败数；必须为 0。
+- `in_scope`：major 52 的 class 数。
+- `out_of_scope`：按 §12 拒绝的非 major-52 class 数。
+- `decompiled`：`decompile_with` 返回 `Ok` 的 class 数。
+- `panics`：必须为 0。
+- `failure_codes`：类级 `Err` 的 `DiagCode` 直方图。
+- `diag_codes`：`Ok` 输出中方法级/类级 `DiagCode` 直方图（含 warning）。
+
+ratchet 扩展为：`classes`/`methods`/`parsed`/`parse_failures`/`in_scope`/`out_of_scope` 必须相等；`class_failures`、`placeholders`、三个 `fallback_*`、`failure_codes`、`diag_codes`、`reasons` 每项计数 ≤ baseline；`timing` 仍不设门。
+
+### D.4 T2 口径
+
+「22,837/22,837 解析」指 cafebabe 的 parser 结果，不是「22,837 个都产出源码」。产品结果分开记录：22,777 个 major-52 输入中 `decompiled` 与 `class_failures` 相加等于 `in_scope`；60 个 `out_of_scope` 是 §12 的预期拒绝。`class_failures` 由 baseline ratchet 管，不以 0 为门。
+
+### D.5 边缘语料变体
+
+`javac8` 26（JDK 8 `-g`）、`javac25` 26（JDK 25 `--release 8 -g`）、`javac8-nodebug` 26（`-g:none`）、`javac8-extra` 5（`-parameters`、`goto_w`、未配对代理对、注解默认值、bridge）、`javac7` 8（`-source 7 -target 7 -g`，major 51）。生成器在 26/26/26/5/8 或 `goto_w` 缺失时失败，不静默降级。
