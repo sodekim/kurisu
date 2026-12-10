@@ -11,7 +11,8 @@ IR-A/IR-B 的方法体形状仍以 [`src/ir/CONTRACT.md`](../ir/CONTRACT.md) 为
 ```text
 model::ClassFile + model::NestPlan + [Option<Body>]
   └─ emit::prepare ──► Unit
-       └─ emit::emit(&Unit, &dyn Ctx) ──► EmitOutput
+       └─ inits::fold ──► Unit（原地）
+            └─ emit::emit(&Unit, &dyn Ctx) ──► EmitOutput
 ```
 
 ```rust
@@ -22,11 +23,13 @@ pub fn prepare(
 ) -> Result<Unit, DiagError>;
 pub fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError>;
 pub fn file_name(unit: &Unit) -> String;
+// inits 模块：inits::fold(&mut Unit) -> Result<(), DiagError>，prepare 之后跑一次。
 ```
 
 - `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。
 - `model::nest_plan(&ClassFile) -> NestPlan` 是纯派生（`InnerClasses` / `EnclosingMethod` 的唯一读点），`nest` 阶段与 `prepare` 共用同一份，不各自解析属性；形状见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
-- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、宿主壳与嵌套展开。它不打印。
+- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、宿主壳与嵌套展开。它不打印；实例初值恢复与构造器头规整不在这里，归 `inits`（[ADR 0012](../../docs/adr/0012-constructor-initialization.md)）。
+- `inits` 是 class-level IR-B 折叠：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header。
 - `emit` 只读 `Unit` 与 `Ctx`，不读 `model::ClassFile`、不读字节码。
 - `file_name` 返回 `format!("{}.java", <root.name 的简单名>)`；目录由 CLI 按 `package` 决定，不在 emit 内。
 - 模块依赖图不变：`emit ──► ir + model`。
@@ -54,14 +57,21 @@ pub struct ClassDecl {
 
 pub struct FieldDecl {
     pub info: Arc<FieldInfo>,        // 不含 CodeView；含 flags、name、desc、signature、constant_value
+    pub init: Option<FieldInit>,     // 声明初值（static 或实例）；见 §3.2 与 ADR 0012
+}
+
+pub struct FieldInit {
+    pub expr: Expr,
+    pub types: Arc<TypeTable>,       // 该表达式的 TypeVar 空间
 }
 
 pub struct MethodDecl {
     pub id: MethodId,
     pub info: Arc<MethodInfo>,       // 不含 CodeView；含 flags、name、desc、signature
     pub body: Option<Body>,
-    pub elided_params: u8,           // 渲染时跳过的前导参数（外部实例），见 ADR 0011 §6
-    pub stub: Option<DiagCode>,      // Some 时无体，emit 打印占位体 + 该诊断
+    pub elided_params: u8,           // 渲染时跳过的前导合成参数：外部实例（1）或简单 enum header（2）
+    pub enum_header: bool,           // true = elided_params 里含 (String,int) enum header
+    pub stub: Option<DiagCode>,      // Some 时方法体是占位体，携带该原因码
 }
 
 pub struct MethodId(pub u16);        // classfile 方法表索引
@@ -72,7 +82,9 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
-- `elided_params` 只对还原后的成员内部类构造器非零：它省略外部实例参数，但**不重编号槽位**（`LocalId` 身份不变）；`stub.is_some()` 时 `body` 被忽略。
+- `elided_params` 只对还原后的成员内部类构造器（外部实例，1）与简单 enum 构造器（`(String,int)` header，2）非零：它省略前导参数，但**不重编号槽位**（`LocalId` 身份不变）。
+- `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + throw`），emit 原样打印 `body`（ADR 0012 §6）。
+- `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value` 或零值补全），`inits` 填实例字段。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
 
 ## 3. prepare
 
@@ -91,6 +103,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | `$VALUES` 字段、`values()` / `valueOf()` 方法 | 简单枚举丢弃；复杂枚举降级时同规则（见 §5.4） |
 | `<clinit>` | 转 `static_init`，不进入 `methods` |
 | `<init>` | 进入 `methods`，标记为构造器；emit 用所属 `ClassDecl` 的简单名渲染 |
+| `ACC_SYNTHETIC` `<init>`（访问器构造器） | 丢弃（源码无对应物）；调用点在 `nest` 里改写成真实构造器（ADR 0012 §7） |
 | `ACC_SYNTHETIC` 类 | 不进入 `inner`；根类为 synthetic 时 `EmitFailed` |
 | 局部类 / 匿名类作输入 | 类级 `EmitFailed`（§3.3） |
 
@@ -98,16 +111,25 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 ### 3.2 字段初值
 
-- `FieldInfo.constant_value` 存在时，字段声明写该常量作为初值。
-- 接口字段必须有初值；缺 `ConstantValue` 时补零值/`null` 并记 `Unrepresentable`。
-- 其余静态初始化留在 `static_init`；实例初始化留在构造器体，`prepare` 不搬。
-- 静态 `final` 字段既无 `ConstantValue` 又无 `static_init` 赋值时，补零值/`null` 并记 `Unrepresentable`。
+初值分三条路，`inits` 只动实例侧（[ADR 0012](../../docs/adr/0012-constructor-initialization.md) §3–§5）：
+
+- **static**：`prepare` 把 `FieldInfo.constant_value` 写成 `FieldDecl.init`；其余静态初始化留在 `static_init`（ADR 0004）。静态 `final` 字段既无 `ConstantValue` 又无 `static_init` 赋值时，补零值/`null` 到 `init` 并记 `Unrepresentable`。若 `ConstantValue` 与 `<clinit>` 赋值并存（只手写 classfile），`init` 留空、保留 `<clinit>` 的赋值，记 `SugarDiverged`。
+- **接口字段**：必须有初值；缺 `ConstantValue` 时补零值/`null` 到 `init` 并记 `Unrepresentable`。
+- **实例**：忽略 `constant_value`（javac 对 `final` 常量也会同时发 `putfield`），只把 `inits` 恢复出的存储写成 `FieldDecl.init`；`FieldInit.types` 用源构造器 `Body.types` 的克隆。
+
+实例恢复规则：
+
+- 对每个**直接调 `super`** 的构造器，取其 head 之后最长的前导 `this.field = expr` 语句串：RHS 不得引用 slot 0 之外的 `LocalId`（构造器参数/局部），字段按 classfile 顺序严格递增；多个构造器取公共前缀。
+- 公共前缀上提到字段声明；其余语句原样留在各构造器。**不重建实例初始化块**：非存储语句（`try`/`synchronized`/调用等）留在每个直接调 `super` 的构造器里，javac 本来就这么复制。
+- 前缀为空、字段顺序不递增、或语句不是顶层 `Assign` → 不恢复，不记诊断；执行点与顺序不变，语义由此保证。
+- `final` 实例字段的覆盖：有 `FieldDecl.init` 时，任何构造器体不得再赋值（违反者退占位体）；无 `FieldDecl.init` 时，每个恢复出的直接调 `super` 的构造器必须在 body **顶层**恰好赋值一次（委托 `this(...)` 的构造器与占位体豁免）。缺一次 → 在 head 之后补 `this.f = 0/null;`（语义等价，不记诊断；`Expr` 用所属构造器 `Body.types` 里追加的已解 `TypeVar`）；多于一次或赋值不在顶层 → 该构造器退 `CtorCall + throw` 占位体（`Unrepresentable`）。
 
 ### 3.3 嵌套类、宿主壳与桩
 
 **成员嵌套类作输入**（`InnerClasses` 自条目给出 `outer_class_info` + `inner_name`，且无 `EnclosingMethod`）：`Unit.root` 是宿主链顶端的**宿主壳**，输入类挂在壳的 `inner` 里逐层递归；文件名取壳的简单名（`Outer$Inner` 输入 → `Outer.java`）。
 
 - 壳只含输出所需的最小声明：宿主链上每一层的类声明、输入类、被输入类引用的宿主字段（`private <desc> <name>;`，`static` 按引用点定，`final` 丢弃，有 `ConstantValue` 才写初值）与方法（`private <ret> <name>(<params>)` + `stub: Some(Unrepresentable)`）。
+- 桩/壳类为单元内每个被引用的构造器描述符声明桩构造器（`stub: Some(Unrepresentable)`、`body: None`），参数按源码可见形态：丢掉尾部访问器标记参数；非 static 成员类再丢掉首个外部实例参数（`elided_params = 1`）。这样 `super(args)` 与 `new S(args)` 可编译（ADR 0012 §7）。
 - 被引用的兄弟嵌套类型（宿主链上任一类的成员）以**桩**声明在所属类里：`interfaces` 出现处 → `interface`，其余 → `class`；类型参数按引用点实参个数合成 `T0..Tn-1`（无边界）；无成员、无体。
 - 壳类的类头不可知 → 一律包级 `class`，不输出 `public`/`final`/`abstract`；输入类自己的修饰符取 `InnerClasses.inner_class_access_flags`（§5.2）。
 - 壳是**部分视图**：只保证「输入类引用到的形状可编译」，不是宿主类的等价物。
@@ -128,7 +150,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 
 ### 4.1 两遍
 
-`emit` 先遍历 `Unit` 收集所有类型引用（`ClassRef`、`TypeRef`、`Signature` 内的类型、`Constant::Class`），建 `NameTable`，再打印。`NameTable` 是纯函数，输入只有 `Unit` + `Ctx`。
+`emit` 先遍历 `Unit` 收集所有类型引用（`ClassRef`、`TypeRef`、`Signature` 内的类型、`Constant::Class`、`FieldDecl.init.expr` 与 `FieldInit.types` 的已解 `TypeVar`），建 `NameTable`，再打印。`NameTable` 是纯函数，输入只有 `Unit` + `Ctx`。
 
 ### 4.2 源码名
 
@@ -196,20 +218,20 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - `interface`：`[修饰符] interface Name[<TypeParams>] [extends A, B] { ... }`；`super_ == Object` 不输出，`interfaces` 用 `extends`。
 - `enum`：`[修饰符] enum Name [implements ...] { CONST1, CONST2; ... }`；隐式 `extends java.lang.Enum` 不输出；`values()` / `valueOf()` / `$VALUES` 已过滤。
 - `@interface`：`[修饰符] @interface Name { Type element(); }`；隐式 `extends Annotation` 不输出；v0.1 忽略 `AnnotationDefault`，元素输出为必填。
-- 构造器：`Name(params) [throws ...] { ... }`；首条语句可以是 `super(...)` / `this(...)`。
+- 构造器：`Name(params) [throws ...] { ... }`；首条语句总是 `super(...)` / `this(...)`（`Stmt::CtorCall`），空参也显式写 `super();`；只有 `super_ == None`（`java/lang/Object`）与简单 enum 的构造器可以没有 head。
 - 嵌套类：按 `inner` 递归输出在所属类体内；`static` 按 `ClassFlags` 输出。
-- 字段：`[修饰符] Type name [= Constant];`；接口字段的常量必须存在。
+- 字段：`[修饰符] Type name [= init];`；`FieldDecl.init` 存在时打印其 `expr`；接口字段的常量必须存在。
 - 方法：`[修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`ReturnType` 为 `void` 时不写 `return` 值。
 - `static_init`：`static { ... }`。
 
 ### 5.4 枚举
 
-- 「简单枚举」：枚举常量**不带参数**，且 `<clinit>` 只包含枚举常量的 `new` + `putstatic` 与 `$VALUES` 组装，没有其他静态初始化 → 输出 `enum` 语法，过滤 `$VALUES`、`values()`、`valueOf()` 与整个 `<clinit>`。
+- 「简单枚举」：枚举常量**不带参数**，且 `<clinit>` 只包含枚举常量的 `new` + `putstatic` 与 `$VALUES` 组装，没有其他静态初始化 → 输出 `enum` 语法，过滤 `$VALUES`、`values()`、`valueOf()` 与整个 `<clinit>`。`prepare` 判定简单枚举时同时检查构造器头；head 不是 `Enum.<init>(String,int)` 或 header 参数在别处被引用 → 直接按复杂枚举输出，不拒绝。判为简单时，构造器省略前导 `(String,int)` header（`elided_params = 2`、`enum_header = true`），丢掉 `super(Enum)` 与 `this(...)` 的前两个实参。
 - 「复杂枚举」：枚举常量带参数、`<clinit>` 含其他静态初始化、或有抽象方法 → 降级为 `final class`：
   - 枚举常量字段改为 `public static final Name CONST;`（无初值），`<clinit>` 作为 `static {}` 输出；
-  - 构造器首条 `super(Enum)` 调用替换为 `super()`；
+  - 类头不输出 `extends java.lang.Enum`；构造器保留 `(String,int,...)` 参数（对齐 `<clinit>` 的 `new E("A",0,...)`），首条 `super(Enum)` 替换为 `super()`；
   - `name()` / `ordinal()` / `values()` / `valueOf()` 及其他 `Enum` 专有 API 的调用点所在方法降级为 `throw` + `Unrepresentable`；
-  - 签名（字段/方法/父类/接口）引用 `java.lang.Enum` 或 `Enum<...>` 时类级 `EmitFailed`。
+  - 成员签名（字段/方法/接口）引用 `java.lang.Enum` 或 `Enum<...>` 时类级 `EmitFailed`；降级类自己的 `super_` 不输出，不算引用。
 - 降级后不再继承 `java.lang.Enum`，`name()`/`ordinal()`/`switch` 语义会丢；这是有意的可编译优先降级，语义由验证层记账。
 
 ### 5.5 语句
@@ -221,6 +243,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `VarDecl` | `Type name [= init];` |
 | `Assign { target, op: None }` | `target = value;` |
 | `Assign { target, op: Some }` | `target op= value;` |
+| `CtorCall { Super, args }` | `super(args);`；空参写 `super();` |
+| `CtorCall { This, args }` | `this(args);` |
 | `Expr` | `expr;` |
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
@@ -256,7 +280,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Length` | `array.length` |
 | `Ternary` | `cond ? then : else`，嵌套时加括号 |
 
-- `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；`super(...)` / `this(...)` 只在构造器首条语句位置渲染；其余 `Invoke(Special)` → `target.m(args)`。
+- `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；构造器头只由 `Stmt::CtorCall` 渲染（§5.5），`Invoke(Special)` 不再兼职 `super`/`this`；其余 `Invoke(Special)` → `target.m(args)`。
+- 非 static 成员类的 `new`：`nest` 已把首个外部实例实参处理掉，emit 只看到普通的 `new Foo(rest)`。首实参不是 `this` 的限定形态（`Outer.this.new Inner(...)`、`o.new Inner(...)`）v0.1 不支持，方法级 `Unrepresentable`（ADR 0012 §7）。
 - `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。
 - `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
 - 匿名类只作为 lambda 的回退形态出现：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
@@ -292,8 +317,8 @@ pub struct EmitOutput {
 }
 ```
 
-- **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、局部类/匿名类作输入。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点或 `$SwitchMap` 持有者不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。
+- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、局部类/匿名类作输入、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点或 `$SwitchMap` 持有者不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -317,3 +342,4 @@ pub struct EmitOutput {
 - 新增 Java 语法（Java 9+）不在本契约内；`source_level` 固定 52。
 - `Lambda` / `MethodRef` 的渲染、实参位置 cast、交集 cast、匿名类回退与 `MethodType` / `MethodHandle` 的降级记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - 宿主壳、嵌套类桩、`OuterThis` 渲染、`access$` 拒绝与 `$SwitchMap` 修正记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
+- `Stmt::CtorCall`、`FieldDecl.init`、`inits` 折叠、构造器占位体与 enum header 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。

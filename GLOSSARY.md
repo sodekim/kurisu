@@ -46,6 +46,10 @@ _Avoid_: 状态机回退、switch 展开
 `convert` 阶段的块视图，由语句列表与终结符组成；它不进入最终 **IR-B**。
 _Avoid_: 基本块、语句块
 
+**构造器头 (Constructor Head)**:
+`<init>` 首条的 `super(...)`/`this(...)` 调用；IR-A 里是 `CtorHead`，IR-B 里是 `Stmt::CtorCall`，每个构造器最多一条且固定在首位（`java/lang/Object` 与简单 enum 例外）。
+_Avoid_: super 调用、初始化调用
+
 **处理器组 (Handler Group)**:
 共享同一 `handler` 块的异常表条目集合；它的 covered 区间集合与 kinds 列表是 **IR** 中 `try`/`catch`/`finally`/`synchronized`/TWR 的识别单元。
 _Avoid_: 异常表项、handler 记录
@@ -136,6 +140,10 @@ _Avoid_: 外层桩、合成外层类
 javac 为成员嵌套类生成、指向外层实例的 `this$k` 字段；`final`、包级、`synthetic`，读取点可折叠为 `X.this`。
 _Avoid_: this$0 字段、外部引用
 
+**访问器构造器 (Accessor Constructor)**:
+javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；输出丢弃，调用点丢掉标记参数后指向真实构造器。
+_Avoid_: 合成构造器、桥接构造器
+
 ### 输出契约
 
 **输出单元 (Unit)**:
@@ -145,6 +153,18 @@ _Avoid_: 编译单元 AST、类模型
 **组装 (prepare)**:
 把 `model` 元数据与方法体折成 **输出单元** 的步骤，负责成员过滤、构造器改名与 `<clinit>` 折叠，不打印。
 _Avoid_: 后处理、emit 预处理
+
+**初始化折叠 (inits)**:
+`prepare` 之后、`emit` 之前跑一次的 class-level **IR-B** 步骤，把各直接 `super` 构造器共享的前导字段存储搬回字段声明、修 `final` 覆盖、规整构造器头与 enum header；不重建实例初始化块。
+_Avoid_: 初值恢复、构造器预处理
+
+**字段初值**:
+写在字段声明上的初始化表达式。实例字段的初值由**初始化折叠**从前导字段存储恢复；static 字段的初值来自 **ConstantValue**，不在 `<clinit>` 里重复搬运。
+_Avoid_: 字段默认值、常量初值
+
+**实例初始化块**:
+javac 把类体里的 `{ ... }` 与字段初值按文本顺序合并进每个直接调 `super` 的构造器；v0.1 不重建块边界，只恢复字段存储。
+_Avoid_: 初始化块、非静态块
 
 **NameTable**:
 打印前建立的名字解析表，把类型引用映射到源码名与 import 集合；它是名字冲突与全限定名回退的唯一事实来源。
