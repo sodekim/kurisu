@@ -465,13 +465,35 @@ pub trait Ctx {
 
 ```rust
 pub struct Budget {
-    pub max_struct_depth: usize,   // 256
-    pub max_copy_blocks: usize,    // 64
-    pub max_split_rounds: u32,     // 5
-    pub max_type_rounds: u32,      // 8
-    pub max_sugar_rounds: u32,     // 8
-    pub max_inline_cost: u32,      // 8
-    pub max_method_bytes: u32,     // 65535
+    // 硬上限：超过即不进结构化，直接占位体
+    pub max_blocks_per_method: usize,  // 4096
+    pub max_struct_depth: usize,       // 256
+    pub max_method_bytes: u32,         // 65535（JVM 上限，不是策略）
+
+    // 软预算：按入口块数 n 计算，超限降级为 dispatcher
+    pub visit_per_block: usize,        // 8
+    pub visit_base: usize,             // 128
+    pub work_per_block: usize,         // 128
+    pub work_base: usize,              // 600_000
+
+    // 有界复制
+    pub max_copy_blocks: usize,        // 64
+    pub max_split_rounds: u32,         // 5
+
+    // 类型与糖
+    pub max_type_rounds: u32,          // 8
+    pub max_sugar_rounds: u32,         // 8
+    pub max_inline_cost: u32,          // 8
+}
+
+pub struct BudgetCursor {
+    pub visits_left: usize,   // visit_base + visit_per_block * n
+    pub work_left: usize,     // work_base + work_per_block * n
+}
+
+impl Budget {
+    /// `n` 是 structure 入口的 `Cfg.blocks.len()`（含虚拟 entry/exit 与 handler 块）。
+    pub fn cursor(&self, entry_blocks: usize) -> BudgetCursor;
 }
 
 pub struct DiagError {
@@ -492,6 +514,10 @@ pub enum DiagCode {
     StructTargetInterior,
     StructJumpIntoLoop,
     CopyBudgetExceeded,
+    MethodTooLarge,
+    StructVisitExceeded,
+    StructWorkExceeded,
+    StructDispatchUnsound,
     TypeSolveDiverged,
     DropFrame,
     CoalesceFailed,
@@ -537,6 +563,26 @@ pub enum FallbackLevel { None, Duplication, Dispatcher }
 - 结构化失败必须产出合法 `Region`（回退）或返回 `DiagError`，不得 panic。
 - `DiagCode` 是稳定字符串码，用于 stderr、统计、占位体与 golden；`DiagError.message` 不是契约，可随时改文案。
 
+### 7.0 预算形态与落点
+
+- **纯计数**：所有预算都是 `usize` 计数，产品代码不读时钟；`Instant` 只允许出现在诊断日志与测试 harness。同一 commit + 同一输入必须逐字节同输出，预算判定也不例外。
+- **按方法**：`structure` 入口用 `Budget::cursor(n)` 造一次 `BudgetCursor`，`n = Cfg.blocks.len()`（含虚拟 entry/exit 与 handler 块）。`n` 在入口冻结；D 复制产生的块只消耗 `work_left`，不抬高天花板。不设类级或全局预算。
+- **计量**：`visit` = 一次区域出栈并尝试识别；`work` = 一次块或边的检查；克隆按「被复制块数 + 重定向边数」计费。
+- **四段降级链**：E 结构化逃逸（不计回退）→ D 有界复制 → S dispatcher → 占位体。E/D/S 都是退出码 0，只有占位体是 4。
+
+| 阈值 | 触发点 | 落点 | 退出码 |
+| --- | --- | --- | --- |
+| `max_blocks_per_method` | lift 后、structure 前 | 不进结构化，直接占位体 | 4 |
+| `max_struct_depth` | 区域递归中 | 该区域 → dispatcher；被降的是方法级区域且方法有 handler → 占位体 | 0 / 4 |
+| `visits_left` 耗尽 | structure 中途 | 方法级 dispatcher（同 guard） | 0 / 4 |
+| `work_left` 耗尽 | structure / split 计费 | 方法级 dispatcher（同 guard） | 0 / 4 |
+| `max_copy_blocks` / `max_split_rounds` | `analysis::split` | 该区域 D→S | 0 |
+| `max_type_rounds` / `max_sugar_rounds` / `max_inline_cost` | types / passes | 既有降级阶梯（`#8`） | 0 |
+
+- **方法级 dispatcher 的 guard**：整方法 `while(true) { switch (state) }` 会抹掉原方法的所有异常范围，因此只在 `handlers.is_empty()` 时允许；有异常表就退占位体，码 `StructDispatchUnsound`。`Try` body 内的子区域 dispatcher 不受此限。
+- monitor 不单独 guard：裸 `MonitorEnter`/`MonitorExit` 在 emit 层本就不支持，自然落到占位体。
+- 常数、来源与取舍见 [`docs/adr/0005-method-budgets.md`](../../docs/adr/0005-method-budgets.md)。
+
 ### 7.1 诊断落点与行格式
 
 诊断只有一个人类可读落点：**stderr**。dump 与 emit 产物都不带诊断文案——dump 是 golden 的输入，掺日志会让 golden 依赖文案；emit 是唯一语法输出点，不兼职日志。
@@ -555,7 +601,7 @@ stderr 每行一条：
 
 ```text
 error[Unrepresentable] convert sumTo(I)I bci=44 block=b7: cannot express dup_x1 pair as value
-warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 exhausted, regressed to labeled-goto
+warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 exhausted, regressed to dispatcher
 ```
 
 格式：`<severity>[<DiagCode>] <stage> <name><desc> bci=<n> block=<b#>: <message>`，缺失的定位信息写 `bci=-`、`block=-`；方法用原始描述符（`sumTo(I)I`），与 `javap` 对照方便。
@@ -593,6 +639,10 @@ warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 ex
 | `StructTargetInterior` | warn | 0 |
 | `StructJumpIntoLoop` | warn | 0 |
 | `CopyBudgetExceeded` | warn | 0 |
+| `MethodTooLarge` | error | 4 |
+| `StructVisitExceeded` | warn | 0 |
+| `StructWorkExceeded` | warn | 0 |
+| `StructDispatchUnsound` | error | 4 |
 | `TypeSolveDiverged` | warn | 0，只有连带 `EmitFailed` 才 4 |
 | `DropFrame` | warn | 0 |
 | `CoalesceFailed` | warn | 0 |
@@ -751,6 +801,7 @@ body sumTo (int) -> int access=static
 
 - `--dump=cfg|values|region|body`：写 stdout 并**替代**源码输出；只接受一次，重复指定是用法错误；不提供输出文件参数。
 - `--dump-after=<pass>`：只与 `--dump=body` 合法；值域是 §8.7 的 pass 名集合；与 `cfg|values|region` 同用、或名字未知，都是用法错误（退出码 2，stderr 列出合法值）。
+- `--struct-limit=<n>`：**test-only**，把 `max_struct_depth` 覆盖成 `n`（绝对深度，`n=0` 让任何要建区域的块立刻超限）。不进 `--help`，只写在本文与测试文档里；`n` 不是十进制非负整数是用法错误。其余预算只能由库 API 设。
 - 不提供 `--dump-stmt`、`--stats`、`--bless`。
 
 ### 8.7 pass 名
