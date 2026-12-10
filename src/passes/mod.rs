@@ -3,6 +3,7 @@
 //! `PassReport` already read the single source of truth.
 
 mod coalesce;
+mod loop_form;
 mod names;
 mod short_circuit;
 mod ternary;
@@ -85,6 +86,7 @@ pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> (PassReport, Vec<DiagE
             PassId::Names => names::run(body, ctx),
             PassId::ShortCircuit => short_circuit::run(body, ctx),
             PassId::Ternary => ternary::run(body, ctx),
+            PassId::LoopForm => loop_form::run(body, ctx),
             // Registered but owned by later milestones; a no-op is the honest
             // shape until the corresponding pass is implemented.
             _ => PassStats::default(),

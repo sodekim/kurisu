@@ -91,6 +91,7 @@ pub struct Block {
     pub start_pc: u32,
     pub end_pc: u32,
     pub instrs: Range<usize>,       // model::CodeView 指令下标
+    pub trampoline: bool,           // 恰好一条 goto、无语句；E 折叠用
     pub stack_in: Vec<ValueId>,
     pub term: Term,
     pub succ: SmallVec<[BlockId; 2]>,
@@ -459,12 +460,14 @@ pub enum CatchKinds {
 
 ### 4.2 Region 不变量
 
-1. `regions` 是森林/树，无环；每个 `RegionId` 只被父节点引用一次。
+1. `regions` 是森林/树，无环；每个 `RegionId` 只被父节点引用一次。唯一例外是 `Switch.cases`：多个 key 指向同一 case body 时共享同一个 `RegionId`（`convert` 按 `RegionId` 分组合并 keys，`dump_region` 也按 `RegionId` 合并打印），语义上仍是一棵每个 body 只有一个父的树。
 2. `Seq` 不直接嵌 `Seq`、不嵌空；单元素 `Seq` 折叠。
-3. 每个 Region 引用的块集合等于其作用域；子 Region 的块集合互不相交（`Try` 的 body/catches/finally 各占独立块）。
+3. 每个 Region 引用的块集合等于其作用域；子 Region 的块集合互不相交（`Try` 的 body/catches/finally 各占独立块）。例外是 `If` 的两臂：javac 会让两臂共用一个 `return`/`throw` 收尾块，`||` 形状里 then 体也被复制一份，因此两臂可以各持同一块的副本（两臂是各自的 Java 块作用域，副本不产生重复声明）；`structure` 按块记账只在 case body 上强制执行，因为同一 switch 的所有 case 共用一个 Java 块作用域。
 4. `If.branch` 的 `Term::Branch` 指向 then/else 入口；`then_` 是“不是 `follow` 的那一侧”，`else_` 只在另一侧非空时存在；`follow` 是区域内以区域出口封顶的立即后支配点，两侧都以 `Return`/`Throw` 终止时为 `None`。条件极性由 `convert` 决定，`Region` 不存极性。
 5. `Loop.header` 是回边目标且支配所有 latch；`While` 的 `header` 是条件分支且恰好一个后继在循环外；`DoWhile` 没有顶部条件分支且循环体内恰好一个 latch 分支回 `header`，多于一个 latch 时降为 `Infinite`；`Infinite` 的出口只能是 `Break`/`Return`/`Throw`。`follow` 在出口唯一时给出，否则 `None`。
-6. `Switch` 只在所有 case/default 目标都能在 `follow` 闭合时生成；`cases` 按 key 升序存，`convert` 按目标 `start_pc` 排序输出；多个 key 指向同一目标时重复 key；`default` 目标等于 `follow` 时为 `None`；case 目标等于 `follow` 时用 `Break` 叶子表示空 case；fallthrough 由 case body 的终结符（`Goto(下一个 case 入口)`）推导，不另存字段。
+6. `Switch` 只在所有 case/default 目标都能在 `follow` 闭合时生成；`cases` 按 key 升序存，`convert` 按目标 `start_pc` 排序输出；多个 key 指向同一区域时共享同一个 `RegionId`（见不变量 1），`convert` 把它们合并成一个 `SwitchCase.keys`；`default` 目标等于 `follow` 时为 `None`；case 目标等于 `follow` 时用 `Break` 叶子表示空 case；fallthrough 由 case body 的终结符推导（`Goto(下一个 case 入口)` 或 `If.follow = 该入口` 为 fallthrough，`Goto(follow)`/`Return`/`Throw` 为补 `break`），不另存字段。
+
+   `follow` 的首选仍是「以区域出口封顶的 `ipdom(header)`」，`Some(boundary)` 表示封顶到区域出口。javac 常见形态里部分 case body 以 `Return`/`Throw` 结束，此时 `ipdom(header)` 是虚拟出口，真正的汇合只是「所有 case body 的共同正常出口」；`structure` 用一趟可回滚的探测结构化求这个汇合点（用于生成案例里的 `switch { … }` 之后继续的语句），探测不到就退回区域出口。case body 只能从 `follow` 或按 `start_pc` 排序的「下一个 case body 入口」离开；其余情形（跳进别的 case、跳到 follow 之外、多出口）都属于 D/S 边界（[#37](https://github.com/sodekim/kurisu/issues/37)），当前显式拒绝而不是造 if 链。
 7. `Break`/`Continue` 的 label 必须指向外层 `Labeled`/`Loop`；`Continue` 只能指向循环；最内层目标用无 label 形式。
 8. `Labeled` 只在被 `Break`/`Continue` 引用时生成；label 在源与目标的 LCA 分配，按 Region 树前序首次引用稳定编号。
 9. `Return`/`Throw` 只作为 Region 叶子出现；`Seq` 的最后一个元素可以是它们。
@@ -503,6 +506,12 @@ pub enum Stmt {
         update: Vec<Stmt>,
         body: Box<Stmt>,
     },
+    ForEach {
+        local: LocalId,
+        ty: TypeVarId,
+        iterable: Expr,
+        body: Box<Stmt>,
+    },
     Switch {
         selector: Expr,
         cases: Vec<SwitchCase>,
@@ -524,9 +533,10 @@ pub enum Stmt {
 }
 
 pub struct SwitchCase {
-    pub keys: Vec<i32>,          // 共享同一 body 的 case 合并
+    pub keys: Vec<i32>,          // 共享同一 body 的 case 合并；空 = 只有 default 标签
     pub body: Vec<Stmt>,
     pub falls_through: bool,     // false 时 emit 补 break
+    pub is_default: bool,        // 该组同时带 default: 标签（default 不在最后或与 case 共 body）
 }
 
 pub struct Catch {
@@ -630,7 +640,7 @@ pub struct BlockResult {
 3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`（类实例创建）、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量；**数组创建不是语句表达式**，`NewArray` 落到语句位时一律物化成 `VarDecl`（§3.5）。
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
-6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`。
+6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
 7. `Stmt::Try` 的 catches 按异常表顺序；`resources` 按源码顺序；`finally_` 只在折叠成功后存在。
 8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；enter/exit 与 catch 体必须用同一个 `LocalId`；emit 输出 `synchronized`，不输出裸 monitor。
 9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
@@ -987,7 +997,7 @@ region sumTo (int) -> int access=static  regions=8 labels=1
 ```
 
 - 结构行 `r<id> <kind> [attrs]`，子行缩进一级。
-- `If` 子行加 `then`/`else` 前缀（`else` 缺失时不打印）；`Loop` 的 body 直接缩进，不加前缀；`Try` 用 `body`/`catch <type>:`/`finally:` 前缀；`Switch` 用 `case <key>:`/`default:` 前缀；`Labeled` 写 `r<n> labeled label=lbl<m>` 后接缩进的 body。
+- `If` 子行加 `then`/`else` 前缀（`else` 缺失时不打印）；`Loop` 的 body 直接缩进，不加前缀；`Try` 用 `body`/`catch <type>:`/`finally:` 前缀；`Switch` 写 `r<n> switch header=b<a> follow=b<b|->`，子行用 `case <keys>:`/`default:` 前缀，共享同一 body 的 keys 逗号连接且 body 只打印一次；`Labeled` 写 `r<n> labeled label=lbl<m>` 后接缩进的 body。
 - `break`/`continue` 的 label、`return`/`throw` 的 value 内联在同一行。
 
 ### 8.5 body
@@ -1020,7 +1030,7 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
@@ -1062,4 +1072,5 @@ body sumTo (int) -> int access=static
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
+- `Stmt::ForEach` 是 [#28](https://github.com/sodekim/kurisu/issues/28) 的加法形状：`structure` 只产 `LoopKind::While`，`loop_form` 从规范数组/`Iterator` 形状提升，emit 与 body dump 同步渲染；`Region` 仍不出现 `LoopKind::For`。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。

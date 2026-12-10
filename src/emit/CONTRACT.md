@@ -253,6 +253,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
 | `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
 | `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;` |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
 | `Labeled` | `label: { ... }` 或 `label: while (...) ...` |

@@ -412,6 +412,45 @@ fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
                     .as_ref()
                     .is_some_and(|stmt| body_calls_enum_api(stmt, class))
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            expr_calls_enum_api(selector, class)
+                || cases.iter().any(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| body_calls_enum_api(stmt, class))
+                })
+                || default
+                    .as_ref()
+                    .is_some_and(|stmt| body_calls_enum_api(stmt, class))
+        }
+        Stmt::While { cond, body } => {
+            expr_calls_enum_api(cond, class) || body_calls_enum_api(body, class)
+        }
+        Stmt::DoWhile { body, cond } => {
+            body_calls_enum_api(body, class) || expr_calls_enum_api(cond, class)
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            init.iter().any(|stmt| body_calls_enum_api(stmt, class))
+                || cond
+                    .as_ref()
+                    .is_some_and(|expr| expr_calls_enum_api(expr, class))
+                || update.iter().any(|stmt| body_calls_enum_api(stmt, class))
+                || body_calls_enum_api(body, class)
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            expr_calls_enum_api(iterable, class) || body_calls_enum_api(body, class)
+        }
+        Stmt::Labeled { body, .. } => body_calls_enum_api(body, class),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_calls_enum_api(expr, class),
         Stmt::Return(Some(expr)) => expr_calls_enum_api(expr, class),
         Stmt::Throw(expr) => expr_calls_enum_api(expr, class),
@@ -481,6 +520,37 @@ fn count_field_writes(stmt: &Stmt, owner: &ClassRef, name: &Arc<str>, desc: &Typ
                     .as_ref()
                     .map_or(0, |stmt| count_field_writes(stmt, owner, name, desc))
         }
+        Stmt::Switch { cases, default, .. } => {
+            cases
+                .iter()
+                .map(|case| {
+                    case.body
+                        .iter()
+                        .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                        .sum::<usize>()
+                })
+                .sum::<usize>()
+                + default
+                    .as_ref()
+                    .map_or(0, |stmt| count_field_writes(stmt, owner, name, desc))
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            count_field_writes(body, owner, name, desc)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            init.iter()
+                .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                .sum::<usize>()
+                + update
+                    .iter()
+                    .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                    .sum::<usize>()
+                + count_field_writes(body, owner, name, desc)
+        }
+        Stmt::ForEach { body, .. } => count_field_writes(body, owner, name, desc),
+        Stmt::Break(_) | Stmt::Continue(_) => 0,
         _ => 0,
     }
 }

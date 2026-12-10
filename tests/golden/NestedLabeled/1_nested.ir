@@ -1,0 +1,62 @@
+body nested (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    decl x2.0 : int
+      const 0  ty=int  bci=2
+    labeled lbl0
+      while
+      cond
+        unop not  ty=boolean  bci=6
+          binop ge  ty=boolean  bci=6
+            local x2.0  ty=int  bci=4
+            local x0.0  ty=int  bci=5
+      body
+        seq
+          decl x3.0 : int
+            const 0  ty=int  bci=9
+          while
+          cond
+            unop not  ty=boolean  bci=13
+              binop ge  ty=boolean  bci=13
+                local x3.0  ty=int  bci=11
+                local x0.0  ty=int  bci=12
+          body
+            seq
+              assign x2.0
+                binop add  ty=int  bci=16
+                  local x2.0  ty=int  bci=16
+                  const 1  ty=int  bci=16
+              if
+                binop ne  ty=boolean  bci=21
+                  local x3.0  ty=int  bci=19
+                  const 2  ty=int  bci=20
+              then
+                seq
+                  if
+                    binop lt  ty=boolean  bci=30
+                      local x2.0  ty=int  bci=27
+                      const 8  ty=int  bci=28
+                  then
+                    seq
+                      assign x1.0
+                        binop add  ty=int  bci=43
+                          local x1.0  ty=int  bci=36
+                          binop add  ty=int  bci=42
+                            binop mul  ty=int  bci=40
+                              local x2.0  ty=int  bci=37
+                              const 10  ty=int  bci=38
+                            local x3.0  ty=int  bci=41
+                      assign x3.0
+                        binop add  ty=int  bci=45
+                          local x3.0  ty=int  bci=45
+                          const 1  ty=int  bci=45
+                      continue
+                  else
+                    seq
+                      break lbl0
+              else
+                seq
+                  continue lbl0
+    return
+      local x1.0  ty=int  bci=54

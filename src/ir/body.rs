@@ -6,6 +6,7 @@ pub(crate) use crate::model::{
     BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
 };
 
+use crate::ir::region::LabelId;
 use crate::ir::table::{TypeTable, TypeVarId, VarTable};
 use crate::ir::value::{CtorTarget, LocalId};
 
@@ -38,11 +39,58 @@ pub(crate) enum Stmt {
         then_: Box<Stmt>,
         else_: Option<Box<Stmt>>,
     },
+    Switch {
+        selector: Expr,
+        cases: Vec<SwitchCase>,
+        default: Option<Box<Stmt>>,
+    },
+    While {
+        cond: Expr,
+        body: Box<Stmt>,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        cond: Expr,
+    },
+    For {
+        init: Vec<Stmt>,
+        cond: Option<Expr>,
+        update: Vec<Stmt>,
+        body: Box<Stmt>,
+    },
+    ForEach {
+        local: LocalId,
+        ty: TypeVarId,
+        iterable: Expr,
+        body: Box<Stmt>,
+    },
+    Labeled {
+        label: LabelId,
+        body: Box<Stmt>,
+    },
+    Break(Option<LabelId>),
+    Continue(Option<LabelId>),
     MonitorEnter(Expr),
     MonitorExit(Expr),
     Return(Option<Expr>),
     Throw(Expr),
     Empty,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SwitchCase {
+    /// Keys sharing one case body; unique and ascending. Empty for a
+    /// `default:`-only group.
+    pub keys: Vec<i32>,
+    pub body: Vec<Stmt>,
+    /// `false` makes `emit` append `break;` when the body can complete
+    /// normally; the flag is derived from the case-body terminators, not
+    /// stored in `Region` (IR contract §4.2 invariant 6).
+    pub falls_through: bool,
+    /// This group also carries the `default:` label. Used when the default
+    /// body is not the last group, or when it shares a body with case keys;
+    /// `Stmt::Switch.default` is the last-`group`-only form of the same fact.
+    pub is_default: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

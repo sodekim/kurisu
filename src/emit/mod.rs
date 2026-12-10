@@ -319,6 +319,37 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
                     .as_ref()
                     .is_some_and(|stmt| stmt_uses_slot(stmt, slot))
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            expr_uses_slot(selector, slot)
+                || cases
+                    .iter()
+                    .any(|case| case.body.iter().any(|stmt| stmt_uses_slot(stmt, slot)))
+                || default
+                    .as_ref()
+                    .is_some_and(|stmt| stmt_uses_slot(stmt, slot))
+        }
+        Stmt::While { cond, body } => expr_uses_slot(cond, slot) || stmt_uses_slot(body, slot),
+        Stmt::DoWhile { body, cond } => stmt_uses_slot(body, slot) || expr_uses_slot(cond, slot),
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            init.iter().any(|stmt| stmt_uses_slot(stmt, slot))
+                || cond.as_ref().is_some_and(|expr| expr_uses_slot(expr, slot))
+                || update.iter().any(|stmt| stmt_uses_slot(stmt, slot))
+                || stmt_uses_slot(body, slot)
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            expr_uses_slot(iterable, slot) || stmt_uses_slot(body, slot)
+        }
+        Stmt::Labeled { body, .. } => stmt_uses_slot(body, slot),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses_slot(expr, slot),
         Stmt::Return(Some(expr)) => expr_uses_slot(expr, slot),
         Stmt::Throw(expr) => expr_uses_slot(expr, slot),
@@ -430,6 +461,52 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
                 collect_field_refs_in(else_, class, refs);
             }
         }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            collect_expr_field_refs(selector, class, refs);
+            for case in cases {
+                for stmt in &case.body {
+                    collect_field_refs_in(stmt, class, refs);
+                }
+            }
+            if let Some(default) = default {
+                collect_field_refs_in(default, class, refs);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_expr_field_refs(cond, class, refs);
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::DoWhile { body, cond } => {
+            collect_field_refs_in(body, class, refs);
+            collect_expr_field_refs(cond, class, refs);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init {
+                collect_field_refs_in(stmt, class, refs);
+            }
+            if let Some(cond) = cond {
+                collect_expr_field_refs(cond, class, refs);
+            }
+            for stmt in update {
+                collect_field_refs_in(stmt, class, refs);
+            }
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            collect_expr_field_refs(iterable, class, refs);
+            collect_field_refs_in(body, class, refs);
+        }
+        Stmt::Labeled { body, .. } => collect_field_refs_in(body, class, refs),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             collect_expr_field_refs(expr, class, refs);
         }
@@ -581,8 +658,9 @@ fn field_key(class: &ClassFile, name: &str, desc: &TypeRef) -> (String, String) 
     )
 }
 
-/// Static field stores in `<clinit>`, keyed like `field_key`. Only top-level
-/// assignments exist until the control-flow milestone adds nested statements.
+/// Static field stores in `<clinit>`, keyed like `field_key`; nested
+/// statements (`if`, `switch`) are walked so a conditional store still blanks
+/// a `final` field's declaration initializer.
 fn collect_static_writes(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet<(String, String)> {
     let mut writes = BTreeSet::new();
     for (index, method) in class.methods.iter().enumerate() {
@@ -619,6 +697,22 @@ fn collect_static_writes_in(
             ..
         } if owner == &class.this_class => {
             writes.insert(field_key(class, name, desc));
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_static_writes_in(then_, class, writes);
+            if let Some(else_) = else_ {
+                collect_static_writes_in(else_, class, writes);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &case.body {
+                    collect_static_writes_in(stmt, class, writes);
+                }
+            }
+            if let Some(default) = default {
+                collect_static_writes_in(default, class, writes);
+            }
         }
         _ => {}
     }

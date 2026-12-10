@@ -2,14 +2,15 @@
 //! constructed here; the control-flow milestone fills in the remaining
 //! variants and their invariants.
 
-use crate::ir::cfg::BlockId;
+use std::collections::BTreeSet;
+
+use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::value::ValueId;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct RegionId(pub(crate) u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[allow(dead_code)]
 pub(crate) struct LabelId(pub(crate) u32);
 
 #[derive(Clone, Debug, Default)]
@@ -19,12 +20,18 @@ pub(crate) struct LabelAllocator {
 }
 
 impl LabelAllocator {
-    #[allow(dead_code)]
     pub(crate) fn alloc(&mut self) -> LabelId {
         let id = LabelId(self.next);
         self.next += 1;
         id
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LoopKind {
+    While,
+    DoWhile,
+    Infinite,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +44,30 @@ pub(crate) enum Region {
         else_: Option<RegionId>,
         follow: Option<BlockId>,
     },
-    #[allow(dead_code)] // terminal leaves; the If milestone emits them as Block terms.
+    /// Multi-way branch (IR contract §4.2 invariant 6). `cases` is sorted by
+    /// key; two keys may share a region. `default` is `None` when the default
+    /// target is the follow (an absent `default:` clause). A case whose target
+    /// is the follow is a `Break` leaf: an empty case that leaves the switch.
+    Switch {
+        header: BlockId,
+        cases: Vec<(i32, RegionId)>,
+        default: Option<RegionId>,
+        follow: Option<BlockId>,
+    },
+    Loop {
+        kind: LoopKind,
+        header: BlockId,
+        body: RegionId,
+        follow: Option<BlockId>,
+    },
+    Labeled {
+        label: LabelId,
+        body: RegionId,
+    },
+    /// Leaves the innermost `Switch`/`Loop`; `None` is unlabeled.
+    Break(Option<LabelId>),
+    Continue(Option<LabelId>),
+    #[allow(dead_code)] // terminal leaves; block handlers emit returns directly.
     Return(Option<ValueId>),
     #[allow(dead_code)]
     Throw(ValueId),
@@ -58,5 +88,131 @@ impl RegionArena {
 
     pub(crate) fn get(&self, id: RegionId) -> Option<&Region> {
         self.regions.get(id.0 as usize)
+    }
+
+    /// First block of a region (`Seq` takes its first child). `None` for a
+    /// leaf that holds no block.
+    pub(crate) fn entry(&self, id: RegionId) -> Option<BlockId> {
+        match self.get(id)? {
+            Region::Block(block) => Some(*block),
+            Region::Seq(children) => children.first().and_then(|child| self.entry(*child)),
+            Region::If { branch, .. } => Some(*branch),
+            Region::Switch { header, .. } => Some(*header),
+            Region::Loop { header, .. } => Some(*header),
+            Region::Labeled { body, .. } => self.entry(*body),
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => None,
+        }
+    }
+
+    /// Blocks a region can leave through when it completes normally. An empty
+    /// set means every path ends in `return`/`throw`/`break`; a single block
+    /// is the join the region falls out to. `convert` uses this to derive
+    /// `SwitchCase::falls_through` from the case-body terminators instead of
+    /// storing a second fact (IR contract §4.2 invariant 6).
+    pub(crate) fn exits(&self, cfg: &Cfg, id: RegionId) -> Result<BTreeSet<BlockId>, &'static str> {
+        let mut exits = BTreeSet::new();
+        self.collect_exits(cfg, id, &mut exits)?;
+        Ok(exits)
+    }
+
+    fn collect_exits(
+        &self,
+        cfg: &Cfg,
+        id: RegionId,
+        exits: &mut BTreeSet<BlockId>,
+    ) -> Result<(), &'static str> {
+        match self.get(id).ok_or("missing region")? {
+            Region::Block(block) => {
+                let block = cfg.block(*block).ok_or("missing block")?;
+                match &block.term {
+                    Term::Goto(target) => {
+                        exits.insert(*target);
+                    }
+                    Term::Branch {
+                        if_true, if_false, ..
+                    } => {
+                        exits.insert(*if_true);
+                        exits.insert(*if_false);
+                    }
+                    Term::Switch { cases, default, .. } => {
+                        exits.insert(*default);
+                        for (_, target) in cases {
+                            exits.insert(*target);
+                        }
+                    }
+                    Term::Return(_) | Term::Throw(_) => {}
+                }
+            }
+            Region::Seq(children) => {
+                if let Some(last) = children.last() {
+                    self.collect_exits(cfg, *last, exits)?;
+                }
+            }
+            Region::If {
+                branch,
+                then_,
+                else_,
+                follow,
+            } => {
+                if let Some(follow) = follow {
+                    exits.insert(*follow);
+                    return Ok(());
+                }
+                self.collect_exits(cfg, *then_, exits)?;
+                match else_ {
+                    Some(else_) => self.collect_exits(cfg, *else_, exits)?,
+                    None => {
+                        // The missing arm is the branch edge that leaves the
+                        // region directly.
+                        let block = cfg.block(*branch).ok_or("missing if branch block")?;
+                        let then_entry = self.entry(*then_).ok_or("if arm has no entry block")?;
+                        if let Term::Branch {
+                            if_true, if_false, ..
+                        } = &block.term
+                        {
+                            let other = if then_entry == *if_true {
+                                *if_false
+                            } else {
+                                *if_true
+                            };
+                            exits.insert(other);
+                        } else {
+                            return Err("if region does not start at a branch");
+                        }
+                    }
+                }
+            }
+            Region::Switch {
+                cases,
+                default,
+                follow,
+                ..
+            } => {
+                if let Some(follow) = follow {
+                    exits.insert(*follow);
+                    return Ok(());
+                }
+                let mut unique = BTreeSet::new();
+                for (_, region) in cases {
+                    unique.insert(*region);
+                }
+                if let Some(default) = default {
+                    unique.insert(*default);
+                }
+                for region in unique {
+                    self.collect_exits(cfg, region, exits)?;
+                }
+            }
+            Region::Loop { body, follow, .. } => {
+                if let Some(follow) = follow {
+                    exits.insert(*follow);
+                    return Ok(());
+                }
+                self.collect_exits(cfg, *body, exits)?;
+            }
+            Region::Labeled { body, .. } => self.collect_exits(cfg, *body, exits)?,
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {}
+        }
+        Ok(())
     }
 }

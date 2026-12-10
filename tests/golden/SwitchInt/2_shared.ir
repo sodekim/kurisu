@@ -1,0 +1,17 @@
+body shared (int) -> int access=static
+  seq
+    switch
+      local x0.0  ty=int  bci=0
+    case 0, 1:
+      return
+        const 5  ty=int  bci=32
+    case 2:
+      return
+        const 8  ty=int  bci=43
+    case 3:
+      return
+        const 7  ty=int  bci=37
+    default:
+      seq
+        return
+          const 9  ty=int  bci=40

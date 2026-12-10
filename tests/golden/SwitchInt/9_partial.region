@@ -1,0 +1,13 @@
+region partial (int) -> int access=static  regions=9 labels=0
+  seq
+    switch header=b1 follow=b5
+     case 0:
+      seq
+        block b2
+     case 1:
+      seq
+        block b3
+     default:
+      seq
+        block b4
+    block b5

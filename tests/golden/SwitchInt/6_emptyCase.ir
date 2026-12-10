@@ -1,0 +1,30 @@
+body emptyCase (int) -> int access=static
+  seq
+    decl x5.0 : int
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    decl x2.0 : int
+      local x1.0  ty=int  bci=3
+    assign x5.0
+      local x2.0  ty=int  bci=3
+    switch
+      local x0.0  ty=int  bci=2
+    case 0:
+      decl x3.0 : int
+        local x1.0  ty=int  bci=28
+      assign x5.0
+        local x3.0  ty=int  bci=28
+    case 1:
+      assign x1.0
+        const 1  ty=int  bci=31
+      decl x4.0 : int
+        local x1.0  ty=int  bci=33
+      assign x5.0
+        local x4.0  ty=int  bci=33
+    case 2:
+    assign x1.0
+      local x5.0  ty=int  bci=36
+    return
+      binop add  ty=int  bci=38
+        local x1.0  ty=int  bci=36
+        const 2  ty=int  bci=37

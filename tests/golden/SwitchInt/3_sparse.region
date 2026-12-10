@@ -1,0 +1,15 @@
+region sparse (int) -> java.lang.String access=static  regions=10 labels=0
+  seq
+    switch header=b1 follow=-
+     case -7:
+      seq
+        block b4
+     case 1:
+      seq
+        block b2
+     case 100:
+      seq
+        block b3
+     default:
+      seq
+        block b5
