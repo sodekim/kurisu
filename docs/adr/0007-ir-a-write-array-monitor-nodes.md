@@ -45,5 +45,5 @@
 - `src/emit/CONTRACT.md`：§5.6 / §6 把数组创建从「只支持全给定维度」放宽为 `1 <= dims.len() <= rank`。这是渲染范围变更，按该文件 §8 需要 ADR，记录在本 ADR。
 - 现有 golden 不动：`--dump=values` 不进 golden，新节点只在含对应字节码的新语料上出现（T1 fixture 清单归 [#13](https://github.com/sodekim/kurisu/issues/13)）。
 - 本决定**没有**新增 `DiagCode`、没有新增预算字段、没有改模块依赖图。
-- `convert` 按块发语句的正确性依赖「D 有界复制克隆块时一并克隆其值」，否则复制块与原块的 `start_pc..end_pc` 相同会双发语句。这是 [#7](https://github.com/sodekim/kurisu/issues/7) 定了 D 却没细化的点，已作为独立票 [有界复制（D）的复制语义与语句归属](https://github.com/sodekim/kurisu/issues/22) 阻塞 #13。
+- `convert` 按块发语句的正确性依赖「D 有界复制克隆块时一并克隆其值」，否则复制块与原块的 `start_pc..end_pc` 相同会双发语句。这是 [#7](https://github.com/sodekim/kurisu/issues/7) 定了 D 却没细化的点，已作为独立票 [有界复制（D）的复制语义与语句归属](https://github.com/sodekim/kurisu/issues/22) 阻塞 #13。该依赖已由 [ADR 0010](0010-bounded-copy-value-ownership.md) 定案：值随块克隆，归属由 `Value.def_block` 承载。
 - `aastore` 朝元素类型插 cast 仍归 `types`（ADR 0002 §13），本 ADR 只保证元素类型取得到。

@@ -26,10 +26,10 @@ main ───────► 全部
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。
-- `analysis`：支配/后支配、自然循环/SCC、def-use；纯函数，无全局状态。
+- `analysis`：支配/后支配、自然循环/SCC、def-use、有界复制的 IR-A 图变换 `split`（`Cfg` + `ValueArena` → 新图，由 `structure` 驱动调用，§3.6）；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
-- `convert`：`RegionArena` + `ValueArena` + `Cfg` → `Body`；唯一的 A→B 转换点。`Cfg` 只用来取每块的 `start_pc`/`end_pc` 做语句落位（§3.5），不读 `Block.instrs`；见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)。
+- `convert`：`RegionArena` + `ValueArena` + `Cfg` → `Body`；唯一的 A→B 转换点。`Cfg` 只用来取 `Value.def_block` 与每块的 `start_pc`（语句落位、`Switch` case 排序，§3.5），不读 `Block.instrs`；见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)、[`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件。
 - `emit`：`Body` + `&dyn Ctx` → Java 源码；唯一的语法输出点。
@@ -53,7 +53,7 @@ bytes
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
 - `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
-- `convert` 读 `Cfg` 只取每块的 `start_pc`/`end_pc`（决定值归哪个块、语句按什么顺序发），不读 `Block.instrs`，也不依赖 `CodeView`。
+- `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
 
@@ -120,6 +120,7 @@ pub struct Value {
     pub args: SmallVec<[ValueId; 4]>,
     pub ty: TypeVarId,
     pub bci: u32,
+    pub def_block: BlockId,
     pub effects: EffectMask,
 }
 
@@ -245,6 +246,8 @@ impl EffectMask {
 
 `Lambda` / `MethodRef` 只由 `lambda` 阶段产出，`lift` 只记录 `InvokeKind::Dynamic`。捕获值与接收者放进 `args` 而非 `LambdaBody`，是为了让 def-use 的 `uses` 计数看得到它们，避免被 §3.4 的死值规则删除。
 
+`def_block` 是值的归属块，也是 §3.5 语句落位的唯一依据：`lift` 按 `bci ∈ [start_pc, end_pc)` 填，`analysis::split` 给克隆值填克隆块（§3.6）。`bci` 落在块区间内只是**必要**条件——克隆块与被克隆块区间相同。克隆值与原值共享 `op`、`ty`（同一个 `TypeVarId`，不复制类型约束）、`bci` 与 `effects`，只有 `args` 里的块内引用与 `def_block` 不同。
+
 ### 3.3 类型与局部变量
 
 ```rust
@@ -285,25 +288,29 @@ pub struct VarInfo {
 
 ### 3.4 IR-A 不变量
 
-1. `blocks[i].id == BlockId(i)`，按 `start_pc` 升序；`entry`/`exit` 是虚拟块，`entry` 无前驱，`exit` 无后继。
+1. `blocks[i].id == BlockId(i)`，按 `(start_pc, BlockId)` 升序——`analysis::split` 克隆出的块与被克隆块同 `start_pc`，排在它之后；`entry`/`exit` 是虚拟块，`entry` 无前驱，`exit` 无后继。
 2. `term` 是边的唯一事实来源；`succ`/`pred` 由 `Cfg::new` 派生，只读。
 3. `Branch` 的两个目标、`Switch` 的 `cases`/`default` 都是有效块；`Switch.cases` 的 key 唯一且升序。
 4. `Return`/`Throw` 的 `succ` 为空；`analysis::postdom` 在分析视图里把无后继块连到 `exit`。
 5. `handlers` 的范围对齐块边界（`start_pc`/`end_pc` 都是块首），`handler` 是块入口，`end_pc <= code_len`。
 6. `stack_in.len()` 等于块入口栈深；`ValueOp::Phi` 的参数是 `(pred, value)`，`pred` 必须是前驱块。
-7. `uses.len() == values.len()`；`uses` 由 def-use 重算，不手工维护，且**计入** `Term` 的引用（分支条件、`return`/`throw` 值、`switch` key）与后继块 `stack_in` 的引用。`uses == 0 && PURE` 可删；`uses == 0 && !PURE` 必须落成语句，形态由 `ValueOp` 决定（§3.5）。
+7. `uses.len() == values.len()`；`uses` 由 def-use 重算（`analysis::split` 返回前必须重算一次），不手工维护，且**计入** `Term` 的引用（分支条件、`return`/`throw` 值、`switch` key）与后继块 `stack_in` 的引用。`uses == 0 && PURE` 可删；`uses == 0 && !PURE` 必须落成语句，形态由 `ValueOp` 决定（§3.5）。
 8. 每个 `Value.ty` 在 `TypeTable` 内；`TypeRef::Unknown` 合法。
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
-10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。
+10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。值的归属由 `def_block` 决定，`bci` 只做块内排序与区间必要条件（§3.5）。
 11. 非 `PURE` 的值不重排、不丢弃；`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit` 是 effect-only 节点，`ty` 解析为 void，从不被内联进消费者表达式。
+12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。
+13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。
+14. `def_block` 必须是有效块；`analysis::split` 重建图时把它与 `Term`、`Phi`、`handlers`、`stack_in` 一起按新的 `BlockId` 重映射。
 
 ### 3.5 语句落位与死值
 
-`convert` 把值图折成语句时，位置由 `bci` 唯一决定：
+`convert` 把值图折成语句时，位置由值的归属块与 `bci` 共同决定：
 
-- **块归属**：`Value.bci ∈ [Block.start_pc, Block.end_pc)`。`Phi` 的 `bci` 是汇合块入口 pc（不变量 10），自然归汇合块；`stack_in` 里的值归定义它的前驱块。
+- **块归属**：`Value.def_block == Block.id`（不变量 14）。`lift` 按 `bci ∈ [Block.start_pc, Block.end_pc)` 填它；`Phi` 的 `bci` 是汇合块入口 pc（不变量 10），归属汇合块；`stack_in` 里的值归定义它的前驱块；有界复制克隆出的值归克隆块（§3.6）。
 - **块内顺序**：`(bci, ValueId)` 升序。
-- 为此 `convert` 只读 `Cfg` 的 `start_pc`/`end_pc`，不读 `Block.instrs`，也不依赖 `CodeView`。
+- `bci` 落在块区间内是**必要**条件而非充分条件：克隆块与被克隆块的 `start_pc..end_pc` 相同，只有 `def_block` 能区分两者。
+- 为此 `convert` 只读 `Cfg` 的块表（`def_block` 归属、`start_pc` 排序），不读 `Block.instrs`，也不依赖 `CodeView`。
 
 死值与 effect-only 值的落法：
 
@@ -316,8 +323,46 @@ pub struct VarInfo {
 
 - 数组创建不是 Java 的 StatementExpression（`new int[5];` 不可编译），死数组创建只能物化，不能进 `Stmt::Expr`；也不丢——它可能是方法里唯一的 `NegativeArraySizeException` / `OOME` 来源。
 - 内联与否走 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3，屏障是 `CALLS | WRITES | SYNC`。
-12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。
-13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。
+
+### 3.6 有界复制与 `analysis::split`
+
+D 层回退（**有界复制**）是一次 IR-A 图变换：克隆一个块、把一条边重定向到克隆块，让区域重新变成单入口。输入输出都是 `Cfg` + `ValueArena`，不碰 `Region`；取舍见 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)，分层见 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
+
+**轮协议。** 一轮 = 一次完整的 `structure` 尝试 + 一次 `split` 应用。该轮内所有需要 D 的区域各出一个请求，按 `(target.start_pc, target.BlockId)` 升序合并去重后一次性应用；**同一个块在整次 `structure` 里最多被克隆一次**（按 `start_pc` 记账——克隆块与被克隆块同区间，重编号不影响记账）。应用后重跑下一轮，最多 `max_split_rounds` 轮、累计 `max_copy_blocks` 个克隆块。某个区域在一轮结束仍未闭合、且本轮没有为它产生新克隆时，该区域进 `Region::Dispatch`，后续轮次不再为它请求 split。
+
+**候选过滤。** 选候选前先剔除不可克隆的块：
+
+- 虚拟块 `entry` / `exit`；
+- handler 入口块；
+- `start_pc` 或 `end_pc` 与任一 `ExceptionRange` 边界重合的块（重复的 `start_pc` 会破坏 §4.2 不变量 10 的 Try 边界识别）；
+- `stack_in` 含 `Phi` 的块（v0.1 快路径）；
+- 有「块内定义的值流向非 `Phi` 的 `stack_in` 槽位」的块（见下）。
+
+过滤后按 `(start_pc, BlockId)` 升序取候选。被剔除的候选**不重试、不换目标**：该区域直接走 D→S。
+
+**克隆单位。** 克隆块 `C'` 复制 `C` 的 `start_pc` / `end_pc` / `instrs`，`stack_in` 原样（`C` 无 `Phi` 时各前驱的值本来就一致），`Term` 是 `C` 的副本。块内定义的**每个值都克隆出新 `ValueId`**：
+
+| 字段 | 克隆值取值 |
+| --- | --- |
+| `def_block` | `C'` |
+| `op` / `ty` / `bci` / `effects` | 与原值相同（`ty` 共享同一个 `TypeVarId`，不复制类型约束） |
+| `args` | 指向块内的值改指其克隆，块外的值不变 |
+
+克隆值按原 `ValueId` 升序追加到 arena 末尾，因此 `C'` 的块内 `(bci, ValueId)` 顺序与 `C` 一致。`clone_of(v)` 的定义：`def_block(v) == C` 时取 `v` 的克隆，否则取 `v` 本身。
+
+**`Term` 重映射。** 被重定向的是**进入** `C'` 的那条边，`C'` 的出边与 `C` 相同，因此 `C'` 的 `Branch.cond`、`Switch.key`、`Return(Some(v))`、`Throw(v)` 一律换成 `clone_of(v)`，目标块不变。
+
+**后继 `Phi` 补项。** 对 `C` 的每个后继 `D`：
+
+- `D.stack_in[i]` 是 `Phi`：补一项 `(C', clone_of(C 那一项的值))`，不新增值；
+- `D.stack_in[i]` 是非 `Phi` 值且定义在 `C` 之外：克隆仍提供同一个值，前驱保持一致，不动；
+- `D.stack_in[i]` 是非 `Phi` 值且定义在 `C` 之内：克隆后前驱不再一致，**v0.1 拒绝**——那需要在 `D` 建新 `Phi` 并重写其支配域内的使用点，属于 v0.2 的局部 SSA 重建。
+
+**`uses` 重算。** `split` 返回前重算 def-use（不变量 7）。克隆值继承块内使用，所以不会有克隆值凭空变成 `uses == 0`；`uses == 0` 的 effect-only 节点在 `C` 与 `C'` 各落一次语句（落法见上文表格）。未被克隆的外部值会因补项**多一次使用**，可能从内联翻成物化：允许，golden 变更须在提交说明里标注为 D 相关。
+
+**重编号。** 重建后保持 `blocks[i].id == BlockId(i)`、按 `(start_pc, BlockId)` 升序，克隆块紧跟在被克隆块之后；`BlockId` 同时重映射 `Term`、`Phi`、`handlers`、`stack_in` 与 `Value.def_block`。
+
+**拒绝即 S。** 候选被过滤光、应用后重跑仍无法闭合、或预算耗尽，都落到「该区域进 `Region::Dispatch`」，记 `CopyRejected` 或 `CopyBudgetExceeded`，退出码 0；不升级成整方法 dispatcher，已进 `Dispatch` 的块不再作为候选（落点表见 §7.0）。
 
 ## 4. Region
 
@@ -647,6 +692,7 @@ pub enum DiagCode {
     TryOverlap,
     SyncUnpaired,
     CopyBudgetExceeded,
+    CopyRejected,
     MethodTooLarge,
     StructVisitExceeded,
     StructWorkExceeded,
@@ -701,7 +747,7 @@ pub enum FallbackLevel { None, Duplication, Dispatcher }
 
 - **纯计数**：所有预算都是 `usize` 计数，产品代码不读时钟；`Instant` 只允许出现在诊断日志与测试 harness。同一 commit + 同一输入必须逐字节同输出，预算判定也不例外。
 - **按方法**：`structure` 入口用 `Budget::cursor(n)` 造一次 `BudgetCursor`，`n = Cfg.blocks.len()`（含虚拟 entry/exit 与 handler 块）。`n` 在入口冻结；D 复制产生的块只消耗 `work_left`，不抬高天花板。不设类级或全局预算。
-- **计量**：`visit` = 一次区域出栈并尝试识别；`work` = 一次块或边的检查；克隆按「被复制块数 + 重定向边数」计费。
+- **计量**：`visit` = 一次区域出栈并尝试识别；`work` = 一次块或边的检查；克隆按「被复制块数 + 重定向边数」计费。`max_copy_blocks` 数**去重后的被克隆块数**（同一个块在整次 `structure` 里最多克隆一次，克隆值不计费），`max_split_rounds` 数「一次 `structure` 尝试 + 一次 `split` 应用」的轮数。
 - **四段降级链**：E 结构化逃逸（不计回退）→ D 有界复制 → S dispatcher → 占位体。E/D/S 都是退出码 0，只有占位体是 4。
 
 | 阈值 | 触发点 | 落点 | 退出码 |
@@ -736,6 +782,7 @@ stderr 每行一条：
 ```text
 error[Unrepresentable] convert sumTo(I)I bci=44 block=b7: cannot express dup_x1 pair as value
 warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 exhausted, regressed to dispatcher
+warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds a non-Phi stack slot, region regressed to dispatcher
 ```
 
 格式：`<severity>[<DiagCode>] <stage> <name><desc> bci=<n> block=<b#>: <message>`，缺失的定位信息写 `bci=-`、`block=-`；方法用原始描述符（`sumTo(I)I`），与 `javap` 对照方便。
@@ -773,6 +820,7 @@ warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 ex
 | `StructTargetInterior` | warn | 0 |
 | `StructJumpIntoLoop` | warn | 0 |
 | `CopyBudgetExceeded` | warn | 0 |
+| `CopyRejected` | warn | 0 |
 | `MethodTooLarge` | error | 4 |
 | `StructVisitExceeded` | warn | 0 |
 | `StructWorkExceeded` | warn | 0 |
@@ -869,12 +917,12 @@ cfg sumTo (int) -> int access=static  blocks=6 entry=b0 exit=b5
 
 ```text
 values sumTo (int) -> int access=static  count=14
-  v0  const 0  ty=int  uses=1  bci=0
-  v7  invoke virtual java.io.PrintStream.println(int) -> void  ty=void  uses=0  bci=20  args=[v1,v2]  eff=calls
-  v9  phi  ty=?t3  uses=2  bci=8  args=[b2->v5,b3->v7]
+  v0  const 0  ty=int  uses=1  bci=0  blk=b1
+  v7  invoke virtual java.io.PrintStream.println(int) -> void  ty=void  uses=0  bci=20  blk=b2  args=[v1,v2]  eff=calls
+  v9  phi  ty=?t3  uses=2  bci=8  blk=b3  args=[b2->v5,b3->v7]
 ```
 
-- 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  args=[..]  eff=<mask>`。
+- 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  blk=b<k>  args=[..]  eff=<mask>`。`blk=` 是 `Value.def_block`，§3.5 的唯一归属依据：克隆块与被克隆块同 `bci`，只有它能把两者分开。
 - `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls, sync` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
 - `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
@@ -971,5 +1019,6 @@ body sumTo (int) -> int access=static
 - 模块依赖图变更需要 ADR。
 - 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
 - 本次 IR-A 补洞（`NewArray`/`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit`、`InstanceOf` 收 `TypeRef`、`ClassRef` 含数组二进制名、`EffectMask::SYNC`、`convert` 补 `&Cfg` 入参与 §3.5 落位规则）记录在 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)。
+- `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
