@@ -41,7 +41,7 @@ main ───────► 全部
 bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
        └─ lift::lift ───► LiftOutput { cfg, values, types }
-            └─ structure::structure ──► RegionArena
+            └─ structure::structure ──► StructureOutput { arena, stats }
                  └─ convert::convert ──► Body
                       └─ passes::pipeline ──► Body（原地）
                            └─ emit::emit ──► String
@@ -49,7 +49,7 @@ bytes
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
 - `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
-- `RegionArena` 只引用 `BlockId`/`ValueId`；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
+- `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
 
 ## 3. IR-A
@@ -250,6 +250,10 @@ pub enum Region {
         catches: Vec<(CatchKind, RegionId)>,
         finally_: Option<RegionId>,
     },
+    Dispatch {
+        entry: BlockId,
+        blocks: Vec<RegionId>,   // 每个元素必须是 Region::Block
+    },
     Labeled { label: LabelId, body: RegionId },
     Break(Option<LabelId>),
     Continue(Option<LabelId>),
@@ -257,7 +261,7 @@ pub enum Region {
     Throw(ValueId),
 }
 
-pub enum LoopKind { While, DoWhile, For, Infinite }
+pub enum LoopKind { While, DoWhile, Infinite }
 ```
 
 `Region` 只持 `BlockId`/`ValueId`/`LabelId`，不持表达式。条件与 selector 在 `convert` 时从 `branch`/`header` 的 `Term` + `ValueArena` 取。
@@ -267,12 +271,15 @@ pub enum LoopKind { While, DoWhile, For, Infinite }
 1. `regions` 是森林/树，无环；每个 `RegionId` 只被父节点引用一次。
 2. `Seq` 不直接嵌 `Seq`、不嵌空；单元素 `Seq` 折叠。
 3. 每个 Region 引用的块集合等于其作用域；子 Region 的块集合互不相交（`Try` 的 body/catches/finally 各占独立块）。
-4. `If.branch` 的 `Term::Branch` 指向 then/else 入口；`follow` 是汇合块，不可判定时为 `None`。
-5. `Loop.header` 是回边目标；`DoWhile` 的条件在 body 之后；`follow` 是循环出口。
-6. `Switch.header` 的 `Term::Switch` 与 Region 的 `cases`/`default` 一一对应，key 升序。
-7. `Break`/`Continue` 的 label 必须指向外层 `Labeled`/`Loop`；`Continue` 只能指向循环。
-8. `Labeled` 只在被 `Break`/`Continue` 引用时生成；label 按首次引用稳定分配。
+4. `If.branch` 的 `Term::Branch` 指向 then/else 入口；`then_` 是“不是 `follow` 的那一侧”，`else_` 只在另一侧非空时存在；`follow` 是区域内以区域出口封顶的立即后支配点，两侧都以 `Return`/`Throw` 终止时为 `None`。条件极性由 `convert` 决定，`Region` 不存极性。
+5. `Loop.header` 是回边目标且支配所有 latch；`While` 的 `header` 是条件分支且恰好一个后继在循环外；`DoWhile` 没有顶部条件分支且循环体内恰好一个 latch 分支回 `header`，多于一个 latch 时降为 `Infinite`；`Infinite` 的出口只能是 `Break`/`Return`/`Throw`。`follow` 在出口唯一时给出，否则 `None`。
+6. `Switch` 只在所有 case/default 目标都能在 `follow` 闭合时生成；`cases` 按 key 升序存，`convert` 按目标 `start_pc` 排序输出；多个 key 指向同一目标时重复 key；`default` 目标等于 `follow` 时为 `None`；case 目标等于 `follow` 时用 `Break` 叶子表示空 case；fallthrough 由 case body 的终结符（`Goto(下一个 case 入口)`）推导，不另存字段。
+7. `Break`/`Continue` 的 label 必须指向外层 `Labeled`/`Loop`；`Continue` 只能指向循环；最内层目标用无 label 形式。
+8. `Labeled` 只在被 `Break`/`Continue` 引用时生成；label 在源与目标的 LCA 分配，按 Region 树前序首次引用稳定编号。
 9. `Return`/`Throw` 只作为 Region 叶子出现；`Seq` 的最后一个元素可以是它们。
+10. `Try` 在区域入口与异常范围同 `start_pc` 时优先于同起点的 `Loop`/`If`；异常边不参与支配/后支配/`follow`/`can_close`；body 的块集合限制在 `[start_pc, end_pc)`，正常出口是 `end_pc` 块；范围只允许嵌套或不相交，部分重叠与 `finally_` 匹配归 `#9`。
+11. `Dispatch.entry` 必须是 `blocks` 中某个 `Region::Block` 的块；每个 `blocks` 元素都是 `Region::Block`；`Dispatch` 不嵌套；状态编号按 `blocks` 顺序分配，状态转移由这些块的 `Term` 读取，`Dispatch` 的状态图可以有环但 Region 树无环。
+12. `Region` 不出现 `LoopKind::For`；`for`/for-each 由 IR-B 的 pass 从 `Stmt::While` 提升。
 
 ## 5. IR-B
 
@@ -446,6 +453,7 @@ pub trait Ctx {
 pub struct Budget {
     pub max_struct_depth: usize,   // 256
     pub max_copy_blocks: usize,    // 64
+    pub max_split_rounds: u32,     // 5
     pub max_type_rounds: u32,      // 8
     pub max_sugar_rounds: u32,     // 8
     pub max_inline_cost: u32,      // 8
@@ -467,6 +475,8 @@ pub enum DiagCode {
     UnsupportedBytecode,
     StructIrreducible,
     StructDepthExceeded,
+    StructTargetInterior,
+    StructJumpIntoLoop,
     CopyBudgetExceeded,
     TypeSolveDiverged,
     Unrepresentable,
@@ -482,6 +492,24 @@ pub struct PassStats {
 pub struct PassReport {
     pub passes: Vec<(&'static str, PassStats)>,
 }
+
+pub struct StructureOutput {
+    pub arena: RegionArena,
+    pub stats: StructureStats,
+}
+
+pub struct StructureStats {
+    pub blocks: u32,
+    pub regions: u32,
+    pub labels: u32,
+    pub escape_edges: u32,
+    pub copied_blocks: u32,
+    pub dispatchers: u32,
+    pub fallback_level: FallbackLevel,
+    pub reasons: Vec<(DiagCode, u32)>,   // 按 code 字符串升序
+}
+
+pub enum FallbackLevel { None, Duplication, Dispatcher }
 ```
 
 约定：
@@ -490,6 +518,10 @@ pub struct PassReport {
 - `Budget` 由 `diag` 拥有，沿 stage/pass 传递；`budget_hit` 记录原因，不静默丢弃。
 - 结构化失败必须产出合法 `Region`（回退）或返回 `DiagError`，不得 panic。
 - `DiagCode` 是稳定字符串码，用于统计与 golden。
+- `StructureStats` 是每方法统计；语料聚合由 T2 报告负责，回退率的分母是“有 `Code` 的方法”。
+- `fallback_level` 取该方法用到的最高级别；`escape_edges` 不计入回退率。
+- `reasons` 按 `DiagCode` 的稳定字符串升序，重复原因累加。
+- `Dispatch` 的 IR-B 降级用现有 `Stmt`（`While(true)` + `Switch` + `Assign` + `Continue`），不新增 `Stmt` 变体。
 
 ## 8. dump 与 golden
 
@@ -505,4 +537,5 @@ pub struct PassReport {
 - 先改本文件，再改代码；不兼容的形状变更新增 ADR。
 - 新增 `Stmt`/`Expr`/`ValueOp` 变体必须同时更新 emit、passes 与 dump。
 - 模块依赖图变更需要 ADR。
+- 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0002-control-flow-structuring.md`](../../docs/adr/0002-control-flow-structuring.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
