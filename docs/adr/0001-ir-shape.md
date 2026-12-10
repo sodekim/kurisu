@@ -29,6 +29,6 @@ kurisu v0.1 以 `cafebabe` 为解析地基，用栈模拟 + CFG 结构化输出�
 
 - `Region` 可以独立 golden，`#7` 的验收只看 IR-A → Region，不必等表达式层。
 - IR-A/IR-B 双份类型增加代码量，但换来回退路径与表达式折叠的解耦。
-- `Ctx` 对外部类返回 `None`，pass 必须显式处理未知类型；`Ctx::sam` 先返回 `None`，留给 `#10`。
+- `Ctx` 对外部类返回 `None`，pass 必须显式处理未知类型；`Ctx::sam` 先返回 `None`，留给 `#10`（该方法已由 [`ADR 0005`](0008-lambda-invokedynamic.md) 删除：SAM 名与签名来自 bootstrap 参数）。
 - 预算默认值（深度 256、复制 64 块、类型/糖各 8 轮）是起点，由 `#12` 用 fixture 触发率校准。
 - IR 形状变更需要新 ADR；`src/ir/CONTRACT.md` 是施工入口，先改契约再改代码。

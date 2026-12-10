@@ -18,6 +18,7 @@
 | --- | --- | --- | --- |
 | `max_blocks_per_method` | **4096** | lift 后、structure 前的块数 | research §7.3；ddc 在 ≥2100 块直接 stub |
 | `max_struct_depth` | **256** | Region 树深度 | `#6` 既定；jcdc 的 64 是防自引用递归，不是同一件事 |
+| `max_lambda_depth` | 8 | `lambda` 阶段递归反编译 impl 方法的深度 | ADR 0008 起点，待 T2 校准 |
 | `visit_per_block` / `visit_base` | **8 / 128** | 区域出栈次数 = `8n + 128` | research §7.3 / ddc `8n+128` |
 | `work_per_block` / `work_base` | **128 / 600_000** | 块/边检查次数 = `600_000 + 128n` | research §7.3 / ddc `600000+128n` |
 | `max_copy_blocks` | 64 | 累计克隆块数 | `#7` 既定 |
@@ -37,6 +38,7 @@
 | `work` 耗尽 | structure / split 计费 | 方法级 dispatcher（同 guard） | 0 / 4 |
 | `max_copy_blocks` / `max_split_rounds` | `analysis::split` | 该区域 D→S（`#7` 既定） | 0 |
 | `max_type_rounds` / `max_sugar_rounds` / `max_inline_cost` | types / passes | 既有降级阶梯（`#8`），不改 | 0 |
+| `max_lambda_depth` | `lambda` 阶段递归 impl 方法 | 该调用点走到第 3 档：方法级占位体 + `Unrepresentable` | 4 |
 
 降级链因此是四段：E 结构化逃逸（不计回退）→ D 有界复制 → S dispatcher → 占位体。E/D/S 都是 exit 0，只有占位体是 4。
 
