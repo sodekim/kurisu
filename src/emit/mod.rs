@@ -426,6 +426,23 @@ mod tests {
     }
 
     #[test]
+    fn static_final_assigned_in_clinit_keeps_the_static_block() {
+        let class = sample_class(
+            vec![int_field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "COMPUTED",
+                None,
+            )],
+            vec![method("<clinit>", "()V", AccessFlags::STATIC)],
+        );
+        let bodies = vec![Some(putstatic_body("COMPUTED", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &bodies).expect("prepare");
+        assert!(unit.root.fields[0].init.is_none());
+        assert!(unit.root.static_init.is_some());
+        assert!(unit.diags.is_empty());
+    }
+
+    #[test]
     fn static_constant_value_plus_clinit_write_records_sugar_diverged() {
         let class = sample_class(
             vec![int_field(

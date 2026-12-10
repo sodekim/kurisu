@@ -13,6 +13,8 @@ public class FieldsStatics {
 
     static final double PI = 3.5;
 
+    static final int COMPUTED;
+
     static int seeded;
 
     static int other;
@@ -22,6 +24,7 @@ public class FieldsStatics {
     String label;
 
     static {
+        COMPUTED = FieldsStatics.compute();
         FieldsStatics.seeded = FieldsStatics.seed();
         FieldsStatics.other = 11;
     }
@@ -34,6 +37,10 @@ public class FieldsStatics {
     static int seed() {
         FieldsStatics.counter = 1;
         return 42;
+    }
+
+    static int compute() {
+        return 56;
     }
 
     static int readCounter() {
@@ -67,6 +74,7 @@ public class FieldsStatics {
         System.out.println(FieldsStatics.counter);
         System.out.println(FieldsStatics.seeded);
         System.out.println(FieldsStatics.other);
+        System.out.println(FieldsStatics.COMPUTED);
         FieldsStatics.bump();
         System.out.println(FieldsStatics.counter);
         FieldsStatics.writeCounter(5);

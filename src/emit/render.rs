@@ -1,5 +1,7 @@
 //! Java 8 source rendering for the straight-line skeleton.
 
+use std::collections::BTreeSet;
+
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::emit::name_table::NameTable;
 use crate::emit::EmitOutput;
@@ -84,7 +86,7 @@ fn render_class(
         members.push(render_field(field, table, indent + 1)?);
     }
     if let Some(static_init) = &class.static_init {
-        members.push(render_static_init(static_init, table, indent + 1)?);
+        members.push(render_static_init(static_init, class, table, indent + 1)?);
     }
     for method in &class.methods {
         let (method_lines, method_diags) = render_method(method, class, table, indent + 1);
@@ -164,10 +166,25 @@ fn render_field(
 
 fn render_static_init(
     body: &Body,
+    class: &ClassDecl,
     table: &NameTable,
     indent: usize,
 ) -> Result<Vec<String>, DiagError> {
     let pad = "    ".repeat(indent);
+    // A blank `static final` field may only be assigned by its simple name in
+    // a static initializer (JLS 16); `Owner.FIELD = ...` does not compile.
+    let blank_finals: BTreeSet<&str> = class
+        .fields
+        .iter()
+        .filter(|field| {
+            field
+                .info
+                .flags
+                .contains(AccessFlags::STATIC | AccessFlags::FINAL)
+                && field.init.is_none()
+        })
+        .map(|field| &*field.info.name)
+        .collect();
     let mut lines = vec![format!("{pad}static {{")];
     match &body.root {
         Stmt::Seq(stmts) => {
@@ -177,12 +194,26 @@ fn render_static_init(
                 if matches!(stmt, Stmt::Return(None)) {
                     continue;
                 }
-                render_stmt(stmt, body, table, indent + 1, &mut lines)?;
+                render_stmt(
+                    stmt,
+                    body,
+                    table,
+                    indent + 1,
+                    Some(&blank_finals),
+                    &mut lines,
+                )?;
             }
         }
         stmt => {
             if !matches!(stmt, Stmt::Return(None)) {
-                render_stmt(stmt, body, table, indent + 1, &mut lines)?;
+                render_stmt(
+                    stmt,
+                    body,
+                    table,
+                    indent + 1,
+                    Some(&blank_finals),
+                    &mut lines,
+                )?;
             }
         }
     }
@@ -412,11 +443,11 @@ fn render_body_stmts(
     match &body.root {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, out)?;
+                render_stmt(stmt, body, table, indent, None, out)?;
             }
             Ok(())
         }
-        stmt => render_stmt(stmt, body, table, indent, out),
+        stmt => render_stmt(stmt, body, table, indent, None, out),
     }
 }
 
@@ -425,13 +456,14 @@ fn render_stmt(
     body: &Body,
     table: &NameTable,
     indent: usize,
+    blank_static_finals: Option<&BTreeSet<&str>>,
     out: &mut Vec<String>,
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, out)?;
+                render_stmt(stmt, body, table, indent, blank_static_finals, out)?;
             }
             Ok(())
         }
@@ -454,7 +486,7 @@ fn render_stmt(
             Ok(())
         }
         Stmt::Assign { target, value } => {
-            let target = lvalue_text(target, body, table)?;
+            let target = lvalue_text(target, body, table, blank_static_finals)?;
             let value = expr_text(
                 value,
                 &body.types,
@@ -537,7 +569,12 @@ fn render_stmt(
     }
 }
 
-fn lvalue_text(target: &LValue, body: &Body, table: &NameTable) -> Result<String, DiagError> {
+fn lvalue_text(
+    target: &LValue,
+    body: &Body,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+) -> Result<String, DiagError> {
     match target {
         LValue::Local(local) => local_name(body, *local),
         LValue::Field {
@@ -548,6 +585,11 @@ fn lvalue_text(target: &LValue, body: &Body, table: &NameTable) -> Result<String
             ..
         } => {
             if *is_static {
+                if table.is_root(owner)
+                    && blank_static_finals.is_some_and(|blank| blank.contains(&&**name))
+                {
+                    return Ok(name.to_string());
+                }
                 return Ok(format!("{}.{}", table.class_name(owner), name));
             }
             let target = target

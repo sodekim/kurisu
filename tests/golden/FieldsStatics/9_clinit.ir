@@ -1,7 +1,0 @@
-body <clinit> () -> void access=static
-  seq
-    assign field static demo.FieldsStatics.seeded : int
-      invoke static demo.FieldsStatics.seed() -> int  ty=int  bci=0
-    assign field static demo.FieldsStatics.other : int
-      const 11  ty=int  bci=6
-    return

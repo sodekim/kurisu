@@ -7,6 +7,7 @@ public class FieldsStatics {
     static final String TAG = "field";
     static final char LETTER = 'F';
     static final double PI = 3.5;
+    static final int COMPUTED = compute();
     static int seeded = seed();
     static int other = 11;
     int value;
@@ -15,6 +16,10 @@ public class FieldsStatics {
     static int seed() {
         counter = 1;
         return 40 + 2;
+    }
+
+    static int compute() {
+        return 7 * 8;
     }
 
     static int readCounter() {
@@ -45,6 +50,7 @@ public class FieldsStatics {
         System.out.println(counter);
         System.out.println(seeded);
         System.out.println(other);
+        System.out.println(COMPUTED);
         bump();
         System.out.println(counter);
         writeCounter(5);
