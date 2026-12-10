@@ -75,11 +75,12 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | 输入 | 处理 |
 | --- | --- |
 | `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法 | 丢弃 |
-| `access$...` 合成访问器 | 丢弃（按 `ACC_SYNTHETIC` 判定） |
+| `access$...` 合成访问器 | 丢弃（按 `ACC_SYNTHETIC` 判定）；调用点改写归 [#21](https://github.com/sodekim/kurisu/issues/21) |
+| `lambda$...` / `$deserializeLambda$` | 丢弃（lambda 只取它们作体来源，回退形态也用内联 body，不靠保留合成方法） |
 | `$VALUES` 字段、`values()` / `valueOf()` 方法 | 简单枚举丢弃；复杂枚举降级时同规则（见 §5.4） |
 | `<clinit>` | 转 `static_init`，不进入 `methods` |
 | `<init>` | 进入 `methods`，标记为构造器；emit 用 `root`/所属 `ClassDecl` 的简单名渲染 |
-| `ACC_SYNTHETIC` 字段 | 默认丢弃；`$SwitchMap` / `$assertionsDisabled` 等被 desugared 形态引用的字段保留（`<clinit>` 赋值同步保留）；`this$0` 由 [#10](https://github.com/sodekim/kurisu/issues/10) 的嵌套类还原处理 |
+| `ACC_SYNTHETIC` 字段 | 默认丢弃；`$SwitchMap` / `$assertionsDisabled` 等被 desugared 形态引用的字段保留（`<clinit>` 赋值同步保留）；`this$0` 由 [#21](https://github.com/sodekim/kurisu/issues/21) 的嵌套类还原处理 |
 | `ACC_SYNTHETIC` 类 | 不进入 `inner`；根类为 synthetic 时 `EmitFailed` |
 
 私有/包级成员是否输出由 v0.1 规格定；`Unit` 不区分可见性，`emit` 也不做二次可见性过滤。
@@ -93,7 +94,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 ### 3.3 嵌套类
 
-`inner` 从本类的 `InnerClasses` 属性取 `outer_class_info == this && inner_name.is_some()` 的成员类；`inner_name.is_none()`（匿名类）不进入 `inner`。局部类不在 `InnerClasses` 的成员位置，不输出。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
+`inner` 从本类的 `InnerClasses` 属性取 `outer_class_info == this && inner_name.is_some()` 的成员类；`inner_name.is_none()`（匿名类）不进入 `inner`。局部类不在 `InnerClasses` 的成员位置，不输出。lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
 
 ## 4. 名字解析
 
@@ -216,6 +217,8 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | `FieldGet` | `owner.name` / `name`（static 无 target） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
+| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])` 用表达式形态，其余用块形态 |
+| `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
 | `NewArray` | `new elem[dims...]`（见下） |
 | `Cast` | `(Type) value`；`value` 是 cast 优先级以下时加括号 |
@@ -227,7 +230,9 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；`super(...)` / `this(...)` 只在构造器首条语句位置渲染；其余 `Invoke(Special)` → `target.m(args)`。
 - `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 只要求 `dims.len() == rank` 的全给定形态。
 - `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
-- 匿名类 `New` + 匿名体不在 v0.1，降级/失败，归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+- 匿名类只作为 lambda 的回退形态出现：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)。
+- **实参位置的 cast**：`Lambda` / `MethodRef` 作为 `Invoke`（含 `new` 的构造器）实参时，`emit` 一律包 `(Iface)`，`Iface` 是调用点返回类型；赋值右值、返回、三元支、字段初值不加。
+- **交集 cast**：`TypeRef::Intersection` 只用于 lambda 的 `(Runnable & Serializable)` 形态，渲染为 `(A & B) value`，只打印、不进类型格。
 
 ### 5.7 字面量
 
@@ -237,7 +242,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `float` / `double`：十进制 + `f`/`d` 后缀；`NaN`、`Infinity` 输出 `Float.NaN` / `Double.POSITIVE_INFINITY` 等；负零输出 `-0.0` / `-0.0f`。
 - `boolean` / `null` 直出。
 - `Class(TypeRef)`：`Foo.class` / `String[].class` / `int.class`。
-- `MethodType` / `MethodHandle` 常量不在 v0.1，降级/失败，归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+- `MethodType` / `MethodHandle` 常量只作 bootstrap 实参被消费；它们出现在源码位置时以「无法渲染的常量」计，方法级降级（见 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)）。
 
 ### 5.8 格式
 
@@ -259,7 +264,7 @@ pub struct EmitOutput {
 ```
 
 - **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、局部名非法、`NewArray` 形态不支持、`InstanceOf` 基本类型。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档）、未合成的 monitor、无法渲染的常量、局部名非法、`NewArray` 形态不支持、`InstanceOf` 基本类型。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -280,3 +285,4 @@ pub struct EmitOutput {
 - 新增 `Stmt` / `ExprKind` 变体必须同时更新本文件的渲染表、`emit` 与 dump。
 - `prepare` 的过滤规则变化必须同步更新 golden 与 `Unit` 的 dump 期望。
 - 新增 Java 语法（Java 9+）不在本契约内；`source_level` 固定 52。
+- `Lambda` / `MethodRef` 的渲染、实参位置 cast、交集 cast、匿名类回退与 `MethodType` / `MethodHandle` 的降级记录在 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)。

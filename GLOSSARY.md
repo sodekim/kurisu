@@ -80,6 +80,32 @@ _Avoid_: 变量折叠、槽位回收
 使用点（实参、赋值、返回、数组元素、三元支）要求值满足的类型；**cast** 只在值不能隐式转换时朝它插入。
 _Avoid_: 期望类型、推断类型
 
+### lambda 与 invokedynamic
+
+**lambda 调用点**:
+bootstrap 为 `LambdaMetafactory` 的 `invokedynamic` 调用点；其余 `invokedynamic` 不是。
+_Avoid_: indy、动态调用
+
+**impl 方法**:
+lambda 调用点绑定的实现方法：本类的 `lambda$...` 合成方法，或外部目标方法（方法引用）。
+_Avoid_: 目标方法、被调方法
+
+**捕获值**:
+lambda 调用点从外层带进 lambda 体的值；实例 impl 的接收者算第 0 个。
+_Avoid_: 自由变量、闭包变量
+
+**lambda 体**:
+impl 方法反编译后的 **IR-B** 语句树，有自己的类型表与变量表，与外层方法互相独立。
+_Avoid_: 闭包体、函数体
+
+**方法引用形态**:
+`Type::m`、`expr::m`、`Type::new`、`super::m` 四种源码形态的判定结果，由 bootstrap 参数唯一确定。
+_Avoid_: 方法指针、lambda 简写
+
+**合成方法**:
+编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。
+_Avoid_: 编译器方法、隐藏方法
+
 ### 输出契约
 
 **输出单元 (Unit)**:

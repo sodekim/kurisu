@@ -13,6 +13,7 @@ classfile ──► model ──► ir
 lift ───────► model + ir + diag
 analysis ───► ir
 structure ──► ir + analysis + diag
+lambda ─────► ir + model + diag
 convert ────► ir + diag
 types ──────► ir + model + diag
 passes ─────► ir + analysis + types + model + diag
@@ -27,6 +28,7 @@ main ───────► 全部
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。
 - `analysis`：支配/后支配、自然循环/SCC、def-use；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
+- `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)）。
 - `convert`：`RegionArena` + `ValueArena` → `Body`；唯一的 A→B 转换点。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件。
@@ -42,14 +44,16 @@ bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
        └─ lift::lift ───► LiftOutput { cfg, values, types }
             └─ structure::structure ──► StructureOutput { arena, stats }
-                 └─ convert::convert ──► Body
-                      └─ passes::pipeline ──► Body（原地）
-                           └─ emit::emit ──► String
+                 └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
+                      └─ convert::convert ──► Body
+                           └─ passes::pipeline ──► Body（原地）
+                                └─ emit::emit ──► String
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
 - `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
+- `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
 
 ## 3. IR-A
@@ -58,8 +62,9 @@ bytes
 
 ```rust
 use std::ops::Range;
+use std::sync::Arc;
 use smallvec::SmallVec;
-use crate::model::{CatchKind, ClassRef, Constant, MethodDescriptor, SignatureRef, TypeRef};
+use crate::model::{BootstrapArg, BootstrapRef, CatchKind, ClassRef, Constant, MethodDescriptor, MethodHandleRef, RefKind, SignatureRef, TypeRef};
 
 pub struct Cfg {
     pub blocks: Vec<Block>,
@@ -129,6 +134,8 @@ pub enum ValueOp {
     UnOp(UnOpKind),
     InstanceOf(ClassRef),
     Length,
+    Lambda(Arc<LambdaBody>),
+    MethodRef(Arc<MethodRefInfo>),
     Phi(Vec<(BlockId, ValueId)>),
 }
 
@@ -139,6 +146,45 @@ pub enum InvokeKind {
     Interface,
     Dynamic { bootstrap: BootstrapRef },
 }
+
+pub struct LambdaBody {
+    pub params: Vec<LocalId>,   // lambda 形参，属 body.vars
+    pub body: Body,             // 成品 IR-B，已跑完自身的 passes
+}
+
+pub struct MethodRefInfo {
+    pub form: MethodRefForm,
+    pub owner: ClassRef,
+    pub name: Arc<str>,         // 构造器引用写 "<init>"
+    pub desc: MethodDescriptor,
+}
+
+pub enum MethodRefForm { Type, Ctor, Bound, Super }
+
+// 以下四个是 model 的词汇（常量池 / bootstrap 视图），ir 只引用不定义。
+pub struct BootstrapRef {
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
+    pub args: Vec<BootstrapArg>,
+}
+
+pub enum BootstrapArg {
+    MethodType(MethodDescriptor),
+    MethodHandle(MethodHandleRef),
+    Class(ClassRef),
+    Int(i32),
+    String(Arc<str>),
+}
+
+pub struct MethodHandleRef {
+    pub kind: RefKind,
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
+}
+
+pub enum RefKind { InvokeStatic, InvokeVirtual, InvokeSpecial, InvokeInterface, NewInvokeSpecial }
 
 pub struct EffectMask(u8);
 impl EffectMask {
@@ -163,7 +209,11 @@ impl EffectMask {
 | `UnOp` | `[value]` |
 | `InstanceOf` | `[value]` |
 | `Length` | `[array]` |
+| `Lambda` | 捕获值，按 indy 描述符顺序；实例 impl 的 `args[0]` 是接收者 |
+| `MethodRef` | `Bound`/`Super` 时恰为 `[receiver]`；`Type`/`Ctor` 为 `[]` |
 | `Phi` | `[]`（参数在 `ValueOp::Phi` 内） |
+
+`Lambda` / `MethodRef` 只由 `lambda` 阶段产出，`lift` 只记录 `InvokeKind::Dynamic`。捕获值与接收者放进 `args` 而非 `LambdaBody`，是为了让 def-use 的 `uses` 计数看得到它们，避免被 §3.4 的死值规则删除。
 
 > 已知缺口：`NewArray`、`FieldPut` / `ArrayStore`、monitor 指令没有对应的 `ValueOp`，而 `convert` 只读 `Region` + `ValueArena`。这些节点与 convert 规则由 [IR-A 写操作、数组创建与 monitor 节点补洞](https://github.com/sodekim/kurisu/issues/20) 补齐；输出层只依赖 IR-B 的 `ExprKind::NewArray`。
 
@@ -201,7 +251,7 @@ pub struct VarInfo {
 
 `TypeRef::Unknown` 合法；`lower`/`upper` 为 `Unknown` 表示尚未收紧。`LocalId.version` 在同一槽位内按定义顺序递增；`this` 与参数是 `version == 0`。
 
-`TypeVar.signature` 只在声明位置（方法返回/参数、字段、局部变量）携带泛型签名，供 `emit` 打印；它**不参与** `lower`/`upper` 的比较与 LUB。`SignatureRef` 由 `model` 拥有（原始字符串或其解析结果），`ir` 不解析签名。`model::TypeRef` 的 `Parameterized { raw, args }` 变体只表示可打印的泛型实参，**不得**出现在 `lower`/`upper`/`resolved` 里——求解格一律用擦除类型。
+`TypeVar.signature` 只在声明位置（方法返回/参数、字段、局部变量）携带泛型签名，供 `emit` 打印；它**不参与** `lower`/`upper` 的比较与 LUB。`SignatureRef` 由 `model` 拥有（原始字符串或其解析结果），`ir` 不解析签名。`model::TypeRef` 的 `Parameterized { raw, args }` 变体只表示可打印的泛型实参，**不得**出现在 `lower`/`upper`/`resolved` 里——求解格一律用擦除类型。同一待遇的还有 `Intersection(Vec<TypeRef>)`：只用于 lambda 的交集 cast（`(Runnable & Serializable)`），只打印、不进格。
 
 `VarInfo.range` 是 LVT 证据，不新增字段：`coalesce` pass 用它把同一区间的多个 `LocalId` 版本合并成一个可赋值变量，命名 pass 在其后运行；`range.is_some()` 即「源码变量」，永不内联。
 
@@ -217,6 +267,8 @@ pub struct VarInfo {
 8. 每个 `Value.ty` 在 `TypeTable` 内；`TypeRef::Unknown` 合法。
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
 10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。
+11. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。
+12. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。
 
 ## 4. Region
 
@@ -394,6 +446,14 @@ pub enum ExprKind {
     UnOp { op: UnOpKind, value: Box<Expr> },
     InstanceOf { value: Box<Expr>, ty: TypeRef },
     Length(Box<Expr>),
+    Lambda { params: Vec<LocalId>, body: Box<Body> },
+    MethodRef {
+        form: MethodRefForm,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: MethodDescriptor,
+        receiver: Option<Box<Expr>>,
+    },
     Ternary { cond: Box<Expr>, then_: Box<Expr>, else_: Box<Expr> },
 }
 ```
@@ -402,7 +462,7 @@ pub enum ExprKind {
 
 `NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
 
-`Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`；`MethodType` / `MethodHandle` 归 [#10](https://github.com/sodekim/kurisu/issues/10)。
+`Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`、`MethodType(MethodDescriptor)`、`MethodHandle(MethodHandleRef)`。后两种只作为 bootstrap 实参被消费；它们出现在源码位置（`LDC`）时输出侧无法表达 → 方法级 `Unrepresentable`（见 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)）。
 
 `Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。
 
@@ -430,6 +490,8 @@ pub struct BlockResult {
 8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；emit 输出 `synchronized`，不输出裸 monitor。
 9. `Expr.bci` 是源值/指令偏移；合成节点取最小子节点 bci，未知为 `0`。
 10. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
+11. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
+12. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 
 ## 6. Ctx
 
@@ -447,7 +509,6 @@ pub trait Ctx {
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
-    fn sam(&self, iface: &ClassRef) -> Option<SamInfo>;
     fn package_of(&self, class: &ClassRef) -> &str;
     fn class_ref(&self, internal_name: &str) -> ClassRef;
 }
@@ -458,7 +519,7 @@ pub trait Ctx {
 - 外部类信息未知时返回 `None`；调用者必须显式处理，不得假定 classpath。
 - `class_ref` 负责 intern；相同 internal name 返回相等的 `ClassRef`。
 - `source_level` 固定 `52`；emit 不得输出 Java 9+ 语法。
-- `sam` 在 v0.1 返回 `None`，留给 `#10`（lambda 与 invokedynamic）。
+- lambda 的 SAM 名与签名来自 bootstrap 参数（`invokedName`、`samMethodType`、`instantiatedMethodType`），不需要 `Ctx` 查询；原 `sam` 方法已删除。
 - 所有 pass/emit 接收 `&dyn Ctx`，测试用 fake 实现。
 
 ## 7. 错误与预算
@@ -471,6 +532,7 @@ pub struct Budget {
     pub max_type_rounds: u32,      // 8
     pub max_sugar_rounds: u32,     // 8
     pub max_inline_cost: u32,      // 8
+    pub max_lambda_depth: usize,   // 8
     pub max_method_bytes: u32,     // 65535
 }
 
@@ -693,8 +755,14 @@ values sumTo (int) -> int access=static  count=14
 - 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  args=[..]  eff=<mask>`。
 - `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
-- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`arrayload`、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <class>`、`length`、`phi`。
-- `invoke dynamic` 的 bootstrap 渲染留空位：`BootstrapRef` 的文本形态由 `#10` 落地时补进本节，本票不预造。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`arrayload`、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <class>`、`length`、`phi`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`。
+- `invoke dynamic` 的调用点文本是 `invoke dynamic <bootstrap>`，bootstrap 按下面的形态渲染：
+
+```text
+bootstrap invokestatic java/lang/invoke/LambdaMetafactory.metafactory:(...) args=[methodtype(()->void), methodhandle(invokespecial Shapes.lambda$lambda$0:()V), methodtype(()->void)]
+```
+
+  `BootstrapArg` 依次渲染为 `methodtype(<desc>)`、`methodhandle(<kind> <owner>.<name><desc>)`、`class <owner>`、`int <n>`、`"<string>"`；`kind` 用 `invokestatic`/`invokevirtual`/`invokespecial`/`invokeinterface`/`newinvokespecial`。
 
 ### 8.4 region
 
@@ -746,6 +814,8 @@ body sumTo (int) -> int access=static
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
 - `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`body`/`catch <type> (x<n>):`/`finally:`）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
+- `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
+- `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
 
 ### 8.6 CLI
 
@@ -776,4 +846,5 @@ body sumTo (int) -> int access=static
 - 新增 `DiagCode` 必须同时更新 §7 的枚举与 §7.2 的退出码归属。
 - 模块依赖图变更需要 ADR。
 - 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
+- `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0005-lambda-invokedynamic.md`](../../docs/adr/0005-lambda-invokedynamic.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
