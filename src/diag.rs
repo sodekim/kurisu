@@ -214,9 +214,21 @@ impl DiagError {
         }
     }
 
+    pub(crate) fn at_bci(mut self, bci: u32) -> Self {
+        self.bci = Some(bci);
+        self
+    }
+
     pub(crate) fn for_method(mut self, method: usize) -> Self {
         self.method = Some(method);
         self
+    }
+
+    pub(crate) fn for_optional_method(self, method: Option<usize>) -> Self {
+        match method {
+            Some(method) => self.for_method(method),
+            None => self,
+        }
     }
 
     pub(crate) fn severity(&self) -> &'static str {

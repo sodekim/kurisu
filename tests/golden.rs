@@ -9,9 +9,10 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str); 2] = [
+const CASES: [(&str, &str); 3] = [
     ("FieldsStatics", "demo.FieldsStatics"),
     ("StringsCesu8", "demo.StringsCesu8"),
+    ("TypesCasts", "demo.TypesCasts"),
 ];
 
 const BRANCHING: [(&str, &str); 3] = [

@@ -8,9 +8,8 @@ body listSum (java.util.List) -> int access=static
     body
       seq
         decl x3.0 : int
-          invoke virtual java.lang.Integer.intValue() -> int  ty=int  bci=27
-            cast java.lang.Integer  ty=java.lang.Integer  bci=24
-              local x2.0  ty=java.lang.Object  bci=19
+          cast java.lang.Integer  ty=int  bci=24
+            local x2.0  ty=java.lang.Object  bci=19
         assign x1.0
           binop add  ty=int  bci=33
             local x1.0  ty=int  bci=31

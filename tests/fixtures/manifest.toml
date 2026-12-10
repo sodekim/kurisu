@@ -72,6 +72,15 @@ exit = 0
 code = ""
 
 [[case]]
+name = "TypesCasts"
+kind = "semantic"
+src = "java/TypesCasts/TypesCasts.java"
+main = "demo.TypesCasts"
+stdout = "java/TypesCasts/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "WhileDoFor"
 kind = "semantic"
 src = "java/WhileDoFor/WhileDoFor.java"

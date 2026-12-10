@@ -146,6 +146,7 @@ mod tests {
         ClassFile {
             major: 52,
             access: AccessFlags::PUBLIC,
+            signature: None,
             this_class: ClassRef::new("demo/Sample"),
             super_class: Some(ClassRef::new("java/lang/Object")),
             interfaces: vec![ClassRef::new("java/lang/Runnable")],

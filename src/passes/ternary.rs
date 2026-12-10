@@ -268,6 +268,7 @@ mod tests {
     fn ctx() -> ClassFile {
         ClassFile {
             major: 52,
+            signature: None,
             access: AccessFlags::PUBLIC,
             this_class: ClassRef::new("T"),
             super_class: Some(ClassRef::new("java/lang/Object")),

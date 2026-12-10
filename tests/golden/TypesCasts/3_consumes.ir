@@ -1,0 +1,6 @@
+body consumes (char) -> int access=static
+  seq
+    return
+      binop add  ty=int  bci=2
+        local x0.0  ty=char  bci=0
+        const 1  ty=int  bci=1

@@ -2,12 +2,13 @@
 //! other passes are registered so CLI validation, `--dump-after` and
 //! `PassReport` already read the single source of truth.
 
+mod coalesce;
 mod loop_form;
 mod names;
 mod short_circuit;
 mod ternary;
 
-use crate::diag::{PassReport, PassStats};
+use crate::diag::{DiagError, PassReport, PassStats};
 use crate::ir::Body;
 use crate::model::Ctx;
 
@@ -65,10 +66,16 @@ impl PassId {
     }
 }
 
-pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> PassReport {
+pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> (PassReport, Vec<DiagError>) {
     let mut report = PassReport::default();
+    let mut diags = Vec::new();
     for pass in PassId::ALL {
         let stats = match pass {
+            PassId::Coalesce => {
+                let (stats, pass_diags) = coalesce::run(body);
+                diags.extend(pass_diags);
+                stats
+            }
             PassId::Names => names::run(body, ctx),
             PassId::ShortCircuit => short_circuit::run(body, ctx),
             PassId::Ternary => ternary::run(body, ctx),
@@ -79,5 +86,5 @@ pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> PassReport {
         };
         report.passes.push((pass.name(), stats));
     }
-    report
+    (report, diags)
 }

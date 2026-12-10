@@ -1,6 +1,6 @@
 package demo;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 
 public class ForEach {
@@ -30,7 +30,11 @@ public class ForEach {
 
     public static void main(String[] args) {
         System.out.println(arraySum(new int[] { 1, 2, 3 }));
-        System.out.println(listSum(Arrays.asList(4, 5, 6)));
+        List<Integer> values = new ArrayList<Integer>();
+        values.add(4);
+        values.add(5);
+        values.add(6);
+        System.out.println(listSum(values));
         System.out.println(join(new String[] { "a", "b", "c" }));
     }
 }

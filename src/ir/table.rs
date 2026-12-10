@@ -15,7 +15,6 @@ pub(crate) struct TypeVar {
     pub resolved: Option<TypeRef>,
     /// Declaration-site generic signature; printing only, never part of the
     /// solver lattice.
-    #[allow(dead_code)]
     pub signature: Option<SignatureRef>,
 }
 
@@ -52,7 +51,9 @@ impl TypeTable {
     /// references fall back to `Object`, everything else to `int`.
     pub(crate) fn resolved(&self, id: TypeVarId) -> TypeRef {
         let Some(var) = self.get(id) else {
-            return TypeRef::Unknown;
+            // A dangling `TypeVarId` is an internal bug, but `resolved` is
+            // also the printing path; never leak `Unknown` into output.
+            return TypeRef::int();
         };
         if let Some(resolved) = &var.resolved {
             if !resolved.is_unknown() {

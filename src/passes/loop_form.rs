@@ -783,6 +783,7 @@ mod tests {
         ClassFile {
             major: 52,
             access: AccessFlags::PUBLIC,
+            signature: None,
             this_class: ClassRef::new("T"),
             super_class: Some(ClassRef::new("java/lang/Object")),
             interfaces: Vec::new(),

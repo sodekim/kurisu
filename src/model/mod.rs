@@ -204,6 +204,46 @@ pub(crate) struct CodeView {
     pub lvt: Vec<LocalVarEntry>,
     #[allow(dead_code)]
     pub lvtt: Vec<LocalVarTypeEntry>,
+    /// `StackMapTable` frames, soft evidence only (ADR 0002 §2). Missing or
+    /// malformed frames are not an error; the table is simply empty.
+    pub frames: Vec<StackMapFrame>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StackMapFrame {
+    pub offset: u32,
+    pub locals: Vec<FrameEntry>,
+    pub stack: Vec<FrameType>,
+}
+
+impl StackMapFrame {
+    /// Reference type at a local slot, if the frame names one. `Long`/`Double`
+    /// entries occupy two slots and map to `None` like the other primitives.
+    pub(crate) fn local(&self, slot: u16) -> Option<&FrameType> {
+        let mut cursor = 0u16;
+        for entry in &self.locals {
+            if cursor == slot {
+                return Some(&entry.ty);
+            }
+            cursor = cursor.saturating_add(u16::from(entry.slots));
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum FrameType {
+    /// Primitive, uninitialized, or top: no reference evidence.
+    Other,
+    /// `null` is compatible with any reference declaration.
+    Null,
+    Object(ClassRef),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FrameEntry {
+    pub ty: FrameType,
+    pub slots: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -364,6 +404,8 @@ pub(crate) struct ClassFile {
     pub this_class: ClassRef,
     pub super_class: Option<ClassRef>,
     pub interfaces: Vec<ClassRef>,
+    /// Generic class signature, print-only (ADR 0002 §11).
+    pub signature: Option<SignatureRef>,
     pub fields: Vec<Arc<FieldInfo>>,
     pub methods: Vec<Arc<MethodInfo>>,
     pub inner_classes: Vec<InnerClassEntry>,

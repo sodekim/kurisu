@@ -154,6 +154,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
         }
         match lift::lift(&class, method, &opts.budget) {
             Ok(lifted) => {
+                collect_stage_diags(index, lifted.diags.clone(), &mut collected);
                 let mut cfg = lifted.cfg;
                 if let Err(error) = nest::lower(&mut cfg, &nest) {
                     stub_method(
@@ -212,10 +213,19 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                     lifted.ctor_head.as_ref(),
                 ) {
                     Ok(mut body) => {
-                        types::coarse(&mut body);
-                        let report = passes::pipeline(&mut body, &class);
+                        collect_stage_diags(
+                            index,
+                            types::coarse(&mut body, &method.desc, &opts.budget),
+                            &mut collected,
+                        );
+                        let (report, pass_diags) = passes::pipeline(&mut body, &class);
                         merge_passes(&mut pass_report, &report);
-                        types::fine(&mut body);
+                        collect_stage_diags(index, pass_diags, &mut collected);
+                        collect_stage_diags(
+                            index,
+                            types::fine(&mut body, &method.desc, &class),
+                            &mut collected,
+                        );
                         stats[index] = Some(structured.stats.clone());
                         bodies[index] = Some(body.clone());
                         irs[index] = MethodIr {
@@ -385,6 +395,16 @@ fn ctor_failure(class: &ClassFile) -> DiagError {
             class.this_class.source_name()
         ),
     )
+}
+
+fn collect_stage_diags(
+    index: usize,
+    diags: Vec<DiagError>,
+    collected: &mut Vec<(usize, DiagError)>,
+) {
+    for diag in diags {
+        collected.push((index, diag.for_method(index)));
+    }
 }
 
 fn merge_passes(target: &mut PassReport, source: &PassReport) {
