@@ -2,8 +2,10 @@
 
 use std::fmt::Write as _;
 
+pub use crate::ir::cfg::BlockId;
+
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
-use crate::ir::cfg::{BlockId, Cfg, Term};
+use crate::ir::cfg::{Cfg, Term};
 use crate::ir::region::{Region, RegionArena};
 use crate::ir::table::{TypeTable, TypeVarId};
 use crate::ir::value::{CtorTarget, ValueArena, ValueOp};
@@ -192,7 +194,7 @@ impl Stage {
 pub struct DiagError {
     pub stage: Stage,
     pub code: DiagCode,
-    pub(crate) block: Option<BlockId>,
+    pub block: Option<BlockId>,
     pub bci: Option<u32>,
     pub message: String,
     /// Method-table index for CLI rendering; not part of the public contract
