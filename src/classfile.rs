@@ -16,10 +16,11 @@ use cafebabe::{
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
-    parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, CondKind,
-    Constant, EnclosingMethod, FrameEntry, FrameType, HandlerView, InnerClassEntry, Instr,
-    Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo,
-    SignatureRef, StackMapFrame, SwitchTable, TypeRef, UnOpKind,
+    parse_field_descriptor, AccessFlags, BinOpKind, BootstrapArg, BootstrapRef, ClassFile,
+    ClassRef, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType, HandlerView,
+    InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
+    MethodDescriptor, MethodHandleRef, MethodInfo, RefKind, SignatureRef, StackMapFrame,
+    SwitchTable, TypeRef, UnOpKind,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
@@ -63,19 +64,20 @@ fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
         .iter()
         .map(convert_field)
         .collect::<Result<Vec<_>, _>>()?;
-    let methods = class
-        .methods
-        .iter()
-        .map(convert_method)
-        .collect::<Result<Vec<_>, _>>()?;
 
     let mut inner_classes = Vec::new();
     let mut enclosing = None;
     let mut source_file = None;
     let mut signature = None;
+    let mut bootstrap_methods = Vec::new();
     for attribute in &class.attributes {
         match &attribute.data {
             AttributeData::Signature(raw) => signature = Some(SignatureRef::new(&**raw)),
+            AttributeData::BootstrapMethods(entries) => {
+                for entry in entries {
+                    bootstrap_methods.push(convert_bootstrap(entry)?);
+                }
+            }
             AttributeData::InnerClasses(entries) => {
                 for entry in entries {
                     inner_classes.push(InnerClassEntry {
@@ -108,7 +110,11 @@ fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
             _ => {}
         }
     }
-
+    let methods = class
+        .methods
+        .iter()
+        .map(|method| convert_method(method, &bootstrap_methods))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(ClassFile {
         major: class.major_version,
         access,
@@ -146,7 +152,10 @@ fn convert_field(field: &CafeFieldInfo<'_>) -> Result<crate::model::FieldInfo, D
     })
 }
 
-fn convert_method(method: &CafeMethodInfo<'_>) -> Result<MethodInfo, DiagError> {
+fn convert_method(
+    method: &CafeMethodInfo<'_>,
+    bootstraps: &[BootstrapRef],
+) -> Result<MethodInfo, DiagError> {
     let desc = method_descriptor(&method.descriptor)?;
     let mut signature = None;
     let mut exceptions = Vec::new();
@@ -158,7 +167,12 @@ fn convert_method(method: &CafeMethodInfo<'_>) -> Result<MethodInfo, DiagError> 
                 exceptions = names.iter().map(|name| ClassRef::new(&**name)).collect();
             }
             AttributeData::Code(data) => {
-                code = Some(convert_code(data, &desc, method.access_flags.bits())?)
+                code = Some(convert_code(
+                    data,
+                    &desc,
+                    method.access_flags.bits(),
+                    bootstraps,
+                )?)
             }
             _ => {}
         }
@@ -177,12 +191,13 @@ fn convert_code(
     code: &CodeData<'_>,
     desc: &MethodDescriptor,
     access: u16,
+    bootstraps: &[BootstrapRef],
 ) -> Result<CodeView, DiagError> {
     let bytecode = code
         .bytecode
         .as_ref()
         .ok_or_else(|| invalid("bytecode was not parsed"))?;
-    let instrs = convert_instructions(bytecode, code.code.len())?;
+    let instrs = convert_instructions(bytecode, code.code.len(), bootstraps)?;
     let mut lvt = Vec::new();
     let mut lvtt = Vec::new();
     let mut frames = Vec::new();
@@ -327,6 +342,7 @@ fn frame_type(value: &cafebabe::attributes::VerificationType<'_>) -> FrameType {
 fn convert_instructions(
     bytecode: &ByteCode<'_>,
     code_len: usize,
+    bootstraps: &[BootstrapRef],
 ) -> Result<Vec<Instruction>, DiagError> {
     let mut out = Vec::with_capacity(bytecode.opcodes.len());
     for (index, (offset, opcode)) in bytecode.opcodes.iter().enumerate() {
@@ -337,13 +353,13 @@ fn convert_instructions(
             .unwrap_or(code_len);
         let len = next.saturating_sub(*offset) as u32;
         let pc = *offset as u32;
-        let op = resolve_jump(convert_opcode(opcode)?, pc)?;
+        let op = resolve_jump(convert_opcode(opcode, bootstraps)?, pc)?;
         out.push(Instruction { pc, len, op });
     }
     Ok(out)
 }
 
-fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
+fn convert_opcode(opcode: &Opcode<'_>, bootstraps: &[BootstrapRef]) -> Result<Instr, DiagError> {
     Ok(match opcode {
         Opcode::Nop => Instr::Nop,
         Opcode::AconstNull => Instr::AconstNull,
@@ -479,7 +495,17 @@ fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
         Opcode::Invokespecial(reference) => invoke(reference, InvokeKind::Special)?,
         Opcode::Invokestatic(reference) => invoke(reference, InvokeKind::Static)?,
         Opcode::Invokeinterface(reference, _) => invoke(reference, InvokeKind::Interface)?,
-        Opcode::Invokedynamic(_) => Instr::InvokeDynamic,
+        Opcode::Invokedynamic(indy) => {
+            let bootstrap = bootstraps
+                .get(usize::from(indy.attr_index))
+                .cloned()
+                .ok_or_else(|| invalid("invokedynamic bootstrap index is out of bounds"))?;
+            Instr::InvokeDynamic {
+                name: Arc::from(&*indy.name_and_type.name),
+                desc: MethodDescriptor::parse(&indy.name_and_type.descriptor).map_err(invalid)?,
+                bootstrap,
+            }
+        }
         Opcode::New(name) => Instr::New(ClassRef::new(&**name)),
         Opcode::Newarray(kind) => Instr::NewArray {
             array: TypeRef::Array(Box::new(primitive_array_type(*kind)), 1),
@@ -633,10 +659,85 @@ fn loadable(value: &Loadable<'_>) -> Result<Instr, DiagError> {
     match value {
         Loadable::LiteralConstant(literal) => Ok(Instr::Ldc(constant_from_literal(literal))),
         Loadable::ClassInfo(name) => Ok(Instr::Ldc(Constant::Class(class_literal_type(name)))),
-        Loadable::MethodHandle(_) => Ok(Instr::Unrepresentable("method handle constant")),
-        Loadable::MethodType(_) => Ok(Instr::Unrepresentable("method type constant")),
+        Loadable::MethodHandle(handle) => match method_handle_ref(handle)? {
+            Some(handle) => Ok(Instr::Ldc(Constant::MethodHandle(handle))),
+            None => Ok(Instr::Unrepresentable("field method handle constant")),
+        },
+        Loadable::MethodType(desc) => Ok(Instr::Ldc(Constant::MethodType(
+            MethodDescriptor::parse(desc).map_err(invalid)?,
+        ))),
         Loadable::Dynamic(_) => Ok(Instr::Unrepresentable("dynamic constant")),
     }
+}
+
+fn convert_bootstrap(
+    entry: &cafebabe::attributes::BootstrapMethodEntry<'_>,
+) -> Result<BootstrapRef, DiagError> {
+    let method = &entry.method;
+    let mut args = Vec::with_capacity(entry.arguments.len());
+    for argument in &entry.arguments {
+        args.push(convert_bootstrap_arg(argument)?);
+    }
+    Ok(BootstrapRef {
+        owner: ClassRef::new(method.class_name.to_string()),
+        name: Arc::from(&*method.member_ref.name),
+        desc: MethodDescriptor::parse(&method.member_ref.descriptor).map_err(invalid)?,
+        args,
+    })
+}
+
+fn convert_bootstrap_arg(
+    argument: &cafebabe::constant_pool::BootstrapArgument<'_>,
+) -> Result<BootstrapArg, DiagError> {
+    use cafebabe::constant_pool::BootstrapArgument;
+    Ok(match argument {
+        BootstrapArgument::LiteralConstant(LiteralConstant::Integer(value)) => {
+            BootstrapArg::Int(*value)
+        }
+        BootstrapArgument::LiteralConstant(LiteralConstant::String(value)) => {
+            BootstrapArg::String(Arc::from(&**value))
+        }
+        BootstrapArgument::LiteralConstant(_) => BootstrapArg::Other,
+        BootstrapArgument::ClassInfo(name) => BootstrapArg::Class(ClassRef::new(&**name)),
+        BootstrapArgument::MethodType(desc) => {
+            BootstrapArg::MethodType(MethodDescriptor::parse(desc).map_err(invalid)?)
+        }
+        BootstrapArgument::MethodHandle(handle) => match method_handle_ref(handle)? {
+            Some(handle) => BootstrapArg::MethodHandle(handle),
+            None => BootstrapArg::Other,
+        },
+    })
+}
+
+/// A `CONSTANT_MethodHandle` in the five reference kinds a lambda call site
+/// can carry. Field kinds return `None`: they are not part of the vocabulary.
+fn method_handle_ref(
+    handle: &cafebabe::constant_pool::MethodHandle<'_>,
+) -> Result<Option<MethodHandleRef>, DiagError> {
+    let Some(kind) = ref_kind(handle.kind) else {
+        return Ok(None);
+    };
+    Ok(Some(MethodHandleRef {
+        kind,
+        owner: ClassRef::new(handle.class_name.to_string()),
+        name: Arc::from(&*handle.member_ref.name),
+        desc: MethodDescriptor::parse(&handle.member_ref.descriptor).map_err(invalid)?,
+    }))
+}
+
+fn ref_kind(kind: cafebabe::constant_pool::ReferenceKind) -> Option<RefKind> {
+    use cafebabe::constant_pool::ReferenceKind;
+    Some(match kind {
+        ReferenceKind::InvokeStatic => RefKind::InvokeStatic,
+        ReferenceKind::InvokeVirtual => RefKind::InvokeVirtual,
+        ReferenceKind::InvokeSpecial => RefKind::InvokeSpecial,
+        ReferenceKind::InvokeInterface => RefKind::InvokeInterface,
+        ReferenceKind::NewInvokeSpecial => RefKind::NewInvokeSpecial,
+        ReferenceKind::GetField
+        | ReferenceKind::GetStatic
+        | ReferenceKind::PutField
+        | ReferenceKind::PutStatic => return None,
+    })
 }
 
 fn field(reference: &MemberRef<'_>, is_static: bool, is_put: bool) -> Result<Instr, DiagError> {

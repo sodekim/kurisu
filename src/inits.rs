@@ -1,10 +1,1292 @@
-//! Class-level initialization folding. The straight-line milestone emits
-//! constructor heads from lift and static `ConstantValue` initializers from
-//! `prepare`; instance-field recovery and `final` repair land with ADR 0012.
+//! Class-level initialization folding: constructor heads, recovered instance
+//! field initializers, `final` coverage and enum headers (ADR 0012).
+//!
+//! `inits` runs once per `Unit`, after `emit::prepare` selected the output
+//! members and before `emit` prints them. It never rebuilds instance
+//! initializer blocks: only the leading param-free `this.field = expr` prefix
+//! shared by every directly-super-calling constructor is promoted to
+//! `FieldDecl.init`; every other statement stays where javac copied it.
 
-use crate::diag::DiagError;
-use crate::ir::Unit;
+use std::sync::Arc;
 
-pub(crate) fn fold(_unit: &mut Unit) -> Result<(), DiagError> {
+use crate::diag::{DiagCode, DiagError, Stage};
+use crate::ir::body::{Expr, ExprKind, LValue, Stmt};
+use crate::ir::table::TypeTable;
+use crate::ir::unit::{ClassDecl, FieldInit, MethodDecl, Unit};
+use crate::ir::value::{CtorTarget, LocalId};
+use crate::model::{AccessFlags, ClassRef, Constant, Primitive, TypeRef};
+
+pub(crate) fn fold(unit: &mut Unit) -> Result<(), DiagError> {
+    fold_class(&mut unit.root, &mut unit.diags)
+}
+
+fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    for inner in &mut class.inner {
+        fold_class(inner, diags)?;
+    }
+
+    let enum_class = class.flags.contains(AccessFlags::ENUM);
+    let simple_enum = enum_class && class.methods.iter().any(|method| method.enum_header);
+    let complex_enum = enum_class && !simple_enum;
+
+    // ADR 0012 §6: a constructor of a class with a superclass must carry its
+    // head; simple enums drop theirs and `java/lang/Object` has none.
+    if class.super_.is_some() && !simple_enum {
+        for method in &class.methods {
+            if !is_ctor(method) || method.stub.is_some() {
+                continue;
+            }
+            let Some(body) = &method.body else {
+                continue;
+            };
+            if !has_ctor_call(&body.root) {
+                return Err(DiagError::new(
+                    Stage::Inits,
+                    DiagCode::CtorUnrepresentable,
+                    format!(
+                        "constructor {} could not recover its super/this head",
+                        class.name.source_name()
+                    ),
+                )
+                .for_method(usize::from(method.id.0)));
+            }
+        }
+    }
+
+    recover_instance_inits(class);
+    repair_final_fields(class, diags);
+    if simple_enum {
+        strip_simple_enum_heads(class);
+    } else if complex_enum {
+        clear_complex_enum_heads(class);
+        stub_enum_api_calls(class, diags);
+    }
     Ok(())
+}
+
+fn is_ctor(method: &MethodDecl) -> bool {
+    &*method.info.name == "<init>"
+}
+
+fn has_ctor_call(root: &Stmt) -> bool {
+    match root {
+        Stmt::Seq(stmts) => matches!(stmts.first(), Some(Stmt::CtorCall { .. })),
+        Stmt::CtorCall { .. } => true,
+        _ => false,
+    }
+}
+
+/// Longest leading `this.field = expr` prefix per directly-super-calling
+/// constructor, promoted only where all such constructors agree.
+fn recover_instance_inits(class: &mut ClassDecl) {
+    let fields: Vec<(Arc<str>, TypeRef)> = class
+        .fields
+        .iter()
+        .filter(|field| !field.info.flags.contains(AccessFlags::STATIC))
+        .map(|field| (field.info.name.clone(), field.info.desc.clone()))
+        .collect();
+    if fields.is_empty() {
+        return;
+    }
+
+    let mut prefixes: Vec<(usize, Vec<Stmt>)> = Vec::new();
+    for (index, method) in class.methods.iter().enumerate() {
+        if !is_ctor(method) || method.stub.is_some() {
+            continue;
+        }
+        let Some(body) = &method.body else {
+            continue;
+        };
+        let Stmt::Seq(stmts) = &body.root else {
+            continue;
+        };
+        if !matches!(
+            stmts.first(),
+            Some(Stmt::CtorCall {
+                target: CtorTarget::Super,
+                ..
+            })
+        ) {
+            continue;
+        }
+        let mut last = None;
+        let mut prefix = Vec::new();
+        for stmt in stmts.iter().skip(1) {
+            let Some((name, desc, value)) = this_field_store(stmt, class) else {
+                break;
+            };
+            if !param_free(value) {
+                break;
+            }
+            let Some(position) = fields
+                .iter()
+                .position(|(field_name, field_desc)| field_name == &name && field_desc == &desc)
+            else {
+                break;
+            };
+            if last.is_some_and(|last| position <= last) {
+                break;
+            }
+            last = Some(position);
+            prefix.push(stmt.clone());
+        }
+        prefixes.push((index, prefix));
+    }
+    if prefixes.is_empty() {
+        return;
+    }
+
+    let mut shared = prefixes.iter().map(|(_, p)| p.len()).min().unwrap_or(0);
+    for position in 0..shared {
+        let base = &prefixes[0].1[position];
+        if prefixes[1..]
+            .iter()
+            .any(|(_, prefix)| !stmt_equivalent(base, &prefix[position]))
+        {
+            shared = position;
+            break;
+        }
+    }
+    if shared == 0 {
+        return;
+    }
+
+    let Some(first_types) = class
+        .methods
+        .get(prefixes[0].0)
+        .and_then(|method| method.body.as_ref())
+        .map(|body| Arc::new(body.types.clone()))
+    else {
+        return;
+    };
+    for statement in prefixes[0].1.iter().take(shared) {
+        let Some((name, desc, value)) = this_field_store(statement, class) else {
+            break;
+        };
+        if let Some(field) = class
+            .fields
+            .iter_mut()
+            .find(|field| field.info.name == name && field.info.desc == desc)
+        {
+            if field.init.is_none() {
+                field.init = Some(FieldInit {
+                    expr: value.clone(),
+                    types: first_types.clone(),
+                });
+            }
+        }
+    }
+
+    for (index, prefix) in prefixes {
+        if prefix.len() < shared {
+            continue;
+        }
+        let Some(body) = class.methods[index].body.as_mut() else {
+            continue;
+        };
+        if let Stmt::Seq(stmts) = &mut body.root {
+            stmts.drain(1..1 + shared);
+        }
+    }
+}
+
+/// ADR 0012 §5: final instance fields are assigned exactly once at the top
+/// level of every directly-super-calling constructor, unless the declaration
+/// already carries the recovered initializer.
+fn repair_final_fields(class: &mut ClassDecl, diags: &mut Vec<DiagError>) {
+    let finals: Vec<(Arc<str>, TypeRef, bool)> = class
+        .fields
+        .iter()
+        .filter(|field| {
+            field.info.flags.contains(AccessFlags::FINAL)
+                && !field.info.flags.contains(AccessFlags::STATIC)
+        })
+        .map(|field| {
+            (
+                field.info.name.clone(),
+                field.info.desc.clone(),
+                field.init.is_some(),
+            )
+        })
+        .collect();
+
+    let owner = class.name.clone();
+    for (name, desc, declared) in finals {
+        let mut placeholders: Vec<(usize, String)> = Vec::new();
+        for (index, method) in class.methods.iter_mut().enumerate() {
+            if !is_ctor(method) || method.stub.is_some() {
+                continue;
+            }
+            let Some(body) = &mut method.body else {
+                continue;
+            };
+            let Stmt::Seq(stmts) = &mut body.root else {
+                continue;
+            };
+            let direct_super = matches!(
+                stmts.first(),
+                Some(Stmt::CtorCall {
+                    target: CtorTarget::Super,
+                    ..
+                })
+            );
+            let total = stmts
+                .iter()
+                .map(|stmt| count_field_writes(stmt, &owner, &name, &desc))
+                .sum::<usize>();
+            let top = stmts
+                .iter()
+                .skip(1)
+                .filter(|stmt| is_field_store(stmt, &owner, &name, &desc))
+                .count();
+            if declared {
+                if total > 0 {
+                    placeholders.push((
+                        index,
+                        format!("final field {name} has an initializer but is assigned again"),
+                    ));
+                }
+            } else if direct_super {
+                if top != total || top > 1 {
+                    placeholders.push((
+                        index,
+                        format!("final field {name} is not assigned exactly once at the top level"),
+                    ));
+                } else if top == 0 {
+                    let zero = zero_assignment(&owner, &mut body.types, &name, &desc);
+                    stmts.insert(1, zero);
+                }
+            }
+        }
+        for (index, message) in placeholders {
+            if let Some(method) = class.methods.get_mut(index) {
+                to_placeholder(method, index, diags, message);
+            }
+        }
+    }
+}
+
+fn zero_assignment(
+    owner: &ClassRef,
+    types: &mut TypeTable,
+    name: &Arc<str>,
+    desc: &TypeRef,
+) -> Stmt {
+    let owner_ty = types.add_resolved(TypeRef::Class(owner.clone()));
+    let value_ty = types.add_resolved(desc.clone());
+    Stmt::Assign {
+        op: None,
+        target: LValue::Field {
+            target: Some(Expr::new(ExprKind::Local(LocalId::new(0, 0)), owner_ty, 0)),
+            owner: owner.clone(),
+            name: name.clone(),
+            desc: desc.clone(),
+            is_static: false,
+        },
+        value: Expr::new(ExprKind::Const(zero_value(desc)), value_ty, 0),
+    }
+}
+
+fn zero_value(desc: &TypeRef) -> Constant {
+    match desc {
+        TypeRef::Primitive(Primitive::Boolean) => Constant::Boolean(false),
+        TypeRef::Primitive(Primitive::Char) => Constant::Char('\0'),
+        TypeRef::Primitive(Primitive::Long) => Constant::Long(0),
+        TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
+        TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
+        TypeRef::Primitive(_) => Constant::Int(0),
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
+    }
+}
+
+fn to_placeholder(
+    method: &mut MethodDecl,
+    _index: usize,
+    diags: &mut Vec<DiagError>,
+    message: String,
+) {
+    // Keep the body: emit prints its `CtorCall` before the placeholder throw.
+    method.stub = Some(DiagCode::Unrepresentable);
+    diags.push(
+        DiagError::new(Stage::Inits, DiagCode::Unrepresentable, message)
+            .for_method(usize::from(method.id.0)),
+    );
+}
+
+/// Simple enum: drop `super(Enum)` and the `(String, int)` header arguments of
+/// `this(...)` delegations (ADR 0012 §8).
+fn strip_simple_enum_heads(class: &mut ClassDecl) {
+    for method in &mut class.methods {
+        if !is_ctor(method) {
+            continue;
+        }
+        let Some(body) = &mut method.body else {
+            continue;
+        };
+        let Stmt::Seq(stmts) = &mut body.root else {
+            continue;
+        };
+        match stmts.first_mut() {
+            Some(Stmt::CtorCall {
+                target: CtorTarget::Super,
+                ..
+            }) => {
+                stmts.remove(0);
+            }
+            Some(Stmt::CtorCall {
+                target: CtorTarget::This,
+                args,
+            }) if args.len() >= 2 => {
+                args.drain(..2);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Complex enum (downgraded to `final class`): `super(Enum)` becomes
+/// `super()`; the `(String, int, ...)` parameters stay.
+fn clear_complex_enum_heads(class: &mut ClassDecl) {
+    for method in &mut class.methods {
+        if !is_ctor(method) {
+            continue;
+        }
+        let Some(body) = &mut method.body else {
+            continue;
+        };
+        let Some(Stmt::Seq(stmts)) = Some(&mut body.root) else {
+            continue;
+        };
+        if let Some(Stmt::CtorCall {
+            target: CtorTarget::Super,
+            args,
+        }) = stmts.first_mut()
+        {
+            args.clear();
+        }
+    }
+}
+
+/// Complex enums no longer extend `java.lang.Enum`; any method that reaches
+/// for the enum-only API becomes a placeholder.
+fn stub_enum_api_calls(class: &mut ClassDecl, diags: &mut Vec<DiagError>) {
+    let mut placeholders = Vec::new();
+    for (index, method) in class.methods.iter().enumerate() {
+        if method.stub.is_some() {
+            continue;
+        }
+        let Some(body) = &method.body else {
+            continue;
+        };
+        if body_calls_enum_api(&body.root, &class.name) {
+            placeholders.push((
+                index,
+                format!(
+                    "complex enum method {} calls an enum-only API",
+                    method.info.name
+                ),
+            ));
+        }
+    }
+    for (index, message) in placeholders {
+        if let Some(method) = class.methods.get_mut(index) {
+            to_placeholder(method, index, diags, message);
+        }
+    }
+}
+
+fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
+    match stmt {
+        Stmt::Seq(stmts) => stmts.iter().any(|stmt| body_calls_enum_api(stmt, class)),
+        Stmt::VarDecl { init, .. } => init
+            .as_ref()
+            .is_some_and(|expr| expr_calls_enum_api(expr, class)),
+        Stmt::Assign { target, value, .. } => {
+            lvalue_calls_enum_api(target, class) || expr_calls_enum_api(value, class)
+        }
+        Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
+        Stmt::Expr(expr) => expr_calls_enum_api(expr, class),
+        Stmt::If { cond, then_, else_ } => {
+            expr_calls_enum_api(cond, class)
+                || body_calls_enum_api(then_, class)
+                || else_
+                    .as_ref()
+                    .is_some_and(|stmt| body_calls_enum_api(stmt, class))
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            expr_calls_enum_api(selector, class)
+                || cases.iter().any(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| body_calls_enum_api(stmt, class))
+                })
+                || default
+                    .as_ref()
+                    .is_some_and(|stmt| body_calls_enum_api(stmt, class))
+        }
+        Stmt::While { cond, body } => {
+            expr_calls_enum_api(cond, class) || body_calls_enum_api(body, class)
+        }
+        Stmt::DoWhile { body, cond } => {
+            body_calls_enum_api(body, class) || expr_calls_enum_api(cond, class)
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            init.iter().any(|stmt| body_calls_enum_api(stmt, class))
+                || cond
+                    .as_ref()
+                    .is_some_and(|expr| expr_calls_enum_api(expr, class))
+                || update.iter().any(|stmt| body_calls_enum_api(stmt, class))
+                || body_calls_enum_api(body, class)
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            expr_calls_enum_api(iterable, class) || body_calls_enum_api(body, class)
+        }
+        Stmt::Labeled { body, .. } => body_calls_enum_api(body, class),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_calls_enum_api(expr, class),
+        Stmt::Return(Some(expr)) => expr_calls_enum_api(expr, class),
+        Stmt::Throw(expr) => expr_calls_enum_api(expr, class),
+        Stmt::Return(None) | Stmt::Empty => false,
+    }
+}
+
+fn lvalue_calls_enum_api(target: &LValue, class: &ClassRef) -> bool {
+    match target {
+        LValue::Local(_) => false,
+        LValue::Field { target, .. } => target
+            .as_ref()
+            .is_some_and(|expr| expr_calls_enum_api(expr, class)),
+        LValue::Array { array, index } => {
+            expr_calls_enum_api(array, class) || expr_calls_enum_api(index, class)
+        }
+    }
+}
+
+fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
+    if let ExprKind::Invoke { owner, name, .. } = &expr.kind {
+        let enum_api = matches!(
+            &**name,
+            "name" | "ordinal" | "compareTo" | "getDeclaringClass" | "values" | "valueOf"
+        );
+        if enum_api && (owner == class || owner.as_str() == "java/lang/Enum") {
+            return true;
+        }
+    }
+    match &expr.kind {
+        ExprKind::FieldGet { target, .. } => target
+            .as_ref()
+            .is_some_and(|expr| expr_calls_enum_api(expr, class)),
+        ExprKind::ArrayLoad { array, index } => {
+            expr_calls_enum_api(array, class) || expr_calls_enum_api(index, class)
+        }
+        ExprKind::Invoke { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
+        ExprKind::NewArray { dims, .. } => dims.iter().any(|dim| expr_calls_enum_api(dim, class)),
+        ExprKind::ArrayInit { values, .. } => {
+            values.iter().any(|value| expr_calls_enum_api(value, class))
+        }
+        ExprKind::Cast { value, .. } => expr_calls_enum_api(value, class),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            expr_calls_enum_api(lhs, class) || expr_calls_enum_api(rhs, class)
+        }
+        ExprKind::UnOp { value, .. } => expr_calls_enum_api(value, class),
+        ExprKind::InstanceOf { value, .. } => expr_calls_enum_api(value, class),
+        ExprKind::Length(value) => expr_calls_enum_api(value, class),
+        ExprKind::Ternary { cond, then_, else_ } => {
+            expr_calls_enum_api(cond, class)
+                || expr_calls_enum_api(then_, class)
+                || expr_calls_enum_api(else_, class)
+        }
+        ExprKind::Lambda { captures, .. } => captures
+            .iter()
+            .any(|capture| expr_calls_enum_api(capture, class)),
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_calls_enum_api(receiver, class)),
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => false,
+    }
+}
+
+fn count_field_writes(stmt: &Stmt, owner: &ClassRef, name: &Arc<str>, desc: &TypeRef) -> usize {
+    if is_field_store(stmt, owner, name, desc) {
+        return 1;
+    }
+    match stmt {
+        Stmt::Seq(stmts) => stmts
+            .iter()
+            .map(|stmt| count_field_writes(stmt, owner, name, desc))
+            .sum(),
+        Stmt::If { then_, else_, .. } => {
+            count_field_writes(then_, owner, name, desc)
+                + else_
+                    .as_ref()
+                    .map_or(0, |stmt| count_field_writes(stmt, owner, name, desc))
+        }
+        Stmt::Switch { cases, default, .. } => {
+            cases
+                .iter()
+                .map(|case| {
+                    case.body
+                        .iter()
+                        .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                        .sum::<usize>()
+                })
+                .sum::<usize>()
+                + default
+                    .as_ref()
+                    .map_or(0, |stmt| count_field_writes(stmt, owner, name, desc))
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            count_field_writes(body, owner, name, desc)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            init.iter()
+                .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                .sum::<usize>()
+                + update
+                    .iter()
+                    .map(|stmt| count_field_writes(stmt, owner, name, desc))
+                    .sum::<usize>()
+                + count_field_writes(body, owner, name, desc)
+        }
+        Stmt::ForEach { body, .. } => count_field_writes(body, owner, name, desc),
+        Stmt::Break(_) | Stmt::Continue(_) => 0,
+        _ => 0,
+    }
+}
+
+fn is_field_store(stmt: &Stmt, owner: &ClassRef, name: &Arc<str>, desc: &TypeRef) -> bool {
+    matches!(
+        stmt,
+        Stmt::Assign {
+            target: LValue::Field { target: Some(_), owner: target_owner, name: target_name, desc: target_desc, is_static: false },
+            ..
+        } if target_owner == owner && target_name == name && target_desc == desc
+    )
+}
+
+fn this_field_store<'a>(
+    stmt: &'a Stmt,
+    class: &ClassDecl,
+) -> Option<(Arc<str>, TypeRef, &'a Expr)> {
+    let Stmt::Assign {
+        op: None,
+        target:
+            LValue::Field {
+                target: Some(receiver),
+                owner,
+                name,
+                desc,
+                is_static: false,
+            },
+        value,
+    } = stmt
+    else {
+        return None;
+    };
+    if owner != &class.name || !is_this(receiver) {
+        return None;
+    }
+    Some((name.clone(), desc.clone(), value))
+}
+
+fn is_this(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Local(LocalId {
+            slot: 0,
+            version: 0
+        })
+    )
+}
+
+/// The recovered initializer must be evaluable at the declaration site, so it
+/// may not read constructor parameters or locals (only `this`).
+fn param_free(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Local(local) => local.slot == 0,
+        ExprKind::FieldGet { target, .. } => target.as_ref().is_none_or(|expr| param_free(expr)),
+        ExprKind::ArrayLoad { array, index } => param_free(array) && param_free(index),
+        ExprKind::Invoke { args, .. } => args.iter().all(param_free),
+        ExprKind::NewArray { dims, .. } => dims.iter().all(param_free),
+        ExprKind::ArrayInit { values, .. } => values.iter().all(param_free),
+        ExprKind::Cast { value, .. } => param_free(value),
+        ExprKind::BinOp { lhs, rhs, .. } => param_free(lhs) && param_free(rhs),
+        ExprKind::UnOp { value, .. } => param_free(value),
+        ExprKind::InstanceOf { value, .. } => param_free(value),
+        ExprKind::Length(value) => param_free(value),
+        ExprKind::Ternary { cond, then_, else_ } => {
+            param_free(cond) && param_free(then_) && param_free(else_)
+        }
+        ExprKind::Lambda { captures, .. } => captures.iter().all(param_free),
+        ExprKind::MethodRef { receiver, .. } => receiver.as_ref().is_none_or(|r| param_free(r)),
+        ExprKind::Const(_) | ExprKind::New(_) => true,
+    }
+}
+
+fn stmt_equivalent(left: &Stmt, right: &Stmt) -> bool {
+    match (left, right) {
+        (
+            Stmt::Assign {
+                target: left_target,
+                op: None,
+                value: left_value,
+            },
+            Stmt::Assign {
+                target: right_target,
+                op: None,
+                value: right_value,
+            },
+        ) => {
+            lvalue_equivalent(left_target, right_target) && expr_equivalent(left_value, right_value)
+        }
+        _ => false,
+    }
+}
+
+fn lvalue_equivalent(left: &LValue, right: &LValue) -> bool {
+    match (left, right) {
+        (LValue::Local(left), LValue::Local(right)) => left == right,
+        (
+            LValue::Field {
+                target: left_target,
+                owner: left_owner,
+                name: left_name,
+                desc: left_desc,
+                is_static: left_static,
+            },
+            LValue::Field {
+                target: right_target,
+                owner: right_owner,
+                name: right_name,
+                desc: right_desc,
+                is_static: right_static,
+            },
+        ) => {
+            left_owner == right_owner
+                && left_name == right_name
+                && left_desc == right_desc
+                && left_static == right_static
+                && option_expr_equivalent(left_target.as_ref(), right_target.as_ref())
+        }
+        (
+            LValue::Array {
+                array: left_array,
+                index: left_index,
+            },
+            LValue::Array {
+                array: right_array,
+                index: right_index,
+            },
+        ) => expr_equivalent(left_array, right_array) && expr_equivalent(left_index, right_index),
+        _ => false,
+    }
+}
+
+fn option_expr_equivalent(left: Option<&Expr>, right: Option<&Expr>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => expr_equivalent(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Structural expression equality with `LocalId` diagonal consistency; the
+/// two constructors' `TypeTable`s are independent, so `ty`/`bci` are ignored.
+fn expr_equivalent(left: &Expr, right: &Expr) -> bool {
+    match (&left.kind, &right.kind) {
+        (ExprKind::Const(left), ExprKind::Const(right)) => constant_equivalent(left, right),
+        (ExprKind::Local(left), ExprKind::Local(right)) => left == right,
+        (
+            ExprKind::FieldGet {
+                target: left_target,
+                owner: left_owner,
+                name: left_name,
+                desc: left_desc,
+                is_static: left_static,
+            },
+            ExprKind::FieldGet {
+                target: right_target,
+                owner: right_owner,
+                name: right_name,
+                desc: right_desc,
+                is_static: right_static,
+            },
+        ) => {
+            left_owner == right_owner
+                && left_name == right_name
+                && left_desc == right_desc
+                && left_static == right_static
+                && option_expr_equivalent(
+                    left_target.as_ref().map(|target| &**target),
+                    right_target.as_ref().map(|target| &**target),
+                )
+        }
+        (
+            ExprKind::ArrayLoad {
+                array: left_array,
+                index: left_index,
+            },
+            ExprKind::ArrayLoad {
+                array: right_array,
+                index: right_index,
+            },
+        ) => expr_equivalent(left_array, right_array) && expr_equivalent(left_index, right_index),
+        (
+            ExprKind::Invoke {
+                kind: left_kind,
+                owner: left_owner,
+                name: left_name,
+                desc: left_desc,
+                args: left_args,
+            },
+            ExprKind::Invoke {
+                kind: right_kind,
+                owner: right_owner,
+                name: right_name,
+                desc: right_desc,
+                args: right_args,
+            },
+        ) => {
+            left_kind == right_kind
+                && left_owner == right_owner
+                && left_name == right_name
+                && left_desc == right_desc
+                && expr_list_equivalent(left_args, right_args)
+        }
+        (ExprKind::New(left), ExprKind::New(right)) => left == right,
+        (
+            ExprKind::NewArray {
+                elem: left_elem,
+                dims: left_dims,
+            },
+            ExprKind::NewArray {
+                elem: right_elem,
+                dims: right_dims,
+            },
+        ) => left_elem == right_elem && expr_list_equivalent(left_dims, right_dims),
+        (
+            ExprKind::Cast {
+                value: left_value,
+                to: left_to,
+            },
+            ExprKind::Cast {
+                value: right_value,
+                to: right_to,
+            },
+        ) => left_to == right_to && expr_equivalent(left_value, right_value),
+        (
+            ExprKind::BinOp {
+                op: left_op,
+                lhs: left_lhs,
+                rhs: left_rhs,
+            },
+            ExprKind::BinOp {
+                op: right_op,
+                lhs: right_lhs,
+                rhs: right_rhs,
+            },
+        ) => {
+            left_op == right_op
+                && expr_equivalent(left_lhs, right_lhs)
+                && expr_equivalent(left_rhs, right_rhs)
+        }
+        (
+            ExprKind::UnOp {
+                op: left_op,
+                value: left_value,
+            },
+            ExprKind::UnOp {
+                op: right_op,
+                value: right_value,
+            },
+        ) => left_op == right_op && expr_equivalent(left_value, right_value),
+        (
+            ExprKind::InstanceOf {
+                value: left_value,
+                ty: left_ty,
+            },
+            ExprKind::InstanceOf {
+                value: right_value,
+                ty: right_ty,
+            },
+        ) => left_ty == right_ty && expr_equivalent(left_value, right_value),
+        (ExprKind::Length(left), ExprKind::Length(right)) => expr_equivalent(left, right),
+        (
+            ExprKind::Ternary {
+                cond: left_cond,
+                then_: left_then,
+                else_: left_else,
+            },
+            ExprKind::Ternary {
+                cond: right_cond,
+                then_: right_then,
+                else_: right_else,
+            },
+        ) => {
+            expr_equivalent(left_cond, right_cond)
+                && expr_equivalent(left_then, right_then)
+                && expr_equivalent(left_else, right_else)
+        }
+        _ => false,
+    }
+}
+
+fn expr_list_equivalent(left: &[Expr], right: &[Expr]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| expr_equivalent(left, right))
+}
+
+fn constant_equivalent(left: &Constant, right: &Constant) -> bool {
+    match (left, right) {
+        (Constant::Float(left), Constant::Float(right)) => left.to_bits() == right.to_bits(),
+        (Constant::Double(left), Constant::Double(right)) => left.to_bits() == right.to_bits(),
+        _ => left == right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::body::Body;
+    use crate::ir::table::{TypeTable, VarTable};
+    use crate::ir::unit::FieldDecl;
+    use crate::model::{FieldInfo, MethodDescriptor, MethodInfo};
+
+    fn class_ref(name: &str) -> ClassRef {
+        ClassRef::new(name)
+    }
+
+    fn field(name: &str, flags: AccessFlags) -> FieldDecl {
+        FieldDecl {
+            info: Arc::new(FieldInfo {
+                flags,
+                name: Arc::from(name),
+                desc: TypeRef::int(),
+                signature: None,
+                constant: None,
+            }),
+            init: None,
+        }
+    }
+
+    fn ctor(name: &str, desc: &str, body: Body, stub: Option<DiagCode>) -> MethodDecl {
+        MethodDecl {
+            id: crate::ir::unit::MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::PUBLIC,
+                name: Arc::from(name),
+                desc: MethodDescriptor::parse(desc).expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(body),
+            elided_params: 0,
+            enum_header: false,
+            stub,
+        }
+    }
+
+    fn class(fields: Vec<FieldDecl>, methods: Vec<MethodDecl>) -> ClassDecl {
+        ClassDecl {
+            name: class_ref("demo/T"),
+            flags: AccessFlags::PUBLIC,
+            super_: Some(class_ref("demo/Base")),
+            interfaces: Vec::new(),
+            signature: None,
+            fields,
+            methods,
+            static_init: None,
+            inner: Vec::new(),
+        }
+    }
+
+    fn unit(class: ClassDecl) -> Unit {
+        Unit {
+            package: Some(Arc::from("demo")),
+            root: class,
+            diags: Vec::new(),
+        }
+    }
+
+    fn body(stmts: Vec<Stmt>) -> Body {
+        Body {
+            root: Stmt::Seq(stmts),
+            types: TypeTable::default(),
+            vars: VarTable::default(),
+        }
+    }
+
+    fn local(slot: u16) -> Expr {
+        Expr::new(
+            ExprKind::Local(LocalId::new(slot, 0)),
+            crate::ir::table::TypeVarId(0),
+            0,
+        )
+    }
+
+    fn int_const(value: i32) -> Expr {
+        Expr::new(
+            ExprKind::Const(Constant::Int(value)),
+            crate::ir::table::TypeVarId(0),
+            0,
+        )
+    }
+
+    fn this_store(name: &str, value: Expr) -> Stmt {
+        Stmt::Assign {
+            op: None,
+            target: LValue::Field {
+                target: Some(local(0)),
+                owner: class_ref("demo/T"),
+                name: Arc::from(name),
+                desc: TypeRef::int(),
+                is_static: false,
+            },
+            value,
+        }
+    }
+
+    fn super_call(args: Vec<Expr>) -> Stmt {
+        Stmt::CtorCall {
+            target: CtorTarget::Super,
+            args,
+        }
+    }
+
+    fn this_call(args: Vec<Expr>) -> Stmt {
+        Stmt::CtorCall {
+            target: CtorTarget::This,
+            args,
+        }
+    }
+
+    fn method_of(id: u16, name: &str, desc: &str, body: Body) -> MethodDecl {
+        let mut method = ctor(name, desc, body, None);
+        method.id = crate::ir::unit::MethodId(id);
+        method
+    }
+
+    fn ret() -> Stmt {
+        Stmt::Return(None)
+    }
+
+    fn field_of(name: &str, flags: AccessFlags) -> FieldDecl {
+        field(name, flags)
+    }
+
+    #[test]
+    fn shared_prefix_is_promoted_and_the_rest_stays() {
+        let first = body(vec![
+            super_call(Vec::new()),
+            this_store("a", int_const(1)),
+            this_store("b", int_const(2)),
+            ret(),
+        ]);
+        let second = body(vec![
+            super_call(Vec::new()),
+            this_store("a", int_const(1)),
+            this_store("b", int_const(3)),
+            ret(),
+        ]);
+        let mut unit = unit(class(
+            vec![
+                field_of("a", AccessFlags::empty()),
+                field_of("b", AccessFlags::empty()),
+            ],
+            vec![
+                method_of(1, "<init>", "()V", first),
+                method_of(2, "<init>", "(I)V", second),
+            ],
+        ));
+        fold(&mut unit).expect("fold");
+
+        assert!(unit.root.fields[0].init.is_some(), "shared a is promoted");
+        assert!(unit.root.fields[1].init.is_none(), "b differs");
+        let Stmt::Seq(stmts) = &unit.root.methods[0].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        assert_eq!(stmts.len(), 3, "only the shared a=1 prefix is removed");
+        assert!(matches!(stmts[1], Stmt::Assign { .. }), "b=2 stays");
+        let Stmt::Seq(stmts) = &unit.root.methods[1].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        assert!(matches!(stmts[1], Stmt::Assign { .. }), "b=3 stays");
+    }
+
+    #[test]
+    fn parameter_dependent_store_stops_the_prefix() {
+        let mut first = body(vec![
+            super_call(Vec::new()),
+            this_store("a", local(1)),
+            this_store("b", int_const(2)),
+            ret(),
+        ]);
+        // The final field repair must not be involved; use plain fields.
+        let _ = &mut first;
+        let mut unit = unit(class(
+            vec![
+                field_of("a", AccessFlags::empty()),
+                field_of("b", AccessFlags::empty()),
+            ],
+            vec![method_of(0, "<init>", "(I)V", first)],
+        ));
+        fold(&mut unit).expect("fold");
+        assert!(unit.root.fields[0].init.is_none());
+        assert!(
+            unit.root.fields[1].init.is_none(),
+            "only a leading param-free run"
+        );
+    }
+
+    #[test]
+    fn initializer_with_a_parameter_is_not_promoted() {
+        let stmts = vec![super_call(Vec::new()), this_store("a", local(1)), ret()];
+        let mut unit = unit(class(
+            vec![field_of("a", AccessFlags::empty())],
+            vec![method_of(0, "<init>", "(I)V", body(stmts))],
+        ));
+        fold(&mut unit).expect("fold");
+        assert!(unit.root.fields[0].init.is_none());
+    }
+
+    #[test]
+    fn missing_blank_final_is_zero_filled_after_the_head() {
+        let stmts = vec![super_call(Vec::new()), ret()];
+        let mut unit = unit(class(
+            vec![field_of("f", AccessFlags::FINAL)],
+            vec![method_of(0, "<init>", "()V", body(stmts))],
+        ));
+        fold(&mut unit).expect("fold");
+        let Stmt::Seq(stmts) = &unit.root.methods[0].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        assert!(matches!(stmts[0], Stmt::CtorCall { .. }));
+        match &stmts[1] {
+            Stmt::Assign { value, .. } => {
+                assert!(matches!(value.kind, ExprKind::Const(Constant::Int(0))))
+            }
+            other => panic!("expected zero fill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blank_final_assigned_twice_makes_a_placeholder() {
+        let stmts = vec![
+            super_call(Vec::new()),
+            this_store("f", int_const(1)),
+            this_store("f", int_const(2)),
+            ret(),
+        ];
+        let mut unit = unit(class(
+            vec![field_of("f", AccessFlags::FINAL)],
+            vec![method_of(0, "<init>", "()V", body(stmts))],
+        ));
+        fold(&mut unit).expect("fold");
+        assert_eq!(unit.root.methods[0].stub, Some(DiagCode::Unrepresentable));
+        assert!(unit
+            .diags
+            .iter()
+            .any(|diag| diag.code == DiagCode::Unrepresentable && diag.stage == Stage::Inits));
+    }
+
+    #[test]
+    fn blank_final_assigned_below_the_top_level_makes_a_placeholder() {
+        let nested = Stmt::If {
+            cond: Expr::new(
+                ExprKind::Const(Constant::Boolean(true)),
+                crate::ir::table::TypeVarId(0),
+                0,
+            ),
+            then_: Box::new(this_store("f", int_const(1))),
+            else_: None,
+        };
+        let stmts = vec![super_call(Vec::new()), nested, ret()];
+        let mut unit = unit(class(
+            vec![field_of("f", AccessFlags::FINAL)],
+            vec![method_of(0, "<init>", "()V", body(stmts))],
+        ));
+        fold(&mut unit).expect("fold");
+        assert_eq!(unit.root.methods[0].stub, Some(DiagCode::Unrepresentable));
+    }
+
+    #[test]
+    fn initialized_final_must_not_be_reassigned() {
+        let stmts = vec![
+            super_call(Vec::new()),
+            this_store("f", int_const(1)),
+            this_store("f", int_const(2)),
+            ret(),
+        ];
+        let mut decl = field_of("f", AccessFlags::FINAL);
+        decl.init = Some(FieldInit {
+            expr: int_const(7),
+            types: Arc::new(TypeTable::default()),
+        });
+        let mut unit = unit(class(
+            vec![decl],
+            vec![method_of(0, "<init>", "()V", body(stmts))],
+        ));
+        fold(&mut unit).expect("fold");
+        assert_eq!(unit.root.methods[0].stub, Some(DiagCode::Unrepresentable));
+    }
+
+    #[test]
+    fn delegated_constructor_is_exempt_from_blank_final_coverage() {
+        let delegated = body(vec![this_call(Vec::new()), ret()]);
+        let target = body(vec![super_call(Vec::new()), ret()]);
+        let mut unit = unit(class(
+            vec![field_of("f", AccessFlags::FINAL)],
+            vec![
+                method_of(0, "<init>", "()V", delegated),
+                method_of(1, "<init>", "(I)V", target),
+            ],
+        ));
+        fold(&mut unit).expect("fold");
+        let Stmt::Seq(stmts) = &unit.root.methods[0].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        assert!(matches!(
+            stmts[0],
+            Stmt::CtorCall {
+                target: CtorTarget::This,
+                ..
+            }
+        ));
+        assert_eq!(stmts.len(), 2, "no fill in the delegated constructor");
+    }
+
+    #[test]
+    fn simple_enum_drops_the_head() {
+        let mut target = method_of(
+            0,
+            "<init>",
+            "(Ljava/lang/String;I)V",
+            body(vec![super_call(vec![local(1), local(2)]), ret()]),
+        );
+        target.enum_header = true;
+        target.elided_params = 2;
+        let mut delegated = method_of(
+            1,
+            "<init>",
+            "(Ljava/lang/String;II)V",
+            body(vec![this_call(vec![local(1), local(2), local(3)]), ret()]),
+        );
+        delegated.enum_header = true;
+        delegated.elided_params = 2;
+        let mut decl = class(vec![], vec![target, delegated]);
+        decl.flags = AccessFlags::PUBLIC | AccessFlags::FINAL | AccessFlags::ENUM;
+        decl.super_ = Some(class_ref("java/lang/Enum"));
+        let mut unit = unit(decl);
+        fold(&mut unit).expect("fold");
+        let Stmt::Seq(stmts) = &unit.root.methods[0].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        assert!(matches!(stmts[0], Stmt::Return(None)), "super head removed");
+        let Stmt::Seq(stmts) = &unit.root.methods[1].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        match &stmts[0] {
+            Stmt::CtorCall { args, .. } => {
+                assert_eq!(args.len(), 1, "only the source argument stays");
+            }
+            other => panic!("expected this(...), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn complex_enum_replaces_super_arguments_with_empty_super() {
+        let mut decl = class(
+            vec![],
+            vec![method_of(
+                0,
+                "<init>",
+                "(Ljava/lang/String;II)V",
+                body(vec![super_call(vec![local(1), local(2)]), ret()]),
+            )],
+        );
+        decl.flags = AccessFlags::PUBLIC | AccessFlags::FINAL | AccessFlags::ENUM;
+        decl.super_ = Some(class_ref("java/lang/Enum"));
+        let mut unit = unit(decl);
+        fold(&mut unit).expect("fold");
+        let Stmt::Seq(stmts) = &unit.root.methods[0].body.as_ref().expect("body").root else {
+            panic!("seq")
+        };
+        match &stmts[0] {
+            Stmt::CtorCall {
+                target: CtorTarget::Super,
+                args,
+            } => assert!(args.is_empty()),
+            other => panic!("expected super(), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn complex_enum_enum_api_call_becomes_a_placeholder() {
+        let ordinal = Expr::new(
+            ExprKind::Invoke {
+                kind: crate::ir::InvokeKind::Virtual,
+                owner: class_ref("demo/T"),
+                name: Arc::from("ordinal"),
+                desc: MethodDescriptor::parse("()I").expect("descriptor"),
+                args: vec![local(0)],
+            },
+            crate::ir::table::TypeVarId(0),
+            0,
+        );
+        let mut decl = class(
+            vec![],
+            vec![
+                method_of(
+                    0,
+                    "<init>",
+                    "(Ljava/lang/String;II)V",
+                    body(vec![super_call(vec![local(1), local(2)]), ret()]),
+                ),
+                method_of(1, "rank", "()I", body(vec![Stmt::Return(Some(ordinal))])),
+            ],
+        );
+        decl.flags = AccessFlags::PUBLIC | AccessFlags::FINAL | AccessFlags::ENUM;
+        decl.super_ = Some(class_ref("java/lang/Enum"));
+        let mut unit = unit(decl);
+        fold(&mut unit).expect("fold");
+        assert_eq!(unit.root.methods[1].stub, Some(DiagCode::Unrepresentable));
+    }
+
+    #[test]
+    fn missing_constructor_head_is_class_level() {
+        let mut unit = unit(class(
+            vec![],
+            vec![method_of(0, "<init>", "()V", body(vec![ret()]))],
+        ));
+        let error = fold(&mut unit).expect_err("missing head");
+        assert_eq!(error.code, DiagCode::CtorUnrepresentable);
+    }
+
+    #[test]
+    fn object_constructor_may_omit_the_head() {
+        let mut decl = class(
+            vec![],
+            vec![method_of(0, "<init>", "()V", body(vec![ret()]))],
+        );
+        decl.super_ = None;
+        let mut unit = unit(decl);
+        fold(&mut unit).expect("Object has no head");
+    }
 }

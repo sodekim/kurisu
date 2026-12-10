@@ -1,0 +1,17 @@
+body total () -> int access=-
+  seq
+    decl x1.0 : int
+      binop add  ty=int  bci=13
+        binop add  ty=int  bci=8
+          fieldget virtual demo.CtorChain.base : int  ty=int  bci=1
+            local x0.0  ty=demo.CtorChain  bci=0
+          fieldget virtual demo.CtorChain.shared : int  ty=int  bci=5
+            local x0.0  ty=demo.CtorChain  bci=4
+        fieldget virtual demo.CtorChain.value : int  ty=int  bci=10
+          local x0.0  ty=demo.CtorChain  bci=9
+    return
+      binop add  ty=int  bci=21
+        local x1.0  ty=int  bci=13
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=18
+          fieldget virtual demo.CtorChain.name : java.lang.String  ty=java.lang.String  bci=15
+            local x0.0  ty=demo.CtorChain  bci=14

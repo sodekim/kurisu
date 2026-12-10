@@ -122,10 +122,11 @@ fn t0_fixtures() {
 fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &Path, bin: &str) {
     let source = fixtures.join(&case.src);
     let classes = work.join("classes");
+    let deps = work.join("deps");
     let recompiled = work.join("recompiled");
     let decoded = work.join("decoded");
     let decoded_again = work.join("decoded-again");
-    for dir in [&classes, &recompiled, &decoded, &decoded_again] {
+    for dir in [&classes, &deps, &recompiled, &decoded, &decoded_again] {
         fs::create_dir_all(dir).unwrap_or_else(|error| {
             panic!("{}: cannot create {}: {error}", case.name, dir.display())
         });
@@ -144,6 +145,10 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 
     let main = case.main.as_deref().unwrap_or_default();
+    // The recompile classpath holds every class outside the input unit:
+    // `Root.class` and `Root$*.class` would duplicate the generated sources.
+    copy_dependencies(&classes, &deps, main, &case.name);
+    let classpath = join_classpath(&[recompiled.clone(), deps.clone()]);
     let original = run_java(java, &classes, main);
     let expected = fs::read_to_string(fixtures.join(case.stdout.as_deref().unwrap_or_default()))
         .unwrap_or_else(|error| panic!("{}: cannot read expected stdout: {error}", case.name));
@@ -201,6 +206,8 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     let compile = Command::new(javac)
         .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-d"])
         .arg(&recompiled)
+        .args(["-cp"])
+        .arg(&deps)
         .arg(&generated)
         .output()
         .unwrap_or_else(|error| panic!("{}: cannot recompile: {error}", case.name));
@@ -212,7 +219,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         generated_text
     );
 
-    let decompiled = run_java(java, &recompiled, main);
+    let decompiled = run_java_paths(java, &classpath, main);
     assert_eq!(
         normalize(&original),
         normalize(&decompiled),
@@ -432,7 +439,60 @@ fn verify_jdk8(javac: &Path) {
     );
 }
 
+fn copy_dependencies(classes: &Path, deps: &Path, main: &str, case: &str) {
+    let root = main.replace('.', "/");
+    let mut pending = vec![classes.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("{case}: cannot read {}: {error}", dir.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|error| panic!("{case}: {error}"));
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("class") {
+                continue;
+            }
+            let relative = path.strip_prefix(classes).unwrap_or_else(|_| {
+                panic!("{case}: {} escaped {}", path.display(), classes.display())
+            });
+            let stem = relative.with_extension("");
+            let stem = stem.to_string_lossy().replace('\\', "/");
+            if stem == root
+                || stem
+                    .strip_prefix(&root)
+                    .is_some_and(|rest| rest.starts_with('$'))
+            {
+                continue;
+            }
+            let target = deps.join(relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).unwrap_or_else(|error| {
+                    panic!("{case}: cannot create {}: {error}", parent.display())
+                });
+            }
+            fs::copy(&path, &target).unwrap_or_else(|error| {
+                panic!(
+                    "{case}: cannot copy {} to {}: {error}",
+                    path.display(),
+                    target.display()
+                )
+            });
+        }
+    }
+}
+
+fn join_classpath(paths: &[PathBuf]) -> std::ffi::OsString {
+    env::join_paths(paths).expect("classpath entries")
+}
+
 fn run_java(java: &Path, classpath: &Path, main: &str) -> String {
+    run_java_paths(java, classpath.as_os_str(), main)
+}
+
+fn run_java_paths(java: &Path, classpath: &std::ffi::OsStr, main: &str) -> String {
     let output: Output = Command::new(java)
         .arg("-cp")
         .arg(classpath)

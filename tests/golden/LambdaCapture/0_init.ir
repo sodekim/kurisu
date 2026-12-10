@@ -1,0 +1,7 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.LambdaCapture.base : int
+      local x0.0  ty=demo.LambdaCapture  bci=4
+      local x1.0  ty=int  bci=5
+    return

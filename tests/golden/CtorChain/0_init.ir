@@ -1,0 +1,14 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+      const 1  ty=int  bci=1
+    assign field virtual demo.CtorChain.shared : int
+      local x0.0  ty=demo.CtorChain  bci=5
+      const 5  ty=int  bci=6
+    assign field virtual demo.CtorChain.name : java.lang.String
+      local x0.0  ty=demo.CtorChain  bci=10
+      const "seed"  ty=java.lang.String  bci=11
+    assign field virtual demo.CtorChain.value : int
+      local x0.0  ty=demo.CtorChain  bci=16
+      const 10  ty=int  bci=17
+    return

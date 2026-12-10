@@ -1,0 +1,11 @@
+body nonCapturing () -> java.lang.Runnable access=-
+  seq
+    return
+      lambda params=[]  ty=java.lang.Runnable  bci=0
+      body
+        seq
+          expr
+            invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=5
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+              const 101  ty=int  bci=3
+          return

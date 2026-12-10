@@ -463,7 +463,7 @@ fn replace_next(expr: &Expr, iterator: LocalId) -> Option<(crate::ir::table::Typ
             (
                 changed,
                 ExprKind::Invoke {
-                    kind: *kind,
+                    kind: kind.clone(),
                     owner: owner.clone(),
                     name: name.clone(),
                     desc: desc.clone(),
@@ -574,6 +574,9 @@ fn replace_next(expr: &Expr, iterator: LocalId) -> Option<(crate::ir::table::Typ
                 )
             }
         }
+        // A lambda body is finished IR-B and method-reference receivers are
+        // creation-point values; neither is rewritten by loop shaping.
+        ExprKind::Lambda { .. } | ExprKind::MethodRef { .. } => return None,
         ExprKind::UnOp { op, value } => {
             let (changed, value) = replace_next(value, iterator)?;
             (
@@ -760,6 +763,12 @@ fn expr_reads(expr: &Expr, local: LocalId) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_reads(cond, local) || expr_reads(then_, local) || expr_reads(else_, local)
         }
+        ExprKind::Lambda { captures, .. } => {
+            captures.iter().any(|capture| expr_reads(capture, local))
+        }
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_reads(receiver, local)),
     }
 }
 

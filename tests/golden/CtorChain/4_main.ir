@@ -1,0 +1,81 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.CtorChain
+      invoke special demo.CtorChain.<init>() -> void  ty=demo.CtorChain  bci=4
+        new demo.CtorChain  ty=demo.CtorChain  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=15
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+        fieldget virtual demo.CtorChain.base : int  ty=int  bci=12
+          local x1.0  ty=demo.CtorChain  bci=11
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=25
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=18
+        fieldget virtual demo.CtorChain.shared : int  ty=int  bci=22
+          local x1.0  ty=demo.CtorChain  bci=21
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=35
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=28
+        fieldget virtual demo.CtorChain.name : java.lang.String  ty=java.lang.String  bci=32
+          local x1.0  ty=demo.CtorChain  bci=31
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=45
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=38
+        fieldget virtual demo.CtorChain.value : int  ty=int  bci=42
+          local x1.0  ty=demo.CtorChain  bci=41
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=48
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=55
+        local x4.0  ty=java.io.PrintStream  bci=48
+        invoke virtual demo.CtorChain.total() -> int  ty=int  bci=52
+          local x1.0  ty=demo.CtorChain  bci=51
+    decl x2.0 : demo.CtorChain
+      invoke special demo.CtorChain.<init>(int) -> void  ty=demo.CtorChain  bci=63
+        new demo.CtorChain  ty=demo.CtorChain  bci=58
+        const 3  ty=int  bci=62
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=74
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=67
+        fieldget virtual demo.CtorChain.base : int  ty=int  bci=71
+          local x2.0  ty=demo.CtorChain  bci=70
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=84
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=77
+        fieldget virtual demo.CtorChain.value : int  ty=int  bci=81
+          local x2.0  ty=demo.CtorChain  bci=80
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=87
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=94
+        local x5.0  ty=java.io.PrintStream  bci=87
+        invoke virtual demo.CtorChain.total() -> int  ty=int  bci=91
+          local x2.0  ty=demo.CtorChain  bci=90
+    decl x3.0 : demo.CtorChain
+      invoke special demo.CtorChain.<init>(int, java.lang.String) -> void  ty=demo.CtorChain  bci=104
+        new demo.CtorChain  ty=demo.CtorChain  bci=97
+        const 4  ty=int  bci=101
+        const "tag"  ty=java.lang.String  bci=102
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=115
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=108
+        fieldget virtual demo.CtorChain.base : int  ty=int  bci=112
+          local x3.0  ty=demo.CtorChain  bci=111
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=125
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=118
+        fieldget virtual demo.CtorChain.name : java.lang.String  ty=java.lang.String  bci=122
+          local x3.0  ty=demo.CtorChain  bci=121
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=135
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=128
+        fieldget virtual demo.CtorChain.value : int  ty=int  bci=132
+          local x3.0  ty=demo.CtorChain  bci=131
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=138
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=145
+        local x6.0  ty=java.io.PrintStream  bci=138
+        invoke virtual demo.CtorChain.total() -> int  ty=int  bci=142
+          local x3.0  ty=demo.CtorChain  bci=141
+    return

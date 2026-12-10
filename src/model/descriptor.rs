@@ -130,6 +130,9 @@ pub(crate) enum TypeRef {
     Class(ClassRef),
     /// Element type plus rank; `Array(int, 2)` is `int[][]`.
     Array(Box<TypeRef>, u8),
+    /// Print-only intersection type (`(Runnable & Serializable)`), used by the
+    /// lambda marker cast. Never enters the solver lattice (ADR 0008 §9).
+    Intersection(Vec<TypeRef>),
     /// Only appears before type resolution; never printed by `emit`.
     Unknown,
 }
@@ -201,6 +204,11 @@ impl TypeRef {
                 }
                 name
             }
+            TypeRef::Intersection(parts) => parts
+                .iter()
+                .map(TypeRef::source_name)
+                .collect::<Vec<_>>()
+                .join(" & "),
             TypeRef::Unknown => "?".to_string(),
         }
     }
@@ -217,6 +225,10 @@ impl TypeRef {
                 out.push_str(&elem.to_descriptor());
                 out
             }
+            TypeRef::Intersection(parts) => parts
+                .first()
+                .map(TypeRef::to_descriptor)
+                .unwrap_or_else(|| "?".to_string()),
             TypeRef::Unknown => "?".to_string(),
         }
     }

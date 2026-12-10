@@ -1,0 +1,93 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.FieldInitFinal
+      invoke special demo.FieldInitFinal.<init>() -> void  ty=demo.FieldInitFinal  bci=4
+        new demo.FieldInitFinal  ty=demo.FieldInitFinal  bci=0
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    decl x5.0 : java.lang.Class
+      invoke virtual java.lang.Object.getClass() -> java.lang.Class  ty=java.lang.Class  bci=12
+        local x1.0  ty=demo.FieldInitFinal  bci=11
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=18
+        local x4.0  ty=java.io.PrintStream  bci=8
+        const 7  ty=int  bci=16
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=28
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=21
+        fieldget virtual demo.FieldInitFinal.a : int  ty=int  bci=25
+          local x1.0  ty=demo.FieldInitFinal  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=38
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=31
+        fieldget virtual demo.FieldInitFinal.label : java.lang.String  ty=java.lang.String  bci=35
+          local x1.0  ty=demo.FieldInitFinal  bci=34
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=48
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=41
+        fieldget virtual demo.FieldInitFinal.tag : java.lang.String  ty=java.lang.String  bci=45
+          local x1.0  ty=demo.FieldInitFinal  bci=44
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=58
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=51
+        fieldget virtual demo.FieldInitFinal.computed : int  ty=int  bci=55
+          local x1.0  ty=demo.FieldInitFinal  bci=54
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=68
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=61
+        fieldget virtual demo.FieldInitFinal.partial : int  ty=int  bci=65
+          local x1.0  ty=demo.FieldInitFinal  bci=64
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=71
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=78
+        local x6.0  ty=java.io.PrintStream  bci=71
+        invoke virtual demo.FieldInitFinal.total() -> int  ty=int  bci=75
+          local x1.0  ty=demo.FieldInitFinal  bci=74
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=87
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=81
+        fieldget static demo.FieldInitFinal.created : int  ty=int  bci=84
+    decl x2.0 : demo.FieldInitFinal
+      invoke special demo.FieldInitFinal.<init>(int) -> void  ty=demo.FieldInitFinal  bci=96
+        new demo.FieldInitFinal  ty=demo.FieldInitFinal  bci=90
+        const 11  ty=int  bci=94
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=107
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=100
+        fieldget virtual demo.FieldInitFinal.partial : int  ty=int  bci=104
+          local x2.0  ty=demo.FieldInitFinal  bci=103
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=110
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=117
+        local x7.0  ty=java.io.PrintStream  bci=110
+        invoke virtual demo.FieldInitFinal.total() -> int  ty=int  bci=114
+          local x2.0  ty=demo.FieldInitFinal  bci=113
+    decl x3.0 : demo.FieldInitFinal
+      invoke special demo.FieldInitFinal.<init>(int, int) -> void  ty=demo.FieldInitFinal  bci=128
+        new demo.FieldInitFinal  ty=demo.FieldInitFinal  bci=120
+        const 13  ty=int  bci=124
+        const 17  ty=int  bci=126
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=139
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=132
+        fieldget virtual demo.FieldInitFinal.tag : java.lang.String  ty=java.lang.String  bci=136
+          local x3.0  ty=demo.FieldInitFinal  bci=135
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=149
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=142
+        fieldget virtual demo.FieldInitFinal.partial : int  ty=int  bci=146
+          local x3.0  ty=demo.FieldInitFinal  bci=145
+    decl x8.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=152
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=159
+        local x8.0  ty=java.io.PrintStream  bci=152
+        invoke virtual demo.FieldInitFinal.total() -> int  ty=int  bci=156
+          local x3.0  ty=demo.FieldInitFinal  bci=155
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=168
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=162
+        fieldget static demo.FieldInitFinal.created : int  ty=int  bci=165
+    return

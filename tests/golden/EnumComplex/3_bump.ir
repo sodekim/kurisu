@@ -1,0 +1,5 @@
+body bump () -> void access=static
+  seq
+    assign field static demo.EnumComplex.touched : int op=add
+      const 1  ty=int  bci=3
+    return

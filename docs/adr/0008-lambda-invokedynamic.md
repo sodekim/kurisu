@@ -219,6 +219,17 @@ bootstrap invokestatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lan
 
 `MethodHandle` / `MethodType` 常量只作为 bootstrap 实参被消费；它们出现在**源码位置**（`LDC`）时 Java 8 源码写不出来 → 方法级 `Unrepresentable`。
 
+## 实现注记（ticket #34）
+
+- **第 2 档（匿名类回退）在 v0.1 未实现**：识别层仍只允许它在「`FLAG_BRIDGES` 的某个 bridge 与 `instantiatedMethodType` 形状不相容」时触发，但这种调用点直接落到第 3 档 `Unrepresentable`（4），不输出猜测形态。javac 8 实测从不产出 `FLAG_BRIDGES`，所以 T0 的 Java 8 输入不受影响；显式等价层留给后续版本。
+- 补充三处**加法式**形状，嵌套 body 保持自包含、捕获值留在外层类型空间：
+  - `LambdaBody.markers` / `MethodRefInfo.markers` 承接 `FLAG_MARKERS`，`convert` 只把它变成 `TypeRef::Intersection` 的打印 cast；
+  - `ExprKind::Lambda.captures` 存外层表达式，`emit` 按「嵌套 body 里非 SAM 的 `is_this`/`is_param` 局部（slot 升序）」逐位替换；物化（一次性合成临时变量）只在外层发生，体内不写前奏赋值；
+  - `InvokeKind::Dynamic.bootstrap` 装箱，仅为控制 `ExprKind`/`Stmt` 尺寸。
+- javac 8 把 `(Runnable & Serializable) () -> ...` 编成 indy 返回 `Runnable` + `checkcast Serializable`；`convert` 把「直接 cast 一个 lambda/方法引用」的两步折成一个 `(Runnable & Serializable)` 交集 cast，避免输出把 lambda 目标类型写成非函数式接口。
+- `$deserializeLambda$` 的丢弃诊断由驱动在方法表扫描时记 `SugarDiverged`（warn），`prepare` 仍按 `ACC_SYNTHETIC` 过滤。
+- `super::m`：javac 8 实测把它编成合成 `lambda$...` 方法而不是直接 `invokespecial` 引用，因此 V0.1 的 `Super` 形态在 javac 8 输入上通常走 lambda 路径（输出 `() -> super.m()`）；`Super` 判定仍按 §5 的表保留给直接 `invokespecial` 调用点。
+
 ## 与契约的差异
 
 `src/ir/CONTRACT.md` 与 `src/emit/CONTRACT.md` 需要下列 8 处改动（`#13` 的施工清单）：

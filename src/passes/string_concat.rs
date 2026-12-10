@@ -379,6 +379,13 @@ fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_uses(cond, local) + expr_uses(then_, local) + expr_uses(else_, local)
         }
+        ExprKind::Lambda { captures, .. } => captures
+            .iter()
+            .map(|capture| expr_uses(capture, local))
+            .sum(),
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .map_or(0, |receiver| expr_uses(receiver, local)),
     };
     own + children
 }
@@ -540,6 +547,16 @@ fn visit_exprs(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
             visit_exprs(then_, visit);
             visit_exprs(else_, visit);
         }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                visit_exprs(capture, visit);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                visit_exprs(receiver, visit);
+            }
+        }
     }
 }
 
@@ -678,6 +695,12 @@ fn replace_tostring_expr(expr: &mut Expr, current: LocalId, replacement: &Expr) 
                 || replace_tostring_expr(then_, current, replacement)
                 || replace_tostring_expr(else_, current, replacement)
         }
+        ExprKind::Lambda { captures, .. } => captures
+            .iter_mut()
+            .any(|capture| replace_tostring_expr(capture, current, replacement)),
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_mut()
+            .is_some_and(|receiver| replace_tostring_expr(receiver, current, replacement)),
     }
 }
 

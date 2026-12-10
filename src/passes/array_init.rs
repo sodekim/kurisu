@@ -196,6 +196,12 @@ fn expr_reads(expr: &Expr, local: LocalId) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_reads(cond, local) || expr_reads(then_, local) || expr_reads(else_, local)
         }
+        ExprKind::Lambda { captures, .. } => {
+            captures.iter().any(|capture| expr_reads(capture, local))
+        }
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_reads(receiver, local)),
     }
 }
 

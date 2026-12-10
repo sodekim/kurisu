@@ -70,6 +70,13 @@ impl PassId {
     }
 }
 
+/// Name the locals of a constructor placeholder body. It never runs the full
+/// pipeline (there is no body to rewrite), but `emit` still needs a name for
+/// every head argument.
+pub(crate) fn name_stub(body: &mut Body, ctx: &dyn Ctx) {
+    names::run(body, ctx);
+}
+
 pub(crate) fn pipeline(
     body: &mut Body,
     ctx: &dyn Ctx,

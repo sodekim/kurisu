@@ -1,0 +1,12 @@
+body bump () -> int access=private
+  seq
+    decl x1.0 : int
+      binop add  ty=int  bci=6
+        fieldget virtual demo.LambdaCapture.count : int  ty=int  bci=2
+          local x0.0  ty=demo.LambdaCapture  bci=0
+        const 1  ty=int  bci=5
+    assign field virtual demo.LambdaCapture.count : int
+      local x0.0  ty=demo.LambdaCapture  bci=0
+      local x1.0  ty=int  bci=6
+    return
+      local x1.0  ty=int  bci=6

@@ -8,8 +8,9 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::cfg::{Cfg, Term};
 use crate::ir::region::{Region, RegionArena};
 use crate::ir::table::{TypeTable, TypeVarId};
+use crate::ir::value::MethodRefForm;
 use crate::ir::value::{CtorTarget, ValueArena, ValueOp};
-use crate::model::{AccessFlags, MethodInfo, TypeRef, UnOpKind};
+use crate::model::{AccessFlags, BootstrapArg, BootstrapRef, MethodInfo, TypeRef, UnOpKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -529,18 +530,23 @@ fn value_op_text(op: &ValueOp) -> String {
             owner,
             name,
             desc,
-        } => format!(
-            "invoke {} {}.{}({}) -> {}",
-            kind.dump_name(),
-            owner.source_name(),
-            name,
-            desc.params
-                .iter()
-                .map(TypeRef::source_name)
-                .collect::<Vec<_>>()
-                .join(", "),
-            desc.ret.source_name()
-        ),
+        } => match kind {
+            crate::ir::InvokeKind::Dynamic { bootstrap } => {
+                format!("invoke dynamic {}", bootstrap_text(bootstrap))
+            }
+            _ => format!(
+                "invoke {} {}.{}({}) -> {}",
+                kind.dump_name(),
+                owner.source_name(),
+                name,
+                desc.params
+                    .iter()
+                    .map(TypeRef::source_name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                desc.ret.source_name()
+            ),
+        },
         ValueOp::New(class) => format!("new {}", class.source_name()),
         ValueOp::Cast(ty) => format!("cast {}", ty.source_name()),
         ValueOp::BinOp(op) => format!("binop {}", op.dump_name()),
@@ -549,7 +555,62 @@ fn value_op_text(op: &ValueOp) -> String {
         ValueOp::Length => "length".to_string(),
         ValueOp::MonitorEnter => "monitor-enter".to_string(),
         ValueOp::MonitorExit => "monitor-exit".to_string(),
+        ValueOp::Lambda(lambda) => format!(
+            "lambda params=[{}]",
+            lambda
+                .params
+                .iter()
+                .map(|local| format!("x{}.{}", local.slot, local.version))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        ValueOp::MethodRef(info) => format!(
+            "methodref {} {}.{}({}) -> {}",
+            info.form.dump_name(),
+            info.owner.source_name(),
+            info.name,
+            info.desc
+                .params
+                .iter()
+                .map(TypeRef::source_name)
+                .collect::<Vec<_>>()
+                .join(", "),
+            info.desc.ret.source_name()
+        ),
         ValueOp::Phi(_) => "phi".to_string(),
+    }
+}
+
+fn bootstrap_text(bootstrap: &BootstrapRef) -> String {
+    let args = bootstrap
+        .args
+        .iter()
+        .map(bootstrap_arg_text)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "bootstrap invokestatic {}.{}{} args=[{}]",
+        bootstrap.owner.as_str(),
+        bootstrap.name,
+        bootstrap.desc,
+        args
+    )
+}
+
+fn bootstrap_arg_text(arg: &BootstrapArg) -> String {
+    match arg {
+        BootstrapArg::MethodType(desc) => format!("methodtype({desc})"),
+        BootstrapArg::MethodHandle(handle) => format!(
+            "methodhandle({} {}.{}{})",
+            handle.kind.dump_name(),
+            handle.owner.source_name(),
+            handle.name,
+            handle.desc
+        ),
+        BootstrapArg::Class(class) => format!("class {}", class.source_name()),
+        BootstrapArg::Int(value) => format!("int {value}"),
+        BootstrapArg::String(value) => format!("\"{value}\""),
+        BootstrapArg::Other => "other".to_string(),
     }
 }
 
@@ -1107,7 +1168,59 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
             dump_expr(out, body, then_, depth + 1);
             dump_expr(out, body, else_, depth + 1);
         }
+        ExprKind::Lambda {
+            params,
+            body: nested,
+            captures,
+        } => {
+            let params = params
+                .iter()
+                .map(|local| format!("x{}.{}", local.slot, local.version))
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = writeln!(
+                out,
+                "{indent}lambda params=[{params}]  ty={ty}  bci={}",
+                expr.bci
+            );
+            for capture in captures {
+                let _ = writeln!(out, "{indent}capture");
+                dump_expr(out, body, capture, depth + 1);
+            }
+            let _ = writeln!(out, "{indent}body");
+            dump_stmt(out, nested, &nested.root, depth + 1);
+        }
+        ExprKind::MethodRef {
+            form,
+            owner,
+            name,
+            desc,
+            receiver,
+        } => {
+            let _ = writeln!(
+                out,
+                "{indent}methodref {} {}.{}({}) -> {}  ty={}  bci={}",
+                method_ref_form(*form),
+                owner.source_name(),
+                name,
+                desc.params
+                    .iter()
+                    .map(TypeRef::source_name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                desc.ret.source_name(),
+                ty,
+                expr.bci
+            );
+            if let Some(receiver) = receiver {
+                dump_expr(out, body, receiver, depth + 1);
+            }
+        }
     }
+}
+
+fn method_ref_form(form: MethodRefForm) -> &'static str {
+    form.dump_name()
 }
 
 fn access_text(flags: AccessFlags) -> String {

@@ -9,11 +9,43 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str); 4] = [
-    ("FieldsStatics", "demo.FieldsStatics"),
-    ("StringsCesu8", "demo.StringsCesu8"),
-    ("TypesCasts", "demo.TypesCasts"),
-    ("ArraysVarargs", "demo.ArraysVarargs"),
+const CASES: [(&str, &str, &str, &str); 11] = [
+    (
+        "FieldsStatics",
+        "FieldsStatics",
+        "FieldsStatics",
+        "demo.FieldsStatics",
+    ),
+    (
+        "LambdaCapture",
+        "LambdaCapture",
+        "LambdaCapture",
+        "demo.LambdaCapture",
+    ),
+    ("MethodRefs", "MethodRefs", "MethodRefs", "demo.MethodRefs"),
+    (
+        "StringsCesu8",
+        "StringsCesu8",
+        "StringsCesu8",
+        "demo.StringsCesu8",
+    ),
+    ("TypesCasts", "TypesCasts", "TypesCasts", "demo.TypesCasts"),
+    (
+        "ArraysVarargs",
+        "ArraysVarargs",
+        "ArraysVarargs",
+        "demo.ArraysVarargs",
+    ),
+    ("CtorChain", "CtorChain", "CtorChain", "demo.CtorChain"),
+    (
+        "FieldInitFinal",
+        "FieldInitFinal",
+        "FieldInitFinal",
+        "demo.FieldInitFinal",
+    ),
+    ("Enum", "Enum", "Enum", "demo.Enum"),
+    ("EnumComplex", "Enum", "EnumComplex", "demo.EnumComplex"),
+    ("EnumEmpty", "Enum", "EnumEmpty", "demo.EnumEmpty"),
 ];
 
 const SWITCH: [(&str, &str); 2] = [
@@ -41,8 +73,8 @@ fn golden_body_and_source() {
     let work = root.join("target/golden");
     let _ = fs::remove_dir_all(&work);
 
-    for (name, main) in CASES {
-        let bytes = compile_fixture(&javac, &root, &work, name, main);
+    for (name, dir, source, main) in CASES {
+        let bytes = compile_fixture(&javac, &root, &work, name, dir, source, main);
         let golden = root.join("tests/golden").join(name);
 
         let source = decompile_with(&bytes, &Options::default())
@@ -145,7 +177,7 @@ fn branching_region_and_body_goldens() {
     let _ = fs::remove_dir_all(&work);
 
     for (name, main) in BRANCHING.into_iter().chain(LOOPING) {
-        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let bytes = compile_named_fixture(&javac, &root, &work, name, main);
         let golden = root.join("tests/golden").join(name);
 
         let output =
@@ -264,7 +296,7 @@ fn switch_region_body_and_source_goldens() {
     let _ = fs::remove_dir_all(&work);
 
     for (name, main) in SWITCH {
-        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let bytes = compile_named_fixture(&javac, &root, &work, name, main);
         let golden = root.join("tests/golden").join(name);
 
         let output =
@@ -389,11 +421,19 @@ fn switch_region_body_and_source_goldens() {
     }
 }
 
-fn compile_fixture(javac: &Path, root: &Path, work: &Path, name: &str, main: &str) -> Vec<u8> {
+fn compile_fixture(
+    javac: &Path,
+    root: &Path,
+    work: &Path,
+    name: &str,
+    dir: &str,
+    source: &str,
+    main: &str,
+) -> Vec<u8> {
     let source_path = root
         .join("tests/fixtures/java")
-        .join(name)
-        .join(format!("{name}.java"));
+        .join(dir)
+        .join(format!("{source}.java"));
     let classes = work.join(name).join("classes");
     fs::create_dir_all(&classes)
         .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", classes.display()));
@@ -410,6 +450,17 @@ fn compile_fixture(javac: &Path, root: &Path, work: &Path, name: &str, main: &st
     );
     let class_file = classes.join(main.replace('.', "/")).with_extension("class");
     fs::read(&class_file).unwrap_or_else(|error| panic!("{name}: cannot read class file: {error}"))
+}
+
+/// Fixtures whose source file is named after the fixture directory.
+fn compile_named_fixture(
+    javac: &Path,
+    root: &Path,
+    work: &Path,
+    name: &str,
+    main: &str,
+) -> Vec<u8> {
+    compile_fixture(javac, root, work, name, name, name, main)
 }
 
 fn dump_text(bytes: &[u8], options: &Options, name: &str) -> String {

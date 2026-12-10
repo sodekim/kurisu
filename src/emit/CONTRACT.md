@@ -235,6 +235,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
   - `name()` / `ordinal()` / `values()` / `valueOf()` 及其他 `Enum` 专有 API 的调用点所在方法降级为 `throw` + `Unrepresentable`；
   - 成员签名（字段/方法/接口）引用 `java.lang.Enum` 或 `Enum<...>` 时类级 `EmitFailed`；降级类自己的 `super_` 不输出，不算引用。
 - 降级后不再继承 `java.lang.Enum`，`name()`/`ordinal()`/`switch` 语义会丢；这是有意的可编译优先降级，语义由验证层记账。
+- 复杂枚举的 `$VALUES` 字段按 §3.1 规则 A 保留：`<clinit>` 仍引用它，删掉字段会让 `static {}` 指向不存在的成员。`values()`/`valueOf()` 仍丢弃，调用点按方法级 `Unrepresentable` 处理。
+- enum 构造器的 `Signature` 不含合成 `(String, int)` header（javac 只记录源码形参）；渲染时按 §5.3 打印 `elided_params` 之后的形参，复杂枚举的 header 形参回退描述符类型。
 
 ### 5.5 语句
 
@@ -273,7 +275,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
-| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])` 用表达式形态，其余用块形态 |
+| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])`/`Seq([Expr(e), Return(None)])` 用表达式形态，其余用块形态。`captures` 按位置替换嵌套 body 里被捕获的 `this`/形参局部；捕获表达式用外层 `TypeTable`/`VarTable` 渲染，体本身仍用嵌套 body 的表 |
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
 | `NewArray` | `new elem[dims...]`（见下） |
