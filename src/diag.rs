@@ -1073,6 +1073,14 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             let _ = writeln!(out, "{indent}monitor-exit");
             dump_expr(out, body, expr, depth + 1);
         }
+        Stmt::Synchronized {
+            lock,
+            body: sync_body,
+        } => {
+            let _ = writeln!(out, "{indent}synchronized");
+            dump_expr(out, body, lock, depth + 1);
+            dump_stmt(out, body, sync_body, depth + 1);
+        }
         Stmt::Return(expr) => {
             let _ = writeln!(out, "{indent}return");
             if let Some(expr) = expr {

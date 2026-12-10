@@ -47,9 +47,10 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 rewrite(default, stats);
             }
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
-            rewrite(body, stats)
-        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
         Stmt::For {
             init, update, body, ..
         } => {
@@ -202,9 +203,10 @@ fn simplify_seq(stmt: &mut Stmt) {
                 simplify_seq(default);
             }
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
-            simplify_seq(body)
-        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => simplify_seq(body),
         Stmt::For {
             init, update, body, ..
         } => {
@@ -226,6 +228,7 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
         Stmt::CtorCall { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_uses(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses(expr, local),
+        Stmt::Synchronized { lock, body } => expr_uses(lock, local) + local_uses(body, local),
         Stmt::If { cond, then_, else_ } => {
             expr_uses(cond, local)
                 + local_uses(then_, local)

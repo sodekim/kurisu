@@ -1,0 +1,14 @@
+body expressionLock () -> int access=-
+  seq
+    decl x3.0 : java.lang.Object
+      invoke special demo.SyncBlock.lockFor() -> java.lang.Object  ty=java.lang.Object  bci=1
+        local x0.0  ty=demo.SyncBlock  bci=0
+    synchronized
+      local x3.0  ty=java.lang.Object  bci=1
+      seq
+        assign field virtual demo.SyncBlock.n : int op=add
+          local x0.0  ty=demo.SyncBlock  bci=7
+          const 9  ty=int  bci=12
+    return
+      fieldget virtual demo.SyncBlock.n : int  ty=int  bci=29
+        local x0.0  ty=demo.SyncBlock  bci=28

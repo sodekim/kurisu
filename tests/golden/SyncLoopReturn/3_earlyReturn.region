@@ -1,0 +1,24 @@
+region earlyReturn (int) -> int access=-  regions=19 labels=0
+  seq
+    block b1
+    try entry=b2
+     body
+      seq
+        block b2
+        loop kind=while header=b3 follow=b8
+          seq
+            if b4 follow=-
+             then
+              seq
+                block b7
+                continue
+             else
+              seq
+                block b5
+                block b6
+        block b8
+        block b9
+     catch [any]:
+      seq
+        block b10
+        block b11

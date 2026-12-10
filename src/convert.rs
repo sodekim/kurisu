@@ -427,6 +427,10 @@ fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
             collect_expr_reads(expr, out)
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_reads(expr, out),
+        Stmt::Synchronized { lock, body } => {
+            collect_expr_reads(lock, out);
+            collect_reads(body, out);
+        }
         Stmt::If { cond, then_, else_ } => {
             collect_expr_reads(cond, out);
             collect_reads(then_, out);

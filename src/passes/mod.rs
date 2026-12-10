@@ -11,10 +11,11 @@ mod names;
 mod new_object;
 mod short_circuit;
 mod string_concat;
+mod synchronized;
 mod ternary;
 mod try_resources;
 
-use crate::diag::{DiagError, PassReport, PassStats};
+use crate::diag::{DiagError, PassReport};
 use crate::ir::Body;
 use crate::model::Ctx;
 
@@ -104,9 +105,7 @@ pub(crate) fn pipeline(
             PassId::LoopForm => loop_form::run(body, ctx),
             PassId::ArrayInit => array_init::run(body, ctx),
             PassId::CompoundAssign => compound_assign::run(body, ctx),
-            // Registered but owned by a later ticket (#31); a no-op is the
-            // honest shape until the corresponding pass is implemented.
-            PassId::Synchronized => PassStats::default(),
+            PassId::Synchronized => synchronized::run(body),
         };
         report.passes.push((pass.name(), stats));
         if Some(pass) == after {

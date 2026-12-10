@@ -1,0 +1,33 @@
+body classLock (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    synchronized
+      const demo.SyncLoopReturn.class  ty=java.lang.Class  bci=2
+      seq
+        decl x3.0 : int
+          const 0  ty=int  bci=7
+        while
+        cond
+          unop not  ty=boolean  bci=11
+            binop ge  ty=boolean  bci=11
+              local x3.0  ty=int  bci=9
+              local x0.0  ty=int  bci=10
+        body
+          seq
+            if
+              binop ne  ty=boolean  bci=16
+                local x3.0  ty=int  bci=14
+                const 2  ty=int  bci=15
+            then
+              seq
+                assign x1.0 op=add
+                  local x3.0  ty=int  bci=23
+                assign x3.0 op=add
+                  const 1  ty=int  bci=26
+                continue
+            else
+              seq
+                break
+    return
+      local x1.0  ty=int  bci=44

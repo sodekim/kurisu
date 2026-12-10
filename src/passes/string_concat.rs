@@ -45,9 +45,10 @@ fn rewrite(stmt: &mut Stmt, types: &TypeTable, vars: &VarTable, stats: &mut Pass
                 rewrite(default, types, vars, stats);
             }
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
-            rewrite(body, types, vars, stats)
-        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, types, vars, stats),
         Stmt::For {
             init, update, body, ..
         } => {
@@ -297,6 +298,7 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
         Stmt::CtorCall { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_uses(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses(expr, local),
+        Stmt::Synchronized { lock, body } => expr_uses(lock, local) + local_uses(body, local),
         Stmt::If { cond, then_, else_ } => {
             expr_uses(cond, local)
                 + local_uses(then_, local)
@@ -459,6 +461,10 @@ fn visit_stmt_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => visit_exprs(expr, visit),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_exprs(expr, visit),
+        Stmt::Synchronized { lock, body } => {
+            visit_exprs(lock, visit);
+            visit_stmt_exprs(body, visit);
+        }
         Stmt::If { cond, then_, else_ } => {
             visit_exprs(cond, visit);
             visit_stmt_exprs(then_, visit);
@@ -619,6 +625,10 @@ fn replace_tostring(stmt: &mut Stmt, current: LocalId, replacement: &Expr) -> bo
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             replace_tostring_expr(expr, current, replacement)
+        }
+        Stmt::Synchronized { lock, body } => {
+            replace_tostring_expr(lock, current, replacement)
+                || replace_tostring(body, current, replacement)
         }
         Stmt::If { cond, then_, else_ } => {
             replace_tostring_expr(cond, current, replacement)

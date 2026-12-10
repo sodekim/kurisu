@@ -42,9 +42,10 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 rewrite(default, stats);
             }
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
-            rewrite(body, stats)
-        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
         Stmt::For {
             init, update, body, ..
         } => {

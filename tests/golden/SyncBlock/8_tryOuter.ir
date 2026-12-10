@@ -1,0 +1,31 @@
+body tryOuter () -> int access=-
+  seq
+    try
+     body
+      seq
+        decl x5.0 : java.lang.Object
+          fieldget virtual demo.SyncBlock.lock : java.lang.Object  ty=java.lang.Object  bci=1
+            local x0.0  ty=demo.SyncBlock  bci=0
+        decl x1.0 : int
+        synchronized
+          local x5.0  ty=java.lang.Object  bci=1
+          seq
+            assign field virtual demo.SyncBlock.n : int
+              local x0.0  ty=demo.SyncBlock  bci=7
+              binop add  ty=int  bci=14
+                fieldget virtual demo.SyncBlock.n : int  ty=int  bci=9
+                  local x0.0  ty=demo.SyncBlock  bci=7
+                const 8  ty=int  bci=12
+            assign x1.0
+              fieldget virtual demo.SyncBlock.n : int  ty=int  bci=19
+                local x0.0  ty=demo.SyncBlock  bci=18
+        return
+          local x1.0  ty=int  bci=61
+     finally:
+      seq
+        assign field virtual demo.SyncBlock.n : int
+          local x0.0  ty=demo.SyncBlock  bci=48
+          binop add  ty=int  bci=54
+            fieldget virtual demo.SyncBlock.n : int  ty=int  bci=50
+              local x0.0  ty=demo.SyncBlock  bci=48
+            const 1  ty=int  bci=53

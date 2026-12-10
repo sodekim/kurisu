@@ -1,0 +1,9 @@
+body thisBlock () -> void access=-
+  seq
+    synchronized
+      local x0.0  ty=demo.SyncBlock  bci=0
+      seq
+        assign field virtual demo.SyncBlock.n : int op=add
+          local x0.0  ty=demo.SyncBlock  bci=4
+          const 2  ty=int  bci=9
+    return

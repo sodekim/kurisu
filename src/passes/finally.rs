@@ -96,6 +96,7 @@ fn fold_stmt(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
         | Stmt::Expr(_)
         | Stmt::MonitorEnter(_)
         | Stmt::MonitorExit(_)
+        | Stmt::Synchronized { .. }
         | Stmt::Break(_)
         | Stmt::Continue(_)
         | Stmt::Return(_)
@@ -135,6 +136,12 @@ fn try_fold(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
         return;
     }
     let clause = &catches[*any_position];
+    // The synchronized exit handler has exactly this shape
+    // (`monitorexit saved; throw t;`). Machine-code handlers have priority
+    // over user constructs (ADR 0009), so leave it for the synchronized pass.
+    if is_monitor_handler(clause) {
+        return;
+    }
     let Some(finally) = handler_finally(clause) else {
         stats.skipped = stats.skipped.saturating_add(1);
         return;
@@ -176,6 +183,22 @@ fn try_fold(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
     };
     stats.changed = true;
     stats.rewritten = stats.rewritten.saturating_add(1);
+}
+
+fn is_monitor_handler(clause: &Catch) -> bool {
+    let Stmt::Seq(items) = clause.body.as_ref() else {
+        return false;
+    };
+    matches!(
+        items.as_slice(),
+        [Stmt::MonitorExit(Expr {
+            kind: ExprKind::Local(_),
+            ..
+        }), Stmt::Throw(Expr {
+            kind: ExprKind::Local(thrown),
+            ..
+        })] if *thrown == clause.param
+    )
 }
 
 fn handler_finally(clause: &Catch) -> Option<Vec<Stmt>> {
@@ -1033,6 +1056,10 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId)) {
         Stmt::Labeled { body, .. } => visit_reads(body, visit),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_expr_reads(expr, visit),
+        Stmt::Synchronized { lock, body } => {
+            visit_expr_reads(lock, visit);
+            visit_reads(body, visit);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }

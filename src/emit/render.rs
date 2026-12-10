@@ -1387,6 +1387,38 @@ fn render_stmt(
             out.push(format!("{pad}}}"));
             Ok(())
         }
+        Stmt::Synchronized {
+            lock,
+            body: sync_body,
+        } => {
+            let lock = expr_text(
+                lock,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(lock.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}synchronized ({lock}) {{"));
+            render_stmt(
+                sync_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+            )?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
         Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
             Stage::Emit,
             DiagCode::SyncUnpaired,
@@ -1452,6 +1484,7 @@ fn stmt_completes(stmt: &Stmt) -> bool {
         // complete and the body or some clause to complete (an uncaught try
         // body with no clauses cannot complete normally, but a finally that
         // returns swallows that).
+        Stmt::Synchronized { body, .. } => stmt_completes(body),
         Stmt::Try {
             body,
             catches,

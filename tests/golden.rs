@@ -71,6 +71,11 @@ const LOOPING: [(&str, &str); 3] = [
     ("NestedLabeled", "demo.NestedLabeled"),
 ];
 
+const SYNC: [(&str, &str); 2] = [
+    ("SyncBlock", "demo.SyncBlock"),
+    ("SyncLoopReturn", "demo.SyncLoopReturn"),
+];
+
 const TRY: [(&str, &str); 4] = [
     ("TryCatch", "demo.TryCatch"),
     ("TryFinally", "demo.TryFinally"),
@@ -319,6 +324,27 @@ fn try_region_body_and_source_goldens() {
                 "TryResources: try-with-resources headers must be emitted: {text}"
             );
         }
+    });
+}
+
+/// Synchronized fixtures keep the full T1 surface: `region`, `body` and the
+/// emitted source, each byte-compared and each dump run twice for
+/// determinism. No fixture may fall back to a bare monitor or a placeholder.
+#[test]
+fn sync_region_body_and_source_goldens() {
+    full_surface_goldens("golden-sync", &SYNC, |name, text| {
+        assert!(
+            text.contains("synchronized ("),
+            "{name}: synchronized blocks must be emitted"
+        );
+        assert!(
+            !text.contains("monitorenter") && !text.contains("monitorexit"),
+            "{name}: bare monitor operations must not be emitted"
+        );
+        assert!(
+            !text.contains("kurisu: SyncUnpaired"),
+            "{name}: a paired block must not degrade"
+        );
     });
 }
 

@@ -32,7 +32,8 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
         | Stmt::DoWhile { body, .. }
         | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
-        | Stmt::Labeled { body, .. } => rewrite(body, stats),
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
         _ => {}
     }
 }
@@ -692,6 +693,7 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_reads(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_reads(expr, local),
+        Stmt::Synchronized { lock, body } => expr_reads(lock, local) || reads_local(body, local),
         Stmt::If { cond, then_, else_ } => {
             expr_reads(cond, local)
                 || reads_local(then_, local)

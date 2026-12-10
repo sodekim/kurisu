@@ -462,6 +462,10 @@ fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
         Stmt::Labeled { body, .. } => collect_stmt_refs(body, types, refs),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Empty | Stmt::Return(None) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_refs(expr, refs),
+        Stmt::Synchronized { lock, body } => {
+            collect_expr_refs(lock, refs);
+            collect_stmt_refs(body, types, refs);
+        }
         Stmt::Return(Some(expr)) => collect_expr_refs(expr, refs),
         Stmt::Throw(expr) => collect_expr_refs(expr, refs),
     }
@@ -1086,6 +1090,9 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
         Stmt::Labeled { body, .. } => stmt_uses_slot(body, slot),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses_slot(expr, slot),
+        Stmt::Synchronized { lock, body } => {
+            expr_uses_slot(lock, slot) || stmt_uses_slot(body, slot)
+        }
         Stmt::Return(Some(expr)) => expr_uses_slot(expr, slot),
         Stmt::Throw(expr) => expr_uses_slot(expr, slot),
         Stmt::Return(None) | Stmt::Empty => false,
@@ -1270,6 +1277,10 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             collect_expr_field_refs(expr, class, refs);
+        }
+        Stmt::Synchronized { lock, body } => {
+            collect_expr_field_refs(lock, class, refs);
+            collect_field_refs_in(body, class, refs);
         }
         Stmt::Return(Some(expr)) => collect_expr_field_refs(expr, class, refs),
         Stmt::Throw(expr) => collect_expr_field_refs(expr, class, refs),

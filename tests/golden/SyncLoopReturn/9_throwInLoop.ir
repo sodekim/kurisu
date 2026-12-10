@@ -1,0 +1,35 @@
+body throwInLoop (int) -> int access=-
+  seq
+    decl x5.0 : java.lang.Object
+      fieldget virtual demo.SyncLoopReturn.lock : java.lang.Object  ty=java.lang.Object  bci=1
+        local x0.0  ty=demo.SyncLoopReturn  bci=0
+    synchronized
+      local x5.0  ty=java.lang.Object  bci=1
+      seq
+        decl x3.0 : int
+          const 0  ty=int  bci=7
+        while
+        cond
+          unop not  ty=boolean  bci=11
+            binop ge  ty=boolean  bci=11
+              local x3.0  ty=int  bci=9
+              local x1.0  ty=int  bci=10
+        body
+          seq
+            if
+              binop ne  ty=boolean  bci=16
+                local x3.0  ty=int  bci=14
+                const 2  ty=int  bci=15
+            then
+              seq
+                assign x3.0 op=add
+                  const 1  ty=int  bci=29
+                continue
+            else
+              seq
+                throw
+                  invoke special java.lang.IllegalStateException.<init>(java.lang.String) -> void  ty=java.lang.IllegalStateException  bci=25
+                    new java.lang.IllegalStateException  ty=java.lang.IllegalStateException  bci=19
+                    const "boom"  ty=java.lang.String  bci=23
+    return
+      const -1  ty=int  bci=35
