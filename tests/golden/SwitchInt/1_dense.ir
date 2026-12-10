@@ -11,39 +11,39 @@ body dense (int) -> int access=static
     switch
       local x0.0  ty=int  bci=2
     case 0:
-      decl x1.1 : int
+      assign x1.0
         const 10  ty=int  bci=28
       decl x5.0 : int
-        local x1.1  ty=int  bci=31
+        local x1.0  ty=int  bci=31
       assign x8.0
         local x5.0  ty=int  bci=31
     case 1:
-      decl x1.2 : int
+      assign x1.0
         const 11  ty=int  bci=34
       decl x3.0 : int
-        local x1.2  ty=int  bci=36
+        local x1.0  ty=int  bci=36
       assign x4.0
         local x3.0  ty=int  bci=36
     case 2:
-      decl x1.3 : int
+      assign x1.0
         local x4.0  ty=int  bci=37
-      decl x1.4 : int
+      assign x1.0
         binop add  ty=int  bci=37
-          local x1.3  ty=int  bci=37
+          local x1.0  ty=int  bci=37
           const 2  ty=int  bci=37
       decl x6.0 : int
-        local x1.4  ty=int  bci=40
+        local x1.0  ty=int  bci=40
       assign x8.0
         local x6.0  ty=int  bci=40
     default:
       seq
-        decl x1.5 : int
+        assign x1.0
           const -1  ty=int  bci=43
         decl x7.0 : int
-          local x1.5  ty=int  bci=44
+          local x1.0  ty=int  bci=44
         assign x8.0
           local x7.0  ty=int  bci=44
-    decl x1.6 : int
+    assign x1.0
       local x8.0  ty=int  bci=45
     return
-      local x1.6  ty=int  bci=45
+      local x1.0  ty=int  bci=45

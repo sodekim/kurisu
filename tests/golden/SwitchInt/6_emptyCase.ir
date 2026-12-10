@@ -15,16 +15,16 @@ body emptyCase (int) -> int access=static
       assign x5.0
         local x3.0  ty=int  bci=28
     case 1:
-      decl x1.1 : int
+      assign x1.0
         const 1  ty=int  bci=31
       decl x4.0 : int
-        local x1.1  ty=int  bci=33
+        local x1.0  ty=int  bci=33
       assign x5.0
         local x4.0  ty=int  bci=33
     case 2:
-    decl x1.2 : int
+    assign x1.0
       local x5.0  ty=int  bci=36
     return
       binop add  ty=int  bci=38
-        local x1.2  ty=int  bci=36
+        local x1.0  ty=int  bci=36
         const 2  ty=int  bci=37

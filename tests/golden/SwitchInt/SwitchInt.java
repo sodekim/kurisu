@@ -14,27 +14,27 @@ public class SwitchInt {
         t3 = t0;
         switch (x) {
             case 0:
-                int r_2 = 10;
-                int t1 = r_2;
+                r = 10;
+                int t1 = r;
                 t6 = t1;
                 break;
             case 1:
-                int r_3 = 11;
-                int t2 = r_3;
+                r = 11;
+                int t2 = r;
                 t3 = t2;
             case 2:
-                int r_4 = t3;
-                int r_5 = r_4 + 2;
-                int t4 = r_5;
+                r = t3;
+                r = r + 2;
+                int t4 = r;
                 t6 = t4;
                 break;
             default:
-                int r_6 = -1;
-                int t5 = r_6;
+                r = -1;
+                int t5 = r;
                 t6 = t5;
         }
-        int r_7 = t6;
-        return r_7;
+        r = t6;
+        return r;
     }
 
     static int shared(int x) {
@@ -82,18 +82,18 @@ public class SwitchInt {
         t3 = t0;
         switch (x) {
             case 1:
-                int r_2 = 1;
-                int t1 = r_2;
+                r = 1;
+                int t1 = r;
                 t3 = t1;
                 break;
             case 2:
-                int r_3 = 2;
-                int t2 = r_3;
+                r = 2;
+                int t2 = r;
                 t3 = t2;
                 break;
         }
-        int r_4 = t3;
-        return r_4;
+        r = t3;
+        return r;
     }
 
     static int emptyCase(int x) {
@@ -107,15 +107,15 @@ public class SwitchInt {
                 t3 = t1;
                 break;
             case 1:
-                int r_2 = 1;
-                int t2 = r_2;
+                r = 1;
+                int t2 = r;
                 t3 = t2;
                 break;
             case 2:
                 break;
         }
-        int r_3 = t3;
-        return r_3 + 2;
+        r = t3;
+        return r + 2;
     }
 
     static int defaultChain(int x) {
@@ -126,23 +126,23 @@ public class SwitchInt {
         t2 = t0;
         switch (x) {
             case 0:
-                int r_2 = 1;
-                int t1 = r_2;
+                r = 1;
+                int t1 = r;
                 t2 = t1;
             default:
-                int r_3 = t2;
-                int r_4 = r_3 + 5;
-                int t3 = r_4;
+                r = t2;
+                r = r + 5;
+                int t3 = r;
                 t5 = t3;
                 break;
             case 3:
-                int r_5 = 9;
-                int t4 = r_5;
+                r = 9;
+                int t4 = r;
                 t5 = t4;
                 break;
         }
-        int r_6 = t5;
-        return r_6;
+        r = t5;
+        return r;
     }
 
     static int defaultShared(int x) {

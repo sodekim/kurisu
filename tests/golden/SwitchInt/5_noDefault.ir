@@ -10,20 +10,20 @@ body noDefault (int) -> int access=static
     switch
       local x0.0  ty=int  bci=2
     case 1:
-      decl x1.1 : int
+      assign x1.0
         const 1  ty=int  bci=28
       decl x3.0 : int
-        local x1.1  ty=int  bci=30
+        local x1.0  ty=int  bci=30
       assign x5.0
         local x3.0  ty=int  bci=30
     case 2:
-      decl x1.2 : int
+      assign x1.0
         const 2  ty=int  bci=33
       decl x4.0 : int
-        local x1.2  ty=int  bci=34
+        local x1.0  ty=int  bci=34
       assign x5.0
         local x4.0  ty=int  bci=34
-    decl x1.3 : int
+    assign x1.0
       local x5.0  ty=int  bci=35
     return
-      local x1.3  ty=int  bci=35
+      local x1.0  ty=int  bci=35

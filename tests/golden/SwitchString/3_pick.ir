@@ -62,20 +62,20 @@ body pick (java.lang.String) -> java.lang.String access=static
     switch
       local x3.3  ty=int  bci=61
     case 0:
-      decl x1.1 : java.lang.String
+      assign x1.0
         const "ex"  ty=java.lang.String  bci=88
       decl x11.0 : java.lang.String
-        local x1.1  ty=java.lang.String  bci=91
+        local x1.0  ty=java.lang.String  bci=91
       assign x13.0
         local x11.0  ty=java.lang.String  bci=91
     case 1:
-      decl x1.2 : java.lang.String
+      assign x1.0
         const "why"  ty=java.lang.String  bci=94
       decl x12.0 : java.lang.String
-        local x1.2  ty=java.lang.String  bci=96
+        local x1.0  ty=java.lang.String  bci=96
       assign x13.0
         local x12.0  ty=java.lang.String  bci=96
-    decl x1.3 : java.lang.String
+    assign x1.0
       local x13.0  ty=java.lang.String  bci=97
     return
-      local x1.3  ty=java.lang.String  bci=97
+      local x1.0  ty=java.lang.String  bci=97

@@ -101,46 +101,46 @@ body nameLength (java.lang.String) -> int access=static
     switch
       local x3.5  ty=int  bci=105
     case 0:
-      decl x1.1 : int
+      assign x1.0
         const 0  ty=int  bci=136
       decl x17.0 : int
-        local x1.1  ty=int  bci=138
+        local x1.0  ty=int  bci=138
       assign x21.0
         local x17.0  ty=int  bci=138
     case 1:
-      decl x1.2 : int
+      assign x1.0
         const 2  ty=int  bci=141
       decl x18.0 : int
-        local x1.2  ty=int  bci=143
+        local x1.0  ty=int  bci=143
       assign x21.0
         local x18.0  ty=int  bci=143
     case 2:
-      decl x1.3 : int
+      assign x1.0
         const 3  ty=int  bci=146
       decl x15.0 : int
-        local x1.3  ty=int  bci=147
+        local x1.0  ty=int  bci=147
       assign x16.0
         local x15.0  ty=int  bci=147
     case 3:
-      decl x1.4 : int
+      assign x1.0
         local x16.0  ty=int  bci=148
-      decl x1.5 : int
+      assign x1.0
         binop add  ty=int  bci=148
-          local x1.4  ty=int  bci=148
+          local x1.0  ty=int  bci=148
           const 4  ty=int  bci=148
       decl x19.0 : int
-        local x1.5  ty=int  bci=151
+        local x1.0  ty=int  bci=151
       assign x21.0
         local x19.0  ty=int  bci=151
     default:
       seq
-        decl x1.6 : int
+        assign x1.0
           const -1  ty=int  bci=154
         decl x20.0 : int
-          local x1.6  ty=int  bci=155
+          local x1.0  ty=int  bci=155
         assign x21.0
           local x20.0  ty=int  bci=155
-    decl x1.7 : int
+    assign x1.0
       local x21.0  ty=int  bci=156
     return
-      local x1.7  ty=int  bci=156
+      local x1.0  ty=int  bci=156
