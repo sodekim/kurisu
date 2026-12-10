@@ -10,6 +10,8 @@ use std::process::{Command, Output};
 use kurisu::PassId;
 use serde::Deserialize;
 
+mod support;
+
 #[derive(Deserialize)]
 struct Manifest {
     schema: u32,
@@ -31,9 +33,9 @@ struct Case {
 
 #[test]
 fn t0_fixtures() {
-    let javac = jdk_tool("javac");
-    let java = jdk_tool("java");
-    verify_jdk8(&javac);
+    let javac = support::jdk_tool("javac");
+    let java = support::jdk_tool("java");
+    support::verify_jdk8(&javac);
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixtures = root.join("tests/fixtures");
@@ -150,13 +152,13 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     // The recompile classpath holds every class outside the input unit:
     // `Root.class` and `Root$*.class` would duplicate the generated sources.
     copy_dependencies(&classes, &deps, main, &case.name);
-    let classpath = join_classpath(&[recompiled.clone(), deps.clone()]);
-    let original = run_java(java, &classes, main);
+    let classpath = support::join_classpath(&[recompiled.clone(), deps.clone()]);
+    let original = support::run_java(java, &classes, main);
     let expected = fs::read_to_string(fixtures.join(case.stdout.as_deref().unwrap_or_default()))
         .unwrap_or_else(|error| panic!("{}: cannot read expected stdout: {error}", case.name));
     assert_eq!(
-        normalize(&original),
-        normalize(&expected),
+        support::normalize(&original),
+        support::normalize(&expected),
         "{}: original class output differs from expected.txt",
         case.name
     );
@@ -223,10 +225,10 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         generated_text
     );
 
-    let decompiled = run_java_paths(java, &classpath, main);
+    let decompiled = support::run_java_paths(java, &classpath, main);
     assert_eq!(
-        normalize(&original),
-        normalize(&decompiled),
+        support::normalize(&original),
+        support::normalize(&decompiled),
         "{}: recompiled output differs from the original class",
         case.name
     );
@@ -422,8 +424,8 @@ fn run_classfail(case: &Case, fixtures: &Path, work: &Path, bin: &str) {
 }
 
 fn compile_single(case: &Case, fixtures: &Path, work: &Path, label: &str) -> (PathBuf, PathBuf) {
-    let javac = jdk_tool("javac");
-    verify_jdk8(&javac);
+    let javac = support::jdk_tool("javac");
+    support::verify_jdk8(&javac);
     let source = fixtures.join(&case.src);
     let classes = work.join(format!("classes-{label}"));
     fs::create_dir_all(&classes).unwrap_or_else(|error| {
@@ -454,44 +456,6 @@ fn compile_single(case: &Case, fixtures: &Path, work: &Path, label: &str) -> (Pa
     });
     let class_file = classes.join(main.replace('.', "/")).with_extension("class");
     (class_file, classes)
-}
-
-fn jdk_tool(tool: &str) -> PathBuf {
-    let test_binary = if cfg!(windows) {
-        format!("{tool}.exe")
-    } else {
-        tool.to_string()
-    };
-    if let Some(home) = env::var_os("JAVA_HOME") {
-        let candidate = PathBuf::from(home).join("bin").join(&test_binary);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(test_binary)
-}
-
-fn verify_jdk8(javac: &Path) {
-    let output = Command::new(javac)
-        .arg("-version")
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "JDK 8 is required but {} could not be executed: {error}",
-                javac.display()
-            )
-        });
-    let version = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        version.contains("1.8"),
-        "JDK 8 is required, but {} reports:\n{}",
-        javac.display(),
-        version
-    );
 }
 
 fn copy_dependencies(classes: &Path, deps: &Path, main: &str, case: &str) {
@@ -549,31 +513,4 @@ fn unit_root(main: &str) -> String {
         }
         None => main.split('$').next().unwrap_or(main).to_string(),
     }
-}
-
-fn join_classpath(paths: &[PathBuf]) -> std::ffi::OsString {
-    env::join_paths(paths).expect("classpath entries")
-}
-
-fn run_java(java: &Path, classpath: &Path, main: &str) -> String {
-    run_java_paths(java, classpath.as_os_str(), main)
-}
-
-fn run_java_paths(java: &Path, classpath: &std::ffi::OsStr, main: &str) -> String {
-    let output: Output = Command::new(java)
-        .arg("-cp")
-        .arg(classpath)
-        .arg(main)
-        .output()
-        .unwrap_or_else(|error| panic!("cannot run java for {main}: {error}"));
-    assert!(
-        output.status.success(),
-        "java {main} failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn normalize(text: &str) -> String {
-    text.replace("\r\n", "\n")
 }

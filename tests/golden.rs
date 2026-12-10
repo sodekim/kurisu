@@ -9,9 +9,11 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
+
+mod support;
 
 struct Fixture {
     name: &'static str,
@@ -136,7 +138,7 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.EnumEmpty",
     },
     Fixture {
-        name: "CtorHeadOpaque",
+        name: "CtorHeadLambda",
         dir: "CtorHeadOpaque",
         source: "CtorHeadOpaque",
         main: "demo.CtorHeadOpaque",
@@ -184,6 +186,18 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.TryResources",
     },
     Fixture {
+        name: "GenericBridge",
+        dir: "GenericBridge",
+        source: "GenericBridge",
+        main: "demo.GenericBridge",
+    },
+    Fixture {
+        name: "TryResourcesFinally",
+        dir: "TryResourcesFinally",
+        source: "TryResourcesFinally",
+        main: "demo.TryResourcesFinally",
+    },
+    Fixture {
         name: "SyncBlock",
         dir: "SyncBlock",
         source: "SyncBlock",
@@ -218,8 +232,8 @@ const REGION_SNAPSHOTS: &[&str] = &[
 
 #[test]
 fn golden_body_and_source_for_every_fixture() {
-    let javac = jdk_tool("javac");
-    verify_jdk8(&javac);
+    let javac = support::jdk_tool("javac");
+    support::verify_jdk8(&javac);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let work = root.join("target/golden");
     let _ = fs::remove_dir_all(&work);
@@ -332,8 +346,8 @@ fn golden_body_and_source_for_every_fixture() {
 
 #[test]
 fn region_dumps_are_local_and_deterministic() {
-    let javac = jdk_tool("javac");
-    verify_jdk8(&javac);
+    let javac = support::jdk_tool("javac");
+    support::verify_jdk8(&javac);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let work = root.join("target/golden-regions");
     let _ = fs::remove_dir_all(&work);
@@ -504,42 +518,4 @@ fn assert_no_stale_files(dir: &Path, expected: &[String], name: &str) {
         .collect();
     actual.sort();
     assert_eq!(actual, expected, "{name}: stale golden files");
-}
-
-fn jdk_tool(tool: &str) -> PathBuf {
-    let test_binary = if cfg!(windows) {
-        format!("{tool}.exe")
-    } else {
-        tool.to_string()
-    };
-    if let Some(home) = env::var_os("JAVA_HOME") {
-        let candidate = PathBuf::from(home).join("bin").join(&test_binary);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(test_binary)
-}
-
-fn verify_jdk8(javac: &Path) {
-    let output: Output = Command::new(javac)
-        .arg("-version")
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "JDK 8 is required but {} could not be executed: {error}",
-                javac.display()
-            )
-        });
-    let version = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        version.contains("1.8"),
-        "JDK 8 is required, but {} reports:\n{}",
-        javac.display(),
-        version
-    );
 }

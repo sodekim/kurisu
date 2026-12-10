@@ -16,8 +16,7 @@ public class ForEach {
 
     static int listSum(java.util.List<java.lang.Integer> values) {
         int sum = 0;
-        for (Object v1 : values) {
-            int value = (Integer) v1;
+        for (int value : values) {
             sum += value;
         }
         return sum;

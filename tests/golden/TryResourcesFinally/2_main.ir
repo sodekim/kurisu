@@ -1,0 +1,24 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x3.0 : byte[]
+      arrayinit byte[]  ty=byte[]  bci=1
+        const 9  ty=byte  bci=5
+    decl x1.0 : byte[]
+      local x3.0  ty=byte[]  bci=1
+    try
+      body
+        seq
+          decl x4.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=9
+          expr
+            invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=16
+              local x4.0  ty=java.io.PrintStream  bci=9
+              invoke static demo.TryResourcesFinally.read(byte[]) -> int  ty=int  bci=13
+                local x1.0  ty=byte[]  bci=12
+      catch [java.io.IOException] (x2.0):
+        seq
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=28
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=23
+              const "io"  ty=java.lang.String  bci=26
+    return

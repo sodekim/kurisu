@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail when product code (src/, before any #[cfg(test)] module) uses
-`unwrap()` or `Option`/`Result::expect`. Tests and vendor/ are excluded.
+`unwrap()`/`Option::expect` or a panic-family macro (`panic!`,
+`unreachable!`, `todo!`, `unimplemented!`). Tests and vendor/ are excluded.
 
 `src/model/signature.rs` has a custom `expect(byte)` parser method; that is
 not `Option::expect`, so byte-literal calls are ignored.
@@ -13,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATTERN = re.compile(r"\.unwrap\(\)|\.expect\(")
+PATTERN = re.compile(r"\.unwrap\(\)|\.expect\(|\b(?:panic|unreachable|todo|unimplemented)!\(")
 CUSTOM = re.compile(r"(?:\.|self\.|parser\.)expect\(")
 
 
@@ -36,10 +37,10 @@ def main() -> int:
                 continue
             findings.append(f"{path.relative_to(ROOT)}:{index}: {line.strip()}")
     if findings:
-        print("product code uses unwrap/expect:", file=sys.stderr)
+        print("product code uses unwrap/expect/panic-family:", file=sys.stderr)
         print("\n".join(findings), file=sys.stderr)
         return 1
-    print("product code: no unwrap()/expect()")
+    print("product code: no unwrap()/expect()/panic-family")
     return 0
 
 

@@ -1,0 +1,33 @@
+body read (byte[]) -> int access=static
+  seq
+    decl x3.0 : int
+    try
+      body
+        seq
+          seq
+            empty
+            try
+              resource x1.0 : java.io.InputStream
+                cast java.io.InputStream  ty=java.io.InputStream  bci=5
+                  invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=5
+                    new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=0
+                    local x0.0  ty=byte[]  bci=4
+              body
+                seq
+                  assign x3.0
+                    invoke virtual java.io.InputStream.read() -> int  ty=int  bci=12
+                      local x1.0  ty=java.io.InputStream  bci=11
+      finally:
+        seq
+          expr
+            invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=103
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=98
+              const ""  ty=java.lang.String  bci=101
+    expr
+      invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=51
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=46
+        const ""  ty=java.lang.String  bci=49
+    decl x8.0 : int
+      local x3.0  ty=int  bci=54
+    return
+      local x8.0  ty=int  bci=54

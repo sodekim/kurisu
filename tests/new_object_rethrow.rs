@@ -7,15 +7,17 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use kurisu::{decompile, Artifact};
 
+mod support;
+
 #[test]
 fn throw_new_keeps_the_constructor_attached() {
-    let javac = jdk_tool("javac");
-    verify_jdk8(&javac);
+    let javac = support::jdk_tool("javac");
+    support::verify_jdk8(&javac);
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dir = root.join("target/new-object-rethrow");
@@ -95,43 +97,5 @@ public class ThrowNew {
     assert!(
         text.contains("return new IllegalArgumentException("),
         "return-new was not rendered as one expression:\n{text}"
-    );
-}
-
-fn jdk_tool(tool: &str) -> PathBuf {
-    let test_binary = if cfg!(windows) {
-        format!("{tool}.exe")
-    } else {
-        tool.to_string()
-    };
-    if let Some(home) = env::var_os("JAVA_HOME") {
-        let candidate = PathBuf::from(home).join("bin").join(&test_binary);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(test_binary)
-}
-
-fn verify_jdk8(javac: &Path) {
-    let output = Command::new(javac)
-        .arg("-version")
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "JDK 8 is required but {} could not be executed: {error}",
-                javac.display()
-            )
-        });
-    let version = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        version.contains("1.8"),
-        "JDK 8 is required, but {} reports:\n{}",
-        javac.display(),
-        version
     );
 }

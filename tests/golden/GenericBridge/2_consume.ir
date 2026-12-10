@@ -1,0 +1,10 @@
+body consume (java.lang.Number) -> void access=public
+  seq
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x2.0  ty=java.io.PrintStream  bci=0
+        invoke virtual java.lang.Number.intValue() -> int  ty=int  bci=4
+          local x1.0  ty=java.lang.Number  bci=3
+    return

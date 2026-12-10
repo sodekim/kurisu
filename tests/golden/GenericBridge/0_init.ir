@@ -1,0 +1,9 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.GenericBridge.items : java.util.List
+      local x0.0  ty=demo.GenericBridge  bci=4
+      cast java.util.List  ty=java.util.List  bci=9
+        invoke special java.util.ArrayList.<init>() -> void  ty=java.util.ArrayList  bci=9
+          new java.util.ArrayList  ty=java.util.ArrayList  bci=5
+    return

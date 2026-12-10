@@ -1,0 +1,8 @@
+body add (java.lang.String) -> void access=public
+  seq
+    decl x2.0 : boolean
+      invoke interface java.util.List.add(java.lang.Object) -> boolean  ty=boolean  bci=5
+        fieldget virtual demo.GenericBridge.items : java.util.List  ty=java.util.List  bci=1
+          local x0.0  ty=demo.GenericBridge  bci=0
+        local x1.0  ty=java.lang.String  bci=4
+    return

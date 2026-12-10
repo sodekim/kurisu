@@ -2,14 +2,11 @@ body listSum (java.util.List) -> int access=static
   seq
     decl x1.0 : int
       const 0  ty=int  bci=0
-    foreach x2.0 : java.lang.Object
+    foreach x3.0 : int
       iterable
         local x0.0  ty=java.util.List  bci=2
       body
         seq
-          decl x3.0 : int
-            cast java.lang.Integer  ty=int  bci=24
-              local x2.0  ty=java.lang.Object  bci=19
           assign x1.0 op=add
             local x3.0  ty=int  bci=32
     return
