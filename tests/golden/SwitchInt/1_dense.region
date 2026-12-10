@@ -1,0 +1,16 @@
+region dense (int) -> int access=static  regions=11 labels=0
+  seq
+    switch header=b1 follow=b6
+     case 0:
+      seq
+        block b2
+     case 1:
+      seq
+        block b3
+     case 2:
+      seq
+        block b4
+     default:
+      seq
+        block b5
+    block b6

@@ -46,6 +46,24 @@ exit = 0
 code = ""
 
 [[case]]
+name = "SwitchInt"
+kind = "semantic"
+src = "java/SwitchInt/SwitchInt.java"
+main = "demo.SwitchInt"
+stdout = "java/SwitchInt/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SwitchString"
+kind = "semantic"
+src = "java/SwitchString/SwitchString.java"
+main = "demo.SwitchString"
+stdout = "java/SwitchString/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "MemberInput"
 kind = "classfail"
 src = "java/MemberInput/MemberInput.java"
@@ -77,6 +95,33 @@ kind = "semantic"
 src = "java/TypesCasts/TypesCasts.java"
 main = "demo.TypesCasts"
 stdout = "java/TypesCasts/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "WhileDoFor"
+kind = "semantic"
+src = "java/WhileDoFor/WhileDoFor.java"
+main = "demo.WhileDoFor"
+stdout = "java/WhileDoFor/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ForEach"
+kind = "semantic"
+src = "java/ForEach/ForEach.java"
+main = "demo.ForEach"
+stdout = "java/ForEach/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "NestedLabeled"
+kind = "semantic"
+src = "java/NestedLabeled/NestedLabeled.java"
+main = "demo.NestedLabeled"
+stdout = "java/NestedLabeled/expected.txt"
 exit = 0
 code = ""
 

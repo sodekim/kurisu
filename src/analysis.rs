@@ -4,7 +4,7 @@
 //! Both are computed once per method by `structure`; loops, SCCs and `split`
 //! arrive with the loop milestone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::value::{ValueArena, ValueId};
@@ -30,9 +30,10 @@ pub(crate) fn compute_uses(cfg: &Cfg, values: &ValueArena, extra: &[ValueId]) ->
     }
     for block in &cfg.blocks {
         match &block.term {
-            Term::Return(Some(value)) | Term::Throw(value) | Term::Branch { cond: value, .. } => {
-                add(*value)
-            }
+            Term::Return(Some(value))
+            | Term::Throw(value)
+            | Term::Branch { cond: value, .. }
+            | Term::Switch { key: value, .. } => add(*value),
             Term::Goto(_) | Term::Return(None) => {}
         }
         for value in &block.stack_in {
@@ -178,6 +179,96 @@ fn intersect(
     left
 }
 
+/// A natural loop: one header and every back edge that targets it.
+#[derive(Clone, Debug)]
+pub(crate) struct NaturalLoop {
+    pub header: BlockId,
+    pub latches: Vec<BlockId>,
+    pub blocks: BTreeSet<BlockId>,
+    /// Number of immediate-dominator steps from the method entry; outer loops
+    /// sort before inner loops.
+    pub depth: usize,
+}
+
+/// Natural loops over normal control flow. A back edge `latch -> header` is
+/// only accepted when `header` dominates `latch`; the body is the set of
+/// blocks dominated by the header that can reach a latch. Loops are keyed by
+/// header and ordered by header domination depth.
+pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<NaturalLoop> {
+    let dominators = idom(cfg);
+    let mut latches: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
+    for block in &cfg.blocks {
+        for successor in block.term.successors() {
+            if dominates(&dominators, successor, block.id) {
+                latches.entry(successor).or_default().insert(block.id);
+            }
+        }
+    }
+
+    let mut loops = Vec::new();
+    for (header, latch_set) in latches {
+        let latches: Vec<BlockId> = latch_set.into_iter().collect();
+        let mut body = BTreeSet::new();
+        body.insert(header);
+        // Walk predecessors from the latches, but never past the header: a
+        // path that re-enters through the header is not part of this loop.
+        let mut pending: Vec<BlockId> = latches.clone();
+        while let Some(block) = pending.pop() {
+            if block == header || !body.insert(block) {
+                continue;
+            }
+            if !dominates(&dominators, header, block) {
+                continue;
+            }
+            if let Some(block) = cfg.block(block) {
+                pending.extend(block.pred.iter().copied());
+            }
+        }
+        loops.push(NaturalLoop {
+            header,
+            latches,
+            blocks: body,
+            depth: dominator_depth(&dominators, header),
+        });
+    }
+    loops.sort_by_key(|natural| (natural.depth, natural.header));
+    loops
+}
+
+fn dominates(dominators: &[Option<BlockId>], dominator: BlockId, block: BlockId) -> bool {
+    let mut current = Some(block);
+    let mut steps = 0usize;
+    while let Some(node) = current {
+        if node == dominator {
+            return true;
+        }
+        steps = steps.saturating_add(1);
+        if steps > dominators.len() {
+            return false;
+        }
+        current = dominators.get(node.0 as usize).copied().flatten();
+        if current == Some(node) {
+            return false;
+        }
+    }
+    false
+}
+
+fn dominator_depth(dominators: &[Option<BlockId>], block: BlockId) -> usize {
+    let mut depth = 0usize;
+    let mut current = dominators.get(block.0 as usize).copied().flatten();
+    let mut steps = 0usize;
+    while let Some(node) = current {
+        if node == block || steps > dominators.len() {
+            break;
+        }
+        depth = depth.saturating_add(1);
+        steps = steps.saturating_add(1);
+        current = dominators.get(node.0 as usize).copied().flatten();
+    }
+    depth
+}
+
 /// Blocks reachable from `start` over normal control flow. Used by `structure`
 /// to keep each arm inside its own region.
 #[allow(dead_code)]
@@ -207,6 +298,8 @@ mod tests {
             id: BlockId(id),
             start_pc: id,
             end_pc: id + 1,
+            instrs: id as usize..id as usize + 1,
+            trampoline: false,
             stack_in: Vec::new(),
             term,
             succ: SmallVec::new(),
@@ -305,5 +398,66 @@ mod tests {
         let cfg = Cfg::new(blocks, Vec::new(), BlockId(0), BlockId(4));
         let postdom = ipdom(&cfg);
         assert_eq!(postdom[1], Some(BlockId(4)));
+    }
+
+    #[test]
+    fn natural_loop_body_stops_at_the_header() {
+        let blocks = vec![
+            block(0, Term::Goto(BlockId(1))),
+            block(1, branch_term(2, 5)),
+            block(2, Term::Goto(BlockId(3))),
+            block(3, Term::Goto(BlockId(4))),
+            block(4, Term::Goto(BlockId(1))),
+            block(5, Term::Return(None)),
+            block(6, Term::Return(None)),
+        ];
+        let cfg = Cfg::new(blocks, Vec::new(), BlockId(0), BlockId(6));
+        let loops = natural_loops(&cfg);
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].header, BlockId(1));
+        assert_eq!(loops[0].latches, vec![BlockId(4)]);
+        let body: Vec<u32> = loops[0].blocks.iter().map(|block| block.0).collect();
+        assert_eq!(body, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn nested_loop_bodies_do_not_swallow_outer_latches() {
+        let blocks = vec![
+            block(0, Term::Goto(BlockId(1))),
+            block(1, branch_term(2, 8)),
+            block(2, Term::Goto(BlockId(3))),
+            block(3, branch_term(4, 6)),
+            block(4, Term::Goto(BlockId(5))),
+            block(5, Term::Goto(BlockId(3))),
+            block(6, Term::Goto(BlockId(7))),
+            block(7, Term::Goto(BlockId(1))),
+            block(8, Term::Return(None)),
+            block(9, Term::Return(None)),
+        ];
+        let cfg = Cfg::new(blocks, Vec::new(), BlockId(0), BlockId(9));
+        let loops = natural_loops(&cfg);
+        assert_eq!(loops.len(), 2);
+        let outer = loops
+            .iter()
+            .find(|natural| natural.header == BlockId(1))
+            .expect("outer loop");
+        assert!(outer.blocks.contains(&BlockId(7)));
+        let inner = loops
+            .iter()
+            .find(|natural| natural.header == BlockId(3))
+            .expect("inner loop");
+        assert!(!inner.blocks.contains(&BlockId(7)));
+        assert_eq!(
+            inner.blocks.iter().map(|block| block.0).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+    }
+
+    fn branch_term(if_true: u32, if_false: u32) -> Term {
+        Term::Branch {
+            cond: ValueId(0),
+            if_true: BlockId(if_true),
+            if_false: BlockId(if_false),
+        }
     }
 }

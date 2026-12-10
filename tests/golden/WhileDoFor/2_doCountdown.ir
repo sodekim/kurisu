@@ -1,0 +1,21 @@
+body doCountdown (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    do-while
+    body
+      seq
+        assign x1.0
+          binop add  ty=int  bci=4
+            local x1.0  ty=int  bci=2
+            local x0.0  ty=int  bci=3
+        assign x0.0
+          binop add  ty=int  bci=6
+            local x0.0  ty=int  bci=6
+            const -1  ty=int  bci=6
+    cond
+      binop gt  ty=boolean  bci=10
+        local x0.0  ty=int  bci=9
+        const 0  ty=int  bci=10
+    return
+      local x1.0  ty=int  bci=13
