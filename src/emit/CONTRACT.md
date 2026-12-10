@@ -9,19 +9,24 @@ IR-A/IR-B 的方法体形状仍以 [`src/ir/CONTRACT.md`](../ir/CONTRACT.md) 为
 `emit` 是唯一的语法输出点：
 
 ```text
-model::ClassFile + [Option<Body>]
+model::ClassFile + model::NestPlan + [Option<Body>]
   └─ emit::prepare ──► Unit
        └─ emit::emit(&Unit, &dyn Ctx) ──► EmitOutput
 ```
 
 ```rust
-pub fn prepare(class: &model::ClassFile, bodies: &[Option<Body>]) -> Result<Unit, DiagError>;
+pub fn prepare(
+    class: &model::ClassFile,
+    nest: &model::NestPlan,
+    bodies: &[Option<Body>],
+) -> Result<Unit, DiagError>;
 pub fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError>;
 pub fn file_name(unit: &Unit) -> String;
 ```
 
 - `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。
-- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、嵌套展开。它不打印。
+- `model::nest_plan(&ClassFile) -> NestPlan` 是纯派生（`InnerClasses` / `EnclosingMethod` 的唯一读点），`nest` 阶段与 `prepare` 共用同一份，不各自解析属性；形状见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
+- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、宿主壳与嵌套展开。它不打印。
 - `emit` 只读 `Unit` 与 `Ctx`，不读 `model::ClassFile`、不读字节码。
 - `file_name` 返回 `format!("{}.java", <root.name 的简单名>)`；目录由 CLI 按 `package` 决定，不在 emit 内。
 - 模块依赖图不变：`emit ──► ir + model`。
@@ -55,33 +60,39 @@ pub struct MethodDecl {
     pub id: MethodId,
     pub info: Arc<MethodInfo>,       // 不含 CodeView；含 flags、name、desc、signature
     pub body: Option<Body>,
+    pub elided_params: u8,           // 渲染时跳过的前导参数（外部实例），见 ADR 0011 §6
+    pub stub: Option<DiagCode>,      // Some 时无体，emit 打印占位体 + 该诊断
 }
 
 pub struct MethodId(pub u16);        // classfile 方法表索引
 ```
 
-- `root` 是输入类；`inner` 只装**要输出的嵌套成员类**，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
+- `root` 是输入类；输入是成员嵌套类时 `root` 是**宿主壳**、输入类在 `inner` 里（§3.3）。`inner` 只装要输出的嵌套成员类与桩，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
 - `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`），源码名由 `emit` 的名字解析按 `Ctx::enclosing` 展开。
-- `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序。
+- `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
-- `MethodDecl.body == None` 只允许 abstract/native；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
+- `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
+- `elided_params` 只对还原后的成员内部类构造器非零：它省略外部实例参数，但**不重编号槽位**（`LocalId` 身份不变）；`stub.is_some()` 时 `body` 被忽略。
 
 ## 3. prepare
 
 ### 3.1 成员过滤
 
-`prepare` 只把「要输出」的成员放进 `Unit`：
+`prepare` 只把「要输出」的成员放进 `Unit`。过滤不是按名字的允许清单，而是两条规则：
+
+- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。
+- **规则 B（合成方法一律丢弃）**：`access$...`、`lambda$...`、`$deserializeLambda$`、`ACC_BRIDGE` 不管有没有引用点都丢弃——它们是实现细节的入口，不是 API。调用点处理见 §3.4。
 
 | 输入 | 处理 |
 | --- | --- |
-| `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法 | 丢弃 |
-| `access$...` 合成访问器 | 丢弃（按 `ACC_SYNTHETIC` 判定）；调用点改写归 [#21](https://github.com/sodekim/kurisu/issues/21) |
-| `lambda$...` / `$deserializeLambda$` | 丢弃（lambda 只取它们作体来源，回退形态也用内联 body，不靠保留合成方法） |
+| `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法（`access$`、`lambda$`、`$deserializeLambda$`、bridge） | 丢弃（规则 B） |
+| `ACC_SYNTHETIC` 字段（`$assertionsDisabled`；非 javac 产物定义在本类的 `$SwitchMap`） | 有引用点保留（规则 A），否则丢弃 |
+| `this$k` 外部实例字段 | `nest` 已按 [ADR 0011](../../docs/adr/0011-nested-class-synthetic-members.md) 处理：还原则由 `prepare` 丢弃，不还原则按普通字段保留 |
 | `$VALUES` 字段、`values()` / `valueOf()` 方法 | 简单枚举丢弃；复杂枚举降级时同规则（见 §5.4） |
 | `<clinit>` | 转 `static_init`，不进入 `methods` |
-| `<init>` | 进入 `methods`，标记为构造器；emit 用 `root`/所属 `ClassDecl` 的简单名渲染 |
-| `ACC_SYNTHETIC` 字段 | 默认丢弃；`$SwitchMap` / `$assertionsDisabled` 等被 desugared 形态引用的字段保留（`<clinit>` 赋值同步保留）；`this$0` 由 [#21](https://github.com/sodekim/kurisu/issues/21) 的嵌套类还原处理 |
+| `<init>` | 进入 `methods`，标记为构造器；emit 用所属 `ClassDecl` 的简单名渲染 |
 | `ACC_SYNTHETIC` 类 | 不进入 `inner`；根类为 synthetic 时 `EmitFailed` |
+| 局部类 / 匿名类作输入 | 类级 `EmitFailed`（§3.3） |
 
 私有/包级成员是否输出由 v0.1 规格定；`Unit` 不区分可见性，`emit` 也不做二次可见性过滤。
 
@@ -92,9 +103,26 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - 其余静态初始化留在 `static_init`；实例初始化留在构造器体，`prepare` 不搬。
 - 静态 `final` 字段既无 `ConstantValue` 又无 `static_init` 赋值时，补零值/`null` 并记 `Unrepresentable`。
 
-### 3.3 嵌套类
+### 3.3 嵌套类、宿主壳与桩
 
-`inner` 从本类的 `InnerClasses` 属性取 `outer_class_info == this && inner_name.is_some()` 的成员类；`inner_name.is_none()`（匿名类）不进入 `inner`。局部类不在 `InnerClasses` 的成员位置，不输出。lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
+**成员嵌套类作输入**（`InnerClasses` 自条目给出 `outer_class_info` + `inner_name`，且无 `EnclosingMethod`）：`Unit.root` 是宿主链顶端的**宿主壳**，输入类挂在壳的 `inner` 里逐层递归；文件名取壳的简单名（`Outer$Inner` 输入 → `Outer.java`）。
+
+- 壳只含输出所需的最小声明：宿主链上每一层的类声明、输入类、被输入类引用的宿主字段（`private <desc> <name>;`，`static` 按引用点定，`final` 丢弃，有 `ConstantValue` 才写初值）与方法（`private <ret> <name>(<params>)` + `stub: Some(Unrepresentable)`）。
+- 被引用的兄弟嵌套类型（宿主链上任一类的成员）以**桩**声明在所属类里：`interfaces` 出现处 → `interface`，其余 → `class`；类型参数按引用点实参个数合成 `T0..Tn-1`（无边界）；无成员、无体。
+- 壳类的类头不可知 → 一律包级 `class`，不输出 `public`/`final`/`abstract`；输入类自己的修饰符取 `InnerClasses.inner_class_access_flags`（§5.2）。
+- 壳是**部分视图**：只保证「输入类引用到的形状可编译」，不是宿主类的等价物。
+
+**顶层类作输入**：输入类即 `root`；被签名/体引用、且属于输入类自身嵌套类型的类，按同一桩规则进 `inner`（`HashMap.Node<K,V>` 那一类）。嵌套类的方法体不可得，桩就是它的全部输出。
+
+**局部类 / 匿名类作输入**（无 `InnerClasses` 自条目、只有 `EnclosingMethod`）：类级 `EmitFailed`。没有可用源码名，捕获值与外部实例的赋值都在 `super()` 之前，源码不可表达。
+
+lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
+
+### 3.4 合成访问器调用点
+
+`access$NNN` 调用点只在「访问器定义与调用点同属本单元、且访问器体可解析为单条 `getfield`/`putfield`/`invoke*`」时才内联成 `owner.member`，否则方法级拒绝 `NestUnresolved`。javac 8 把访问器定义在私有成员所属类、调用点放在另一个 classfile，单类输入下这条永远走拒绝分支；`$SwitchMap$...` 的持有者 `<Top>$1` 同理（[ADR 0011](../../docs/adr/0011-nested-class-synthetic-members.md) §7）。
+
+兜底：任何 `Methodref`/`Fieldref` 指向被 `prepare` 丢弃的成员时，引用它的方法级拒绝 `Unrepresentable`，绝不输出指向不存在成员的调用。
 
 ## 4. 名字解析
 
@@ -105,7 +133,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 ### 4.2 源码名
 
 - `ClassRef` 的二进制名 `a/b/Outer$Inner` → 包 `a.b`、源码名 `Outer.Inner`。
-- `$` 展开优先走 `Ctx::enclosing` 递归到顶层；`Ctx` 返回 `None` 时按 `$` 启发式拆分，每段必须是合法 Java 标识符；仍失败则保留二进制名并记 `Unrepresentable`。
+- `$` 展开优先走 `Ctx::enclosing` 递归到顶层；输入类有 `InnerClasses` 自条目时只走它，不跑启发式（javac 8 恒有）。`Ctx` 返回 `None` 时按 `$` 启发式拆分，每段必须是合法 Java 标识符；仍失败则保留二进制名并记 `Unrepresentable`。
 - `inner_name` 为 `None` 的匿名类不作源码名；若出现在签名中，类级 `EmitFailed`。
 - 名字真含 `$` 的顶层类误拆是已知风险；`Ctx` 有 `InnerClasses` 时不走启发式。
 
@@ -144,7 +172,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | 声明 | 关键字 |
 | --- | --- |
 | 顶层类 | `public` / `final` / `abstract` |
-| 嵌套成员类 | 另加 `private` / `protected` / `static` |
+| 嵌套成员类 | 另加 `private` / `protected` / `static`，取自 `InnerClasses.inner_class_access_flags`，不取 classfile `access_flags`（javac 8 后者只有 `ACC_SUPER`） |
 | `interface` | 关键字替代 `abstract`；`extends` 来自 `interfaces` |
 | `enum` | 关键字替代 `final`/`abstract`；隐式 `extends java.lang.Enum` 不输出 |
 | `@interface` | 关键字替代 `interface`/`abstract`；隐式 `extends java.lang.annotation.Annotation` 不输出 |
@@ -156,6 +184,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | 构造器 | `public` / `protected` / `private` / `strictfp`；无返回类型 |
 
 - `ACC_SUPER` 不输出；`ACC_SYNTHETIC` / `ACC_BRIDGE` 已在 `prepare` 过滤。
+- 宿主壳与桩的类头不可知 → 包级 `class`，不输出 `public`/`final`/`abstract`（§3.3）。
 - `ACC_VARARGS` → 最后一个参数渲染 `Type... name`。
 - `final + abstract`、`abstract + static`（类）、构造器带 `static`/`final`/`abstract`/`native`/`synchronized` → `EmitFailed`。
 - Java 9+ 的 `private` 接口方法在 Java 8 不可表达 → `EmitFailed`。
@@ -213,6 +242,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | --- | --- |
 | `Const` | §5.7 |
 | `Local` | `NameTable` 的变量名 |
+| `OuterThis` | `X.this`：`level` 0 = 顶层类、`level n` = 宿主链第 n 层；名字走 §4.2 的嵌套展开 |
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
@@ -262,8 +292,8 @@ pub struct EmitOutput {
 }
 ```
 
-- **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型。
+- **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、局部类/匿名类作输入。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点或 `$SwitchMap` 持有者不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -286,3 +316,4 @@ pub struct EmitOutput {
 - `prepare` 的过滤规则变化必须同步更新 golden 与 `Unit` 的 dump 期望。
 - 新增 Java 语法（Java 9+）不在本契约内；`source_level` 固定 52。
 - `Lambda` / `MethodRef` 的渲染、实参位置 cast、交集 cast、匿名类回退与 `MethodType` / `MethodHandle` 的降级记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
+- 宿主壳、嵌套类桩、`OuterThis` 渲染、`access$` 拒绝与 `$SwitchMap` 修正记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。

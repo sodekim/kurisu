@@ -115,8 +115,26 @@ _Avoid_: 闭包体、函数体
 _Avoid_: 方法指针、lambda 简写
 
 **合成方法**:
-编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。
+编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 的定义侧随所属类丢弃，调用点无法在单元内解析时方法级拒绝（[ADR 0011](docs/adr/0011-nested-class-synthetic-members.md)）。
 _Avoid_: 编译器方法、隐藏方法
+
+### 嵌套类与合成成员
+
+**成员嵌套类 (Member Class)**:
+在 **InnerClasses** 里带 `outer_class_info` + `inner_name`、且没有 `EnclosingMethod` 的嵌套类；它的宿主在编译期已知，可以还原成宿主壳里的成员类。
+_Avoid_: 内部类、嵌套类
+
+**宿主链 (Host Chain)**:
+从顶层类到成员嵌套类的外层类序列，由 **InnerClasses** 的自条目递归得出；`this$k` 的 `k` 就是被引用宿主在链上的层级。
+_Avoid_: 外部类链、外层类
+
+**宿主壳 (Host Shell)**:
+为让成员嵌套类独自成文而合成的顶层类声明；只含输出所需的最小成员与嵌套类型桩，是部分视图，不是宿主类的等价物。
+_Avoid_: 外层桩、合成外层类
+
+**外部实例字段 (Outer Instance Field)**:
+javac 为成员嵌套类生成、指向外层实例的 `this$k` 字段；`final`、包级、`synthetic`，读取点可折叠为 `X.this`。
+_Avoid_: this$0 字段、外部引用
 
 ### 输出契约
 

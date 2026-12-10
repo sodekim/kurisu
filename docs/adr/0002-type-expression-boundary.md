@@ -103,8 +103,8 @@ inline(v) 当且仅当 uses(v) == 1 且 move_is_legal(v)
 两者都编译成 `getstatic $SwitchMap` → `hashCode()`/`ordinal()` → `tableswitch`。
 
 - **字符串 switch**：不还原；降级为等价 `if/else` 链（逐项 `s.equals("…")`），可编译、语义一致。
-- **枚举 switch**：不还原；保留降级形态 `switch ($SwitchMap[x.ordinal()])`，需要把 synthetic 静态字段一起输出。这类字段的打印策略归 [#11](https://github.com/sodekim/kurisu/issues/11)。
-- 两者都**不拒绝方法**：字符串 switch 在 Java 8 代码里太常见，一遇就拒绝方法会让 fixture 过不去。
+- **枚举 switch**：不还原；保留降级形态 `switch ($SwitchMap[x.ordinal()])`，需要把 synthetic 静态字段一起输出。这类字段的打印策略归 [#11](https://github.com/sodekim/kurisu/issues/11)。（**已由 [ADR 0011](./0011-nested-class-synthetic-members.md) §7 修正**：JDK 8 把 `$SwitchMap` 放在合成类 `<Top>$1` 里，单类输入下不可保留，引用它的方法级拒绝 `NestUnresolved`。）
+- **不拒绝方法**：字符串 switch 在 Java 8 代码里太常见，一遇就拒绝方法会让 fixture 过不去；枚举 switch 在单类输入下只能拒绝（ADR 0011 §7）。
 
 还原真实的 `switch (s)` 需要跨方法追踪 `$SwitchMap` 的初始化与使用，是 v0.2 的活。
 
@@ -221,6 +221,6 @@ cast 到形参类型同时保护重载选择：方向是「贴住已解析的那
 - 糖成为一组固定顺序的 IR-B passes，`convert` 保持「只做折叠 + 骨架」的单一职责。
 - `coalesce` 是新增 pass，排在命名之前；`VarInfo.range` 因此变成有消费方的字段。
 - 诊断的四个新原因码 `DropFrame`/`CoalesceFailed`/`TypeWidened`/`SugarDiverged` 已在 `src/ir/CONTRACT.md` §7 注册（`warn` 级）；单方法失败走 `Unrepresentable` + 占位体（退出码 4）。
-- [#11](https://github.com/sodekim/kurisu/issues/11) 需要接：泛型实参打印、`$SwitchMap` 等 synthetic 静态字段的打印策略。
+- [#11](https://github.com/sodekim/kurisu/issues/11) 需要接：泛型实参打印、`$SwitchMap` 等 synthetic 静态字段的打印策略（`$SwitchMap` 那半已由 [ADR 0011](./0011-nested-class-synthetic-members.md) 修正：字段在合成类 `<Top>$1`，v0.1 不输出）。
 - [#18](https://github.com/sodekim/kurisu/issues/18) 需要接：`INLINE_COST_LIMIT` 的常数；本 ADR 只定语义（只允许常量/局部/字段读被复制）。
 - [#12](https://github.com/sodekim/kurisu/issues/12) 的 fixture 要覆盖 §6 每行的正例与降级例；拒绝路径单独做反例 fixture（断言占位体文本 + 原因码），不进「必须语义等价」的正例集。

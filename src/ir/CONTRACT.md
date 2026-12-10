@@ -11,6 +11,7 @@
 ```text
 classfile ──► model ──► ir
 lift ───────► model + ir + diag
+nest ───────► model + ir + diag
 analysis ───► ir
 structure ──► ir + analysis + diag
 lambda ─────► ir + model + diag
@@ -26,6 +27,7 @@ main ───────► 全部
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。
+- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)）。
 - `analysis`：支配/后支配、自然循环/SCC、def-use、有界复制的 IR-A 图变换 `split`（`Cfg` + `ValueArena` → 新图，由 `structure` 驱动调用，§3.6）；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
@@ -43,18 +45,19 @@ main ───────► 全部
 bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
        └─ lift::lift ───► LiftOutput { cfg, values, types }
-            └─ structure::structure ──► StructureOutput { arena, stats }
-                 └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
-                      └─ convert::convert ──► Body
-                           └─ passes::pipeline ──► Body（原地）
-                                └─ emit::emit ──► String
+            └─ nest::lower ──► Cfg（原地改写外部实例读取）
+                 └─ structure::structure ──► StructureOutput { arena, stats }
+                      └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
+                           └─ convert::convert ──► Body
+                                └─ passes::pipeline ──► Body（原地）
+                                     └─ emit::emit ──► String
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
 - `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
-- `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
+- `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
 
 ## 3. IR-A
@@ -127,6 +130,7 @@ pub struct Value {
 pub enum ValueOp {
     Const(Constant),
     LocalGet(LocalId),
+    OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     ArrayLoad,
@@ -208,7 +212,7 @@ impl EffectMask {
 
 | `ValueOp` | `args` |
 | --- | --- |
-| `Const` / `LocalGet` / `New` | `[]` |
+| `Const` / `LocalGet` / `OuterThis` / `New` | `[]` |
 | `FieldGet` | `[target]`（非 static）；static 为 `[]` |
 | `FieldPut` | `[target, value]`（非 static）；static 为 `[value]` |
 | `ArrayLoad` | `[array, index]` |
@@ -242,6 +246,7 @@ impl EffectMask {
 - `FieldPut.desc` 来自常量池的字段引用，是结构事实；`ArrayStore` 不存元素类型，元素目标类型由 `args[0].ty` 求（ADR 0002 §13 的 cast 目标表），节点上再存一份就是第二个事实源。
 - `MonitorEnter`/`MonitorExit` 的 `ty` 解析为 void；`convert` 只做直译产出 `Stmt::MonitorEnter`/`MonitorExit`，`Stmt::Synchronized` 仍由 IR-B pass 合成（§5.4 不变量 8），配对、优先级与回退归 [#9](https://github.com/sodekim/kurisu/issues/9)。锁操作数有 1 次 enter + 1..n 次 exit（`uses >= 2`），按 ADR 0002 §3 必然物化成临时变量，所以配对的锁身份是 `ExprKind::Local(LocalId)` 相等。
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
+- `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
 
 `Lambda` / `MethodRef` 只由 `lambda` 阶段产出，`lift` 只记录 `InvokeKind::Dynamic`。捕获值与接收者放进 `args` 而非 `LambdaBody`，是为了让 def-use 的 `uses` 计数看得到它们，避免被 §3.4 的死值规则删除。
@@ -537,6 +542,7 @@ pub struct Expr {
 pub enum ExprKind {
     Const(Constant),
     Local(LocalId),
+    OuterThis { level: u32 },
     FieldGet {
         target: Option<Box<Expr>>,
         owner: ClassRef,
@@ -700,6 +706,7 @@ pub enum DiagCode {
     TypeSolveDiverged,
     DropFrame,
     CoalesceFailed,
+    NestUnresolved,
     TypeWidened,
     SugarDiverged,
     Unrepresentable,
@@ -799,7 +806,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | 0 | 全部方法产出，**含结构化回退**（labeled `break`/`continue`、dispatcher） | 源码或 dump |
 | 2 | 用法错误：未知 flag/值、`--dump` 重复、`--dump-after` 与 `cfg\|values\|region` 同用、未知 pass 名 | 空 |
 | 3 | 输入错误：读不到文件、`InvalidClassfile` | 空 |
-| 4 | 部分方法占位：`UnsupportedBytecode`、`Unrepresentable`、单方法 `EmitFailed` | 源码（含占位体）或 dump |
+| 4 | 部分方法占位：`UnsupportedBytecode`、`Unrepresentable`、`NestUnresolved`、单方法 `EmitFailed` | 源码（含占位体）或 dump |
 | 5 | 内部错误：类级 `EmitFailed`、panic 兜底 | 空 |
 
 - **结构化回退是 0**：回退是既定策略，产物可编译且语义正确；回退形态只进 `PassReport`、stderr 的 `warn` 与基线计数，不进退出码。
@@ -830,6 +837,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | `CoalesceFailed` | warn | 0 |
 | `TypeWidened` | warn | 0 |
 | `SugarDiverged` | warn | 0 |
+| `NestUnresolved` | error | 4 |
 
 新增码必须同时进本节枚举与本表，否则算契约缺口。
 
@@ -1021,4 +1029,5 @@ body sumTo (int) -> int access=static
 - 本次 IR-A 补洞（`NewArray`/`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit`、`InstanceOf` 收 `TypeRef`、`ClassRef` 含数组二进制名、`EffectMask::SYNC`、`convert` 补 `&Cfg` 入参与 §3.5 落位规则）记录在 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)。
 - `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
+- `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
