@@ -171,11 +171,12 @@ code = "Unrepresentable"
 
 [[case]]
 name = "CtorHeadOpaque"
-kind = "classfail"
+kind = "semantic"
 src = "java/CtorHeadOpaque/CtorHeadOpaque.java"
 main = "demo.CtorHeadOpaque"
-exit = 5
-code = "CtorUnrepresentable"
+stdout = "java/CtorHeadOpaque/expected.txt"
+exit = 0
+code = ""
 
 [[case]]
 name = "LambdaCapture"
