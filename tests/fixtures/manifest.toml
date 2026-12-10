@@ -97,3 +97,30 @@ main = "demo.TypesCasts"
 stdout = "java/TypesCasts/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "WhileDoFor"
+kind = "semantic"
+src = "java/WhileDoFor/WhileDoFor.java"
+main = "demo.WhileDoFor"
+stdout = "java/WhileDoFor/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ForEach"
+kind = "semantic"
+src = "java/ForEach/ForEach.java"
+main = "demo.ForEach"
+stdout = "java/ForEach/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "NestedLabeled"
+kind = "semantic"
+src = "java/NestedLabeled/NestedLabeled.java"
+main = "demo.NestedLabeled"
+stdout = "java/NestedLabeled/expected.txt"
+exit = 0
+code = ""

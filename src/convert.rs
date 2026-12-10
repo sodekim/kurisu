@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt, SwitchCase};
 use crate::ir::cfg::{BlockId, Cfg, Term};
-use crate::ir::region::{Region, RegionArena, RegionId};
+use crate::ir::region::{LoopKind, Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
 use crate::ir::value::{CtorHead, EffectMask, LocalId, Value, ValueArena, ValueId, ValueOp};
 
@@ -113,6 +113,8 @@ struct Converter<'a> {
     stores: BTreeMap<u16, Vec<u32>>,
     barriers: Vec<(u32, u32)>,
     next_temp_slot: u16,
+    suppressed_terms: Vec<BlockId>,
+    declared: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'a> Converter<'a> {
@@ -184,6 +186,8 @@ impl<'a> Converter<'a> {
             stores,
             barriers,
             next_temp_slot,
+            suppressed_terms: Vec::new(),
+            declared: std::collections::BTreeSet::new(),
         }
     }
 
@@ -448,10 +452,37 @@ impl<'a> Converter<'a> {
                 default,
                 follow,
             } => self.emit_switch(*header, cases, default, follow, arena, out),
-            // Only an empty switch case is a `Break` leaf so far: control
-            // leaves the innermost switch, which the emitted `break;` of a
-            // non-falling case body already expresses.
-            Region::Break(_) => Ok(()),
+            Region::Loop {
+                kind,
+                header,
+                body,
+                follow,
+            } => self.emit_loop(*kind, *header, *body, *follow, arena, out),
+            Region::Labeled { label, body } => {
+                let saved = self.declared.clone();
+                let mut stmts = Vec::new();
+                let result = self.emit_region(*body, arena, &mut stmts);
+                self.declared = saved;
+                result?;
+                let inner = if stmts.len() == 1 {
+                    stmts.pop().unwrap_or(Stmt::Empty)
+                } else {
+                    Stmt::Seq(stmts)
+                };
+                out.push(Stmt::Labeled {
+                    label: *label,
+                    body: Box::new(inner),
+                });
+                Ok(())
+            }
+            Region::Break(label) => {
+                out.push(Stmt::Break(*label));
+                Ok(())
+            }
+            Region::Continue(label) => {
+                out.push(Stmt::Continue(*label));
+                Ok(())
+            }
             Region::Return(value) => {
                 let expr = match value {
                     Some(value) => Some(self.expr(*value)?),
@@ -502,15 +533,21 @@ impl<'a> Converter<'a> {
         } else if then_entry != if_true {
             return Err(internal("if arm does not match a branch edge"));
         }
+        let saved = self.declared.clone();
         let mut then_stmts = Vec::new();
         self.emit_region(then_, arena, &mut then_stmts)?;
+        self.declared = saved.clone();
         let else_stmts = match else_ {
             Some(region) => {
                 let mut stmts = Vec::new();
                 self.emit_region(region, arena, &mut stmts)?;
+                self.declared = saved;
                 Some(Box::new(Stmt::Seq(stmts)))
             }
-            None => None,
+            None => {
+                self.declared = saved;
+                None
+            }
         };
         out.push(Stmt::If {
             cond: condition,
@@ -624,7 +661,11 @@ impl<'a> Converter<'a> {
                 }
             };
             let mut body = Vec::new();
-            self.emit_region(group.region, arena, &mut body)?;
+            // A `Break` leaf is an empty case that leaves the switch; the
+            // `break;` is supplied by the switch renderer, not the case body.
+            if !matches!(arena.get(group.region), Some(Region::Break(_))) {
+                self.emit_region(group.region, arena, &mut body)?;
+            }
             if Some(group.region) == field_default {
                 default_body = Some(Box::new(Stmt::Seq(body)));
                 continue;
@@ -661,8 +702,200 @@ impl<'a> Converter<'a> {
                 .and_then(|child| self.region_entry(*child, arena)),
             Region::If { branch, .. } => Ok(*branch),
             Region::Switch { header, .. } => Ok(*header),
-            Region::Break(_) | Region::Return(_) | Region::Throw(_) => {
+            Region::Loop { header, .. } => Ok(*header),
+            Region::Labeled { body, .. } => self.region_entry(*body, arena),
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {
                 Err(internal("terminal region cannot be an if arm"))
+            }
+        }
+    }
+
+    fn emit_loop(
+        &mut self,
+        kind: LoopKind,
+        header: BlockId,
+        body: crate::ir::RegionId,
+        _follow: Option<BlockId>,
+        arena: &RegionArena,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        match kind {
+            LoopKind::While => {
+                let Some(block) = self.cfg.block(header) else {
+                    return Err(internal("missing while header"));
+                };
+                let Term::Branch {
+                    cond,
+                    if_true,
+                    if_false,
+                } = block.term.clone()
+                else {
+                    return Err(internal("while header is not a branch"));
+                };
+                let body_entry = self.region_entry(body, arena)?;
+                let cond = if body_entry == if_true {
+                    self.expr(cond)?
+                } else if body_entry == if_false {
+                    negate(self.expr(cond)?)
+                } else {
+                    return Err(internal("while body does not match a header edge"));
+                };
+                let saved = self.declared.clone();
+                let mut header_stmts = Vec::new();
+                self.emit_block_values(header, &mut header_stmts)?;
+                if header_stmts.is_empty() {
+                    let mut stmts = Vec::new();
+                    let result = self.emit_region(body, arena, &mut stmts);
+                    self.declared = saved;
+                    result?;
+                    out.push(Stmt::While {
+                        cond,
+                        body: Box::new(Stmt::Seq(stmts)),
+                    });
+                    return Ok(());
+                }
+                // A javac header can carry statements before its condition.
+                // Keep them inside the loop and spell the exit as a guard so
+                // they still run on every iteration.
+                let condition_bci = cond.bci;
+                let guard = Stmt::If {
+                    cond: negate(cond),
+                    then_: Box::new(Stmt::Break(None)),
+                    else_: None,
+                };
+                header_stmts.push(guard);
+                let result = self.emit_region(body, arena, &mut header_stmts);
+                self.declared = saved;
+                result?;
+                let ty = self.types.add_resolved(crate::model::TypeRef::boolean());
+                let always = Expr::new(
+                    ExprKind::Const(crate::model::Constant::Boolean(true)),
+                    ty,
+                    condition_bci,
+                );
+                out.push(Stmt::While {
+                    cond: always,
+                    body: Box::new(Stmt::Seq(header_stmts)),
+                });
+                Ok(())
+            }
+            LoopKind::DoWhile => {
+                let latch = self
+                    .find_latch(body, arena, header)?
+                    .ok_or_else(|| internal("do-while body has no latch to its header"))?;
+                self.suppressed_terms.push(latch);
+                let saved = self.declared.clone();
+                let mut stmts = Vec::new();
+                let result = self.emit_region(body, arena, &mut stmts);
+                self.declared = saved;
+                self.suppressed_terms.pop();
+                result?;
+                let Some(block) = self.cfg.block(latch) else {
+                    return Err(internal("missing do-while latch"));
+                };
+                let Term::Branch {
+                    cond,
+                    if_true,
+                    if_false,
+                } = block.term.clone()
+                else {
+                    return Err(internal("do-while latch is not a branch"));
+                };
+                let cond = if if_true == header {
+                    self.expr(cond)?
+                } else if if_false == header {
+                    negate(self.expr(cond)?)
+                } else {
+                    return Err(internal("do-while latch does not branch to the header"));
+                };
+                out.push(Stmt::DoWhile {
+                    body: Box::new(Stmt::Seq(stmts)),
+                    cond,
+                });
+                Ok(())
+            }
+            LoopKind::Infinite => {
+                let saved = self.declared.clone();
+                let mut stmts = Vec::new();
+                let result = self.emit_region(body, arena, &mut stmts);
+                self.declared = saved;
+                result?;
+                let ty = self.types.add_resolved(crate::model::TypeRef::boolean());
+                let cond = Expr::new(
+                    ExprKind::Const(crate::model::Constant::Boolean(true)),
+                    ty,
+                    0,
+                );
+                out.push(Stmt::While {
+                    cond,
+                    body: Box::new(Stmt::Seq(stmts)),
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn find_latch(
+        &self,
+        region: crate::ir::RegionId,
+        arena: &RegionArena,
+        header: BlockId,
+    ) -> Result<Option<BlockId>, DiagError> {
+        let Some(region) = arena.get(region) else {
+            return Err(internal("missing do-while body region"));
+        };
+        match region {
+            Region::Block(block) => {
+                let Some(block) = self.cfg.block(*block) else {
+                    return Err(internal("missing do-while latch block"));
+                };
+                if let Term::Branch {
+                    if_true, if_false, ..
+                } = &block.term
+                {
+                    if *if_true == header || *if_false == header {
+                        return Ok(Some(block.id));
+                    }
+                }
+                Ok(None)
+            }
+            Region::Seq(children) => {
+                for child in children {
+                    if let Some(found) = self.find_latch(*child, arena, header)? {
+                        return Ok(Some(found));
+                    }
+                }
+                Ok(None)
+            }
+            Region::If { then_, else_, .. } => {
+                if let Some(found) = self.find_latch(*then_, arena, header)? {
+                    return Ok(Some(found));
+                }
+                match else_ {
+                    Some(else_) => self.find_latch(*else_, arena, header),
+                    None => Ok(None),
+                }
+            }
+            Region::Loop { body, .. } => self.find_latch(*body, arena, header),
+            Region::Labeled { body, .. } => self.find_latch(*body, arena, header),
+            Region::Switch { cases, default, .. } => {
+                let mut seen = Vec::new();
+                for (_, region) in cases {
+                    if seen.contains(region) {
+                        continue;
+                    }
+                    seen.push(*region);
+                    if let Some(found) = self.find_latch(*region, arena, header)? {
+                        return Ok(Some(found));
+                    }
+                }
+                match default {
+                    Some(default) => self.find_latch(*default, arena, header),
+                    None => Ok(None),
+                }
+            }
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {
+                Ok(None)
             }
         }
     }
@@ -673,6 +906,9 @@ impl<'a> Converter<'a> {
         };
         self.emit_block_values(block_id, out)?;
         self.emit_edge_assignments(block_id, out)?;
+        if self.suppressed_terms.contains(&block_id) {
+            return Ok(());
+        }
         match &block.term {
             Term::Return(value) => {
                 let expr = match value {
@@ -781,7 +1017,12 @@ impl<'a> Converter<'a> {
         Ok(())
     }
 
-    fn emit_value(&self, id: ValueId, value: &Value, out: &mut Vec<Stmt>) -> Result<(), DiagError> {
+    fn emit_value(
+        &mut self,
+        id: ValueId,
+        value: &Value,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
         match &value.op {
             ValueOp::LocalPut(local) => {
                 let ty = self
@@ -794,11 +1035,23 @@ impl<'a> Converter<'a> {
                     .first()
                     .copied()
                     .ok_or_else(|| internal("local write has no value"))?;
-                out.push(Stmt::VarDecl {
-                    local: *local,
-                    ty,
-                    init: Some(self.expr(stored)?),
-                });
+                let is_parameter = self
+                    .vars
+                    .get(*local)
+                    .is_some_and(|info| info.is_param || info.is_this);
+                let expression = self.expr(stored)?;
+                if is_parameter || !self.declared.insert(*local) {
+                    out.push(Stmt::Assign {
+                        target: LValue::Local(*local),
+                        value: expression,
+                    });
+                } else {
+                    out.push(Stmt::VarDecl {
+                        local: *local,
+                        ty,
+                        init: Some(expression),
+                    });
+                }
             }
             ValueOp::FieldPut {
                 owner,
@@ -886,6 +1139,19 @@ impl<'a> Converter<'a> {
         }
         Ok(())
     }
+}
+
+fn negate(expr: Expr) -> Expr {
+    let ty = expr.ty;
+    let bci = expr.bci;
+    Expr::new(
+        ExprKind::UnOp {
+            op: crate::model::UnOpKind::Not,
+            value: Box::new(expr),
+        },
+        ty,
+        bci,
+    )
 }
 
 fn push_use(use_bcis: &mut [Vec<u32>], id: ValueId, bci: u32) {

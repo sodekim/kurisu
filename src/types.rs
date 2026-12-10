@@ -175,6 +175,34 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
                 refine_stmt(default, types);
             }
         }
+        Stmt::While { cond, body } => {
+            refine_expr(cond, types);
+            refine_stmt(body, types);
+        }
+        Stmt::DoWhile { body, cond } => {
+            refine_stmt(body, types);
+            refine_expr(cond, types);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                refine_stmt(stmt, types);
+            }
+            if let Some(cond) = cond {
+                refine_expr(cond, types);
+            }
+            refine_stmt(body, types);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            refine_expr(iterable, types);
+            refine_stmt(body, types);
+        }
+        Stmt::Labeled { body, .. } => refine_stmt(body, types),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => refine_expr(expr, types),
         Stmt::Return(None) | Stmt::Empty => {}
     }
@@ -437,6 +465,34 @@ fn walk_uses_stmt(
                 walk_uses_stmt(default, expected, types, vars, uses);
             }
         }
+        Stmt::While { cond, body } => {
+            walk_uses_expr(cond, Context::Boolean, uses);
+            walk_uses_stmt(body, expected, types, vars, uses);
+        }
+        Stmt::DoWhile { body, cond } => {
+            walk_uses_stmt(body, expected, types, vars, uses);
+            walk_uses_expr(cond, Context::Boolean, uses);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                walk_uses_stmt(stmt, expected, types, vars, uses);
+            }
+            if let Some(cond) = cond {
+                walk_uses_expr(cond, Context::Boolean, uses);
+            }
+            walk_uses_stmt(body, expected, types, vars, uses);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            walk_uses_expr(iterable, Context::Reference, uses);
+            walk_uses_stmt(body, expected, types, vars, uses);
+        }
+        Stmt::Labeled { body, .. } => walk_uses_stmt(body, expected, types, vars, uses),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             walk_uses_expr(expr, Context::Reference, uses)
         }
@@ -606,6 +662,34 @@ impl<'a> Walker<'a> {
                     self.stmt(default, ret);
                 }
             }
+            Stmt::While { cond, body } => {
+                self.expr(cond, &TypeRef::boolean());
+                self.stmt(body, ret);
+            }
+            Stmt::DoWhile { body, cond } => {
+                self.stmt(body, ret);
+                self.expr(cond, &TypeRef::boolean());
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+            } => {
+                for stmt in init.iter_mut().chain(update.iter_mut()) {
+                    self.stmt(stmt, ret);
+                }
+                if let Some(cond) = cond {
+                    self.expr(cond, &TypeRef::boolean());
+                }
+                self.stmt(body, ret);
+            }
+            Stmt::ForEach { iterable, body, .. } => {
+                self.expr_any(iterable);
+                self.stmt(body, ret);
+            }
+            Stmt::Labeled { body, .. } => self.stmt(body, ret),
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => self.expr_any(expr),
             Stmt::Return(value) => {
                 if let Some(value) = value {
@@ -1091,6 +1175,34 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
                 sanitize_stmt(default, diags);
             }
         }
+        Stmt::While { cond, body } => {
+            sanitize_expr(cond, diags);
+            sanitize_stmt(body, diags);
+        }
+        Stmt::DoWhile { body, cond } => {
+            sanitize_stmt(body, diags);
+            sanitize_expr(cond, diags);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                sanitize_stmt(stmt, diags);
+            }
+            if let Some(cond) = cond {
+                sanitize_expr(cond, diags);
+            }
+            sanitize_stmt(body, diags);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            sanitize_expr(iterable, diags);
+            sanitize_stmt(body, diags);
+        }
+        Stmt::Labeled { body, .. } => sanitize_stmt(body, diags),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => sanitize_expr(expr, diags),
         Stmt::Return(None) | Stmt::Empty => {}
     }

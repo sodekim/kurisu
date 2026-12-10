@@ -11,7 +11,6 @@ use crate::ir::value::ValueId;
 pub(crate) struct RegionId(pub(crate) u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[allow(dead_code)]
 pub(crate) struct LabelId(pub(crate) u32);
 
 #[derive(Clone, Debug, Default)]
@@ -21,12 +20,18 @@ pub(crate) struct LabelAllocator {
 }
 
 impl LabelAllocator {
-    #[allow(dead_code)]
     pub(crate) fn alloc(&mut self) -> LabelId {
         let id = LabelId(self.next);
         self.next += 1;
         id
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LoopKind {
+    While,
+    DoWhile,
+    Infinite,
 }
 
 #[derive(Clone, Debug)]
@@ -49,10 +54,20 @@ pub(crate) enum Region {
         default: Option<RegionId>,
         follow: Option<BlockId>,
     },
-    /// Leaves the innermost `Switch`/`Loop`; only `None` (unlabeled) is
-    /// produced so far, and only as an empty switch case.
+    Loop {
+        kind: LoopKind,
+        header: BlockId,
+        body: RegionId,
+        follow: Option<BlockId>,
+    },
+    Labeled {
+        label: LabelId,
+        body: RegionId,
+    },
+    /// Leaves the innermost `Switch`/`Loop`; `None` is unlabeled.
     Break(Option<LabelId>),
-    #[allow(dead_code)] // terminal leaves; the If milestone emits them as Block terms.
+    Continue(Option<LabelId>),
+    #[allow(dead_code)] // terminal leaves; block handlers emit returns directly.
     Return(Option<ValueId>),
     #[allow(dead_code)]
     Throw(ValueId),
@@ -83,7 +98,9 @@ impl RegionArena {
             Region::Seq(children) => children.first().and_then(|child| self.entry(*child)),
             Region::If { branch, .. } => Some(*branch),
             Region::Switch { header, .. } => Some(*header),
-            Region::Break(_) | Region::Return(_) | Region::Throw(_) => None,
+            Region::Loop { header, .. } => Some(*header),
+            Region::Labeled { body, .. } => self.entry(*body),
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => None,
         }
     }
 
@@ -186,7 +203,15 @@ impl RegionArena {
                     self.collect_exits(cfg, region, exits)?;
                 }
             }
-            Region::Break(_) | Region::Return(_) | Region::Throw(_) => {}
+            Region::Loop { body, follow, .. } => {
+                if let Some(follow) = follow {
+                    exits.insert(*follow);
+                    return Ok(());
+                }
+                self.collect_exits(cfg, *body, exits)?;
+            }
+            Region::Labeled { body, .. } => self.collect_exits(cfg, *body, exits)?,
+            Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {}
         }
         Ok(())
     }

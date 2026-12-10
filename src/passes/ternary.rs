@@ -47,6 +47,18 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
                 rewrite(default, stats);
             }
         }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            rewrite(body, stats)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                rewrite(stmt, stats);
+            }
+            rewrite(body, stats);
+        }
+        Stmt::ForEach { body, .. } => rewrite(body, stats),
         _ => {}
     }
 }
@@ -187,6 +199,18 @@ fn simplify_seq(stmt: &mut Stmt) {
                 simplify_seq(default);
             }
         }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            simplify_seq(body)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                simplify_seq(stmt);
+            }
+            simplify_seq(body);
+        }
+        Stmt::ForEach { body, .. } => simplify_seq(body),
         _ => {}
     }
 }
@@ -223,6 +247,27 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
                     .as_ref()
                     .map_or(0, |default| local_uses(default, local))
         }
+        Stmt::While { cond, body } => expr_uses(cond, local) + local_uses(body, local),
+        Stmt::DoWhile { body, cond } => local_uses(body, local) + expr_uses(cond, local),
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            init.iter().map(|stmt| local_uses(stmt, local)).sum::<u32>()
+                + cond.as_ref().map_or(0, |cond| expr_uses(cond, local))
+                + update
+                    .iter()
+                    .map(|stmt| local_uses(stmt, local))
+                    .sum::<u32>()
+                + local_uses(body, local)
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            expr_uses(iterable, local) + local_uses(body, local)
+        }
+        Stmt::Labeled { body, .. } => local_uses(body, local),
+        Stmt::Break(_) | Stmt::Continue(_) => 0,
         Stmt::Return(None) | Stmt::Empty => 0,
     }
 }

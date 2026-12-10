@@ -26,6 +26,12 @@ const BRANCHING: [(&str, &str); 3] = [
     ("NestedIf", "demo.NestedIf"),
 ];
 
+const LOOPING: [(&str, &str); 3] = [
+    ("WhileDoFor", "demo.WhileDoFor"),
+    ("ForEach", "demo.ForEach"),
+    ("NestedLabeled", "demo.NestedLabeled"),
+];
+
 #[test]
 fn golden_body_and_source() {
     let javac = jdk_tool("javac");
@@ -137,7 +143,7 @@ fn branching_region_and_body_goldens() {
     let work = root.join("target/golden-branches");
     let _ = fs::remove_dir_all(&work);
 
-    for (name, main) in BRANCHING {
+    for (name, main) in BRANCHING.into_iter().chain(LOOPING) {
         let bytes = compile_fixture(&javac, &root, &work, name, main);
         let golden = root.join("tests/golden").join(name);
 
@@ -160,6 +166,13 @@ fn branching_region_and_body_goldens() {
                     "{name}: {} uses a fallback",
                     method.name
                 );
+                if name == "NestedLabeled" && method.name == "nested" {
+                    assert_eq!(stats.labels, 1, "NestedLabeled: expected one label");
+                    assert!(
+                        stats.escape_edges >= 2,
+                        "NestedLabeled: expected labeled break/continue escapes"
+                    );
+                }
             }
         }
 

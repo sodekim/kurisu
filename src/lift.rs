@@ -77,10 +77,13 @@ pub(crate) fn lift(
         code,
         plan.pc_to_block.clone(),
         plan.instr_ranges.clone(),
+        plan.loop_headers.clone(),
     );
     let initial_local = lifter.initial_local.clone();
     let mut ctor_head = None;
     let block_count = plan.blocks.len() + 2;
+    lifter.block_entry_locals = vec![None; block_count];
+    let mut block_entry_locals = vec![None; block_count];
     let mut blocks: Vec<Option<Block>> = vec![None; block_count];
     let mut incoming: Vec<Vec<Incoming>> = (0..block_count).map(|_| Vec::new()).collect();
 
@@ -95,6 +98,8 @@ pub(crate) fn lift(
         id: BlockId(0),
         start_pc: 0,
         end_pc: 0,
+        instrs: 0..0,
+        trampoline: false,
         stack_in: Vec::new(),
         term: Term::Goto(BlockId(1)),
         succ: SmallVec::new(),
@@ -104,6 +109,8 @@ pub(crate) fn lift(
         id: BlockId(block_count as u32 - 1),
         start_pc: code.code_len,
         end_pc: code.code_len,
+        instrs: code.instrs.len()..code.instrs.len(),
+        trampoline: false,
         stack_in: Vec::new(),
         term: Term::Return(None),
         succ: SmallVec::new(),
@@ -120,6 +127,8 @@ pub(crate) fn lift(
                 Err(error) => return Err(error.with_head(&ctor_head)),
             }
         };
+        block_entry_locals[block_id.0 as usize] = Some(entry_locals.clone());
+        lifter.block_entry_locals = block_entry_locals.clone();
         let outgoing = match lifter.simulate(
             block_id,
             planned.end_pc,
@@ -136,6 +145,8 @@ pub(crate) fn lift(
             id: block_id,
             start_pc: planned.start_pc,
             end_pc: planned.end_pc,
+            instrs: plan.instr_ranges[index + 1].clone(),
+            trampoline: planned.trampoline,
             stack_in: outgoing.stack_in,
             term: outgoing.term,
             succ: SmallVec::new(),
@@ -207,12 +218,16 @@ struct Outgoing {
 struct PlannedBlock {
     start_pc: u32,
     end_pc: u32,
+    trampoline: bool,
 }
 
 struct BlockPlan {
     blocks: Vec<PlannedBlock>,
     pc_to_block: std::collections::BTreeMap<u32, BlockId>,
     instr_ranges: Vec<std::ops::Range<usize>>,
+    /// Innermost natural-loop header for each planned block, indexed like
+    /// `blocks` (planned block `i` is `BlockId(i + 1)`).
+    loop_headers: Vec<Option<BlockId>>,
 }
 
 fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
@@ -348,13 +363,6 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                         format!("branch target {target_pc} has no block"),
                     )
                 })?;
-                if raw[target_index].start_pc <= raw[index].start_pc {
-                    return Err(LiftError::new(
-                        DiagCode::UnsupportedBytecode,
-                        Some(instruction.pc),
-                        "backward branch (loops are not supported yet)",
-                    ));
-                }
                 let if_false = fallthrough.ok_or_else(|| {
                     LiftError::new(
                         DiagCode::UnsupportedBytecode,
@@ -380,13 +388,6 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                         format!("goto target {target_pc} has no block"),
                     )
                 })?;
-                if raw[target_index].start_pc <= raw[index].start_pc {
-                    return Err(LiftError::new(
-                        DiagCode::UnsupportedBytecode,
-                        Some(instruction.pc),
-                        "backward goto (loops are not supported yet)",
-                    ));
-                }
                 raw[index].succ.push(BlockId(target_index as u32 + 1));
             }
             Instr::Switch(table) => {
@@ -431,6 +432,51 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
         }
     }
 
+    // Natural loops over the raw successor graph. `lift` coalesces stores to a
+    // slot inside a loop onto the loop header's entry LocalId, so loop-carried
+    // locals stay one Java variable instead of gaining a version per update.
+    let mut raw_preds: Vec<Vec<usize>> = vec![Vec::new(); raw.len()];
+    for (index, block) in raw.iter().enumerate() {
+        for successor in &block.succ {
+            if let Some(slot) = raw_preds.get_mut(successor.0 as usize - 1) {
+                slot.push(index);
+            }
+        }
+    }
+    let mut latches: std::collections::BTreeMap<usize, std::collections::BTreeSet<usize>> =
+        std::collections::BTreeMap::new();
+    for (index, block) in raw.iter().enumerate() {
+        for successor in &block.succ {
+            let target = successor.0 as usize - 1;
+            if raw[target].start_pc <= block.start_pc {
+                latches.entry(target).or_default().insert(index);
+            }
+        }
+    }
+    let mut raw_loop_of: Vec<Option<usize>> = vec![None; raw.len()];
+    for (header, latch_set) in latches {
+        let mut body = std::collections::BTreeSet::new();
+        body.insert(header);
+        let mut pending: Vec<usize> = latch_set.into_iter().collect();
+        while let Some(block) = pending.pop() {
+            if block == header || !body.insert(block) {
+                continue;
+            }
+            if let Some(preds) = raw_preds.get(block) {
+                pending.extend(preds.iter().copied());
+            }
+        }
+        for block in body {
+            let replace = match raw_loop_of[block] {
+                Some(existing) => raw[header].start_pc > raw[existing].start_pc,
+                None => true,
+            };
+            if replace {
+                raw_loop_of[block] = Some(header);
+            }
+        }
+    }
+
     let mut reachable = std::collections::BTreeSet::new();
     let mut pending = vec![0usize];
     while let Some(index) = pending.pop() {
@@ -454,20 +500,35 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
     let mut blocks = Vec::with_capacity(kept.len());
     let mut pc_to_block = std::collections::BTreeMap::new();
     let mut instr_ranges = vec![0..0; kept.len() + 2];
+    let mut loop_headers = Vec::with_capacity(kept.len());
     for (position, old) in kept.iter().enumerate() {
         let block_id = BlockId(position as u32 + 1);
         pc_to_block.insert(raw[*old].start_pc, block_id);
         instr_ranges[position + 1] = raw[*old].instrs.clone();
+        let trampoline = raw[*old].instrs.len() == 1
+            && matches!(
+                code.instrs
+                    .get(raw[*old].instrs.start)
+                    .map(|instruction| &instruction.op),
+                Some(Instr::Goto(_))
+            );
         blocks.push(PlannedBlock {
             start_pc: raw[*old].start_pc,
             end_pc: raw[*old].end_pc,
+            trampoline,
         });
+        loop_headers.push(
+            raw_loop_of[*old]
+                .and_then(|header| new_index.get(&header).copied())
+                .map(|position| BlockId(position as u32 + 1)),
+        );
     }
     instr_ranges[kept.len() + 1] = code.instrs.len()..code.instrs.len();
     Ok(BlockPlan {
         blocks,
         pc_to_block,
         instr_ranges,
+        loop_headers,
     })
 }
 
@@ -487,6 +548,8 @@ struct Lifter<'a> {
     current_block: BlockId,
     fallthrough: Option<BlockId>,
     term: Option<Term>,
+    loop_headers: Vec<Option<BlockId>>,
+    block_entry_locals: Vec<Option<Vec<Option<LocalId>>>>,
     frames: Vec<crate::model::StackMapFrame>,
     diags: Vec<crate::diag::DiagError>,
 }
@@ -498,6 +561,7 @@ impl<'a> Lifter<'a> {
         code: &'a CodeView,
         pc_to_block: std::collections::BTreeMap<u32, BlockId>,
         instr_ranges: Vec<std::ops::Range<usize>>,
+        loop_headers: Vec<Option<BlockId>>,
     ) -> Self {
         let mut types = TypeTable::default();
         let mut vars = VarTable::default();
@@ -577,6 +641,8 @@ impl<'a> Lifter<'a> {
             current_block: BlockId(1),
             fallthrough: None,
             term: None,
+            loop_headers,
+            block_entry_locals: Vec::new(),
             frames: code.frames.clone(),
             diags: Vec::new(),
         }
@@ -1809,6 +1875,31 @@ impl<'a> Lifter<'a> {
 
     fn store_local(&mut self, slot: u16, value: ValueId, ty: TypeRef, bci: u32, next_pc: u32) {
         self.coerce_value(value, ty.clone());
+        let lvt = lvt_for(self.code, slot, next_pc).or_else(|| lvt_for(self.code, slot, bci));
+        if let Some(base) = self.loop_local_for(slot) {
+            let same_name = match (self.vars.get(base), lvt) {
+                (Some(info), Some(entry)) => {
+                    info.name.is_none()
+                        || info.name.as_deref() == Some(&*entry.name)
+                        || entry.name.is_empty()
+                }
+                _ => true,
+            };
+            if same_name {
+                if let Some(entry) = self.current_local.get_mut(usize::from(slot)) {
+                    *entry = Some(base);
+                }
+                self.values.push(Value {
+                    op: ValueOp::LocalPut(base),
+                    args: SmallVec::from_slice(&[value]),
+                    ty: self.types.add_resolved(TypeRef::void()),
+                    bci,
+                    def_block: self.current_block,
+                    effects: EffectMask::WRITES,
+                });
+                return;
+            }
+        }
         let next_version = self
             .next_version
             .get(usize::from(slot))
@@ -1818,7 +1909,6 @@ impl<'a> Lifter<'a> {
             *version = version.saturating_add(1);
         }
         let local = LocalId::new(slot, next_version);
-        let lvt = lvt_for(self.code, slot, next_pc).or_else(|| lvt_for(self.code, slot, bci));
         let lvtt = lvtt_for(self.code, slot, next_pc).or_else(|| lvtt_for(self.code, slot, bci));
         let ty = self.types.add_resolved(ty);
         if let Some(lvtt) = lvtt {
@@ -1849,6 +1939,18 @@ impl<'a> Lifter<'a> {
             def_block: self.current_block,
             effects: EffectMask::WRITES,
         });
+    }
+
+    fn loop_local_for(&self, slot: u16) -> Option<LocalId> {
+        let header = self
+            .loop_headers
+            .get(self.current_block.0 as usize - 1)
+            .copied()
+            .flatten()?;
+        self.block_entry_locals
+            .get(header.0 as usize)
+            .and_then(|locals| locals.as_ref())
+            .and_then(|locals| locals.get(usize::from(slot)).copied().flatten())
     }
 
     fn lvt_type(&self, slot: u16, bci: u32) -> Option<TypeRef> {
@@ -2407,21 +2509,12 @@ mod tests {
     }
 
     #[test]
-    fn backward_branch_is_a_method_level_rejection() {
+    fn backward_goto_lifts_as_a_self_loop() {
         let code = CodeView {
-            max_stack: 1,
-            max_locals: 1,
-            code_len: 2,
-            instrs: vec![
-                instruction(
-                    0,
-                    Instr::Branch {
-                        kind: crate::model::CondKind::Ne,
-                        target: 0,
-                    },
-                ),
-                instruction(1, Instr::Return),
-            ],
+            max_stack: 0,
+            max_locals: 0,
+            code_len: 1,
+            instrs: vec![instruction(0, Instr::Goto(0))],
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
@@ -2429,9 +2522,13 @@ mod tests {
         };
         let method = method("b", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
-        let error = lift(&class, &method, &Budget::default()).expect_err("loop must fail");
-        assert_eq!(error.code, DiagCode::UnsupportedBytecode);
-        assert_eq!(error.bci, Some(0));
+        let lifted = lift(&class, &method, &Budget::default()).expect("loop lifts");
+        let structured = structure::structure(&lifted.cfg).expect("loop structures");
+        assert!(structured
+            .arena
+            .regions
+            .iter()
+            .any(|region| matches!(region, crate::ir::region::Region::Loop { .. })));
     }
 
     #[test]
