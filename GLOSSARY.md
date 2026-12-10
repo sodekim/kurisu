@@ -65,3 +65,15 @@ _Avoid_: goto 回退、标签跳转
 **desugared**:
 保留 javac 脱糖后的形状（如 String switch、try-with-resources、增强 `for`），不强行还原源码糖。
 _Avoid_: 未优化、原始字节码
+
+**dump**:
+由 `diag` 按固定排序生成的确定性文本视图，分 cfg/values/region/body 四种；服务 golden 与调试，不是序列化格式，不承诺跨版本兼容。
+_Avoid_: 序列化、快照文件、`--dump-stmt`
+
+**占位体**:
+方法无法反编译时用来代替其方法体的固定形态代码，只携带一个稳定原因码。
+_Avoid_: 空方法、stub
+
+**原因码**:
+稳定的字符串标识，是诊断唯一的机器可读身份；人类可读文案随它出现，但不受契约约束。
+_Avoid_: 错误信息、错误号

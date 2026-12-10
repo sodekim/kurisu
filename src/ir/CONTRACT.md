@@ -489,20 +489,217 @@ pub struct PassReport {
 - 库层不 panic；`unwrap`/`expect` 只在测试与 vendor 补丁。
 - `Budget` 由 `diag` 拥有，沿 stage/pass 传递；`budget_hit` 记录原因，不静默丢弃。
 - 结构化失败必须产出合法 `Region`（回退）或返回 `DiagError`，不得 panic。
-- `DiagCode` 是稳定字符串码，用于统计与 golden。
+- `DiagCode` 是稳定字符串码，用于 stderr、统计与占位体；`DiagError.message` 不是契约，可随时改文案。
+
+### 7.1 诊断落点与行格式
+
+诊断只有一个人类可读落点：**stderr**。dump 与 emit 产物都不带诊断文案——dump 是 golden 的输入，掺日志会让 golden 依赖文案；emit 是唯一语法输出点，不兼职日志。
+
+方法彻底失败时，emit 输出**占位体**，只含稳定码：
+
+```java
+static int sumTo(int n) {
+  throw new UnsupportedOperationException("kurisu: Unrepresentable");
+}
+```
+
+占位体不含 `bci`、`block`、`message`：否则 bci 一挪，`.java` golden 就跟着漂。
+
+stderr 每行一条：
+
+```text
+error[Unrepresentable] convert sumTo(I)I bci=44 block=b7: cannot express dup_x1 pair as value
+warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 exhausted, regressed to labeled-goto
+```
+
+格式：`<severity>[<DiagCode>] <stage> <name><desc> bci=<n> block=<b#>: <message>`，缺失的定位信息写 `bci=-`、`block=-`；方法用原始描述符（`sumTo(I)I`），与 `javap` 对照方便。
+
+- `severity` 是导出量，不在码表里：导致该方法占位体或类级失败的写 `error`，降级但仍产出完整结构的写 `warn`。
+- 不写时间戳、绝对路径、源码行列；输入只写文件 basename。
+- 排序 `(方法声明顺序, bci 升序, DiagCode 字典序)`；同一 `(stage, code, bci, block)` 只打一次。
+- 只有 `DiagCode` 与字段布局是契约；`message` 只供人读，不进任何 golden。
+
+### 7.2 退出码
+
+| 码 | 含义 | stdout |
+| --- | --- | --- |
+| 0 | 全部方法产出，**含结构化回退**（labeled `break`/`continue`、dispatcher） | 源码或 dump |
+| 2 | 用法错误：未知 flag/值、`--dump` 重复、`--dump-after` 与 `cfg\|values\|region` 同用、未知 pass 名 | 空 |
+| 3 | 输入错误：读不到文件、`InvalidClassfile` | 空 |
+| 4 | 部分方法占位：`UnsupportedBytecode`、`Unrepresentable`、单方法 `EmitFailed` | 源码（含占位体）或 dump |
+| 5 | 内部错误：类级 `EmitFailed`、panic 兜底 | 空 |
+
+- **结构化回退是 0**：回退是既定策略，产物可编译且语义正确；回退形态只进 `PassReport`、stderr 的 `warn` 与基线计数，不进退出码。
+- **4 与 5 的分界是「谁错」**：输入超出支持面是 4（可预期，有占位体）；kurisu 自己 emit 出非法 Java 或 panic 是 5（bug）。
+- `TypeSolveDiverged` 默认 `warn`（保留上界渲染，让 javac 判），只有真导致该方法 `EmitFailed` 才计 4。
+- 退出码只增不改：已分配的码不得改含义。
 
 ## 8. dump 与 golden
 
-- `diag::dump_cfg` / `dump_values` / `dump_region` / `dump_body` 输出确定性文本。
-- 排序：blocks/values/regions/types 按 id；vars 按 `(slot, version)`；边按 `(from, kind, to)`；switch cases 按 key 升序；labels 按分配顺序。
-- 不输出时间戳与绝对路径。
-- CLI：`--dump=cfg|values|region|body`，`--dump-after=<pass>`。
-- golden：`tests/golden/<class>/<method>.ir` 与 `.java`，`assert_eq!` 文本比对。
-- 不 derive serde；`Debug` 仅供开发调试。
+`diag::dump_cfg` / `dump_values` / `dump_region` / `dump_body` 输出确定性文本。不 derive serde；`Debug` 仅供开发调试。格式只保证**构建内确定性**（同 commit、同输入、两次运行逐字节相同），不承诺跨版本兼容，也不加版本行。
+
+### 8.1 通用规则
+
+- 纯 ASCII：字符串与标识符里的非 ASCII 一律 `\uXXXX` 转义。
+- 缩进 2 空格一级；行尾无空白；`LF`；输出以单个换行结束。
+- 不输出时间戳、绝对路径、内存地址、哈希。
+- 头行：`<kind> <name> (<params>) -> <ret> access=<flags>  <kind-specific counts>`。`access` 按 JVM 标志位序（`public private protected static final synchronized bridge varargs native abstract strict synthetic`），无标志写 `access=-`。
+- 字段之间两个空格分隔，不做列对齐。
+- **结构性缺失不打印；值是集合的属性一律打印，空集写 `[]`。**
+
+身份词法：
+
+| 对象 | 写法 | 例 |
+| --- | --- | --- |
+| Block | `b<n>` | `b12` |
+| Region | `r<n>` | `r4` |
+| Label | `lbl<n>` | `lbl1` |
+| Value（仅 cfg/values） | `v<n>` | `v7` |
+| TypeVar（仅未解时露出） | `?t<n>` | `?t3` |
+| Local | `x<slot>.<version>` | `x1.0` |
+| 常量 | Java 字面量 | `0`、`"abc"` |
+
+`L<n>` 不用于 block：会与 label 混淆。
+
+类型：已解一律写 emit 的 Java 源形态（`int`、`int[]`、`java.lang.String`、`java.util.Map.Entry`），内部名 `java/util/Map$Entry` 不出现；未解写 `?t<n>`，并在头行之后跟一个 `types` 区块，只列正文出现的未解 TypeVar，按 id 升序：
+
+```text
+  types
+    t3 ?  lower=?  upper=java.lang.Object
+```
+
+已解类型不进 `types` 区块：正文已写清楚，重复即两处会漂移的事实。
+
+常量：
+
+| 常量 | 写法 |
+| --- | --- |
+| int | 十进制，无后缀 |
+| long | 十进制 + `L` |
+| float | 最短可往返十进制 + 强制小数点 + `f`：`1.0f`、`0.5f` |
+| double | 最短可往返十进制 + 强制小数点：`1.0`、`0.5` |
+| float/double 特殊值 | `NaNf`/`Infinityf`/`-Infinityf`、`NaN`/`Infinity`/`-Infinity`（emit 的 `Float.NaN` 是另一个渲染器的事） |
+| char | `'a'`、`'\n'`、`'\u0000'` |
+| String | 双引号；`\"` `\\` `\n` `\r` `\t` `\b` `\f`；其余非 ASCII 与不可打印字节写 `\uXXXX`（CESU-8 代理对写两个 `\uXXXX`）；不截断 |
+| null | `null` |
+| class literal | `java.lang.String.class` |
+| MethodHandle / MethodType | `methodhandle(invokeStatic java/lang/Object.toString:()Ljava/lang/String;)`、`methodtype(()->void)` |
+
+浮点用自写的最短可往返十进制，不依赖 `Debug`，避免跨平台与 Rust 版本漂移。
+
+排序（所有 dump 共用）：blocks/values/regions/types 按 id；vars 按 `(slot, version)`；边按 `(from, kind, to)`；switch cases 按 key 升序；labels 按分配顺序。
+
+### 8.2 cfg
+
+```text
+cfg sumTo (int) -> int access=static  blocks=6 entry=b0 exit=b5
+  handlers
+    pc=8..14 -> catch java.lang.Exception at b4
+    pc=0..14 -> catch_all at b4
+  b0 entry  preds=[] succs=[b1] stack_in=[]
+    goto b1
+  b1 pc=0..8  preds=[b0,b3] succs=[b2,b5] stack_in=[]
+    branch v4  if_true=b2 if_false=b5
+  b5 exit  preds=[b1,b3] succs=[] stack_in=[]
+```
+
+- 每块两行：块头 + 终结符（缩进 4 空格）。虚拟块写 `entry`/`exit` 代替 `pc=..`。
+- `preds`/`succs`/`stack_in` 总是打印，空写 `[]`。
+- `handlers` 是独立表；`pc=` 是半开区间 `[start_pc, end_pc)`，与异常表一致；`catch_all` 与带类型的 catch 分开写。
+- **不含字节码指令**：`ir` 看不到 `CodeView`，`Block.instrs` 只是指令下标区间；要看指令用 `javap -c`。为它新增 `diag ──► model` 依赖边不值得（§9 要求 ADR）。
+- 终结符渲染：`goto b<n>`、`branch v<n>  if_true=b<a> if_false=b<b>`、`switch v<n>  cases=[0->b2, 1->b4] default=b5`、`return`、`return v<n>`、`throw v<n>`。
+
+### 8.3 values
+
+```text
+values sumTo (int) -> int access=static  count=14
+  v0  const 0  ty=int  uses=1  bci=0
+  v7  invoke virtual java.io.PrintStream.println(int) -> void  ty=void  uses=0  bci=20  args=[v1,v2]  eff=calls
+  v9  phi  ty=?t3  uses=2  bci=8  args=[b2->v5,b3->v7]
+```
+
+- 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  args=[..]  eff=<mask>`。
+- `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls` 顺序用 `|` 连接。
+- `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`arrayload`、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <class>`、`length`、`phi`。
+- `invoke dynamic` 的 bootstrap 渲染留空位：`BootstrapRef` 的文本形态由 `#10` 落地时补进本节，本票不预造。
+
+### 8.4 region
+
+```text
+region sumTo (int) -> int access=static  regions=8 labels=1
+  r0 seq
+    r1 block b0
+    r2 loop kind=for header=b1 follow=b5
+      r3 seq
+        r4 block b2
+        r5 if branch=b3 follow=b4
+          then r6 block b2
+    r7 return v12
+```
+
+- 结构行 `r<id> <kind> [attrs]`，子行缩进一级。
+- `If` 子行加 `then`/`else` 前缀（`else` 缺失时不打印）；`Loop` 的 body 直接缩进，不加前缀；`Try` 用 `body`/`catch <type>:`/`finally:` 前缀；`Switch` 用 `case <key>:`/`default:` 前缀；`Labeled` 写 `r<n> labeled label=lbl<m>` 后接缩进的 body。
+- `break`/`continue` 的 label、`return`/`throw` 的 value 内联在同一行。
+
+### 8.5 body
+
+```text
+body sumTo (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  bci=0
+    for
+      init
+        decl x2.0 : int
+          const 0  bci=1
+      cond
+        binop lt  ty=int  bci=4
+          local x2.0
+          local x0.0
+      step
+        assign x2.0
+          binop add  ty=int  bci=16
+            local x2.0
+            const 1
+      body
+        assign x1.0
+          binop add  ty=int  bci=12
+            local x1.0
+            local x2.0
+    return
+      local x1.0  bci=18
+```
+
+- IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`body`/`catch <type> (x<n>):`/`finally:`）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
+
+### 8.6 CLI
+
+- `--dump=cfg|values|region|body`：写 stdout 并**替代**源码输出；只接受一次，重复指定是用法错误；不提供输出文件参数。
+- `--dump-after=<pass>`：只与 `--dump=body` 合法；值域是 §8.7 的 pass 名集合；与 `cfg|values|region` 同用、或名字未知，都是用法错误（退出码 2，stderr 列出合法值）。
+- 不提供 `--dump-stmt`、`--stats`、`--bless`。
+
+### 8.7 pass 名
+
+- `passes` 模块持有唯一一张注册表 `PASSES: &[&str]`；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
+- pass 名与 Rust 标识符逐字相同（`snake_case`），不做 kebab 转换。
+- **半公开**：文档与 `--help` 列出当前集合，但不承诺稳定；改名不需要别名或兼容层，改名 PR 须写明哪个 pass 改了名，因为 golden 变更必须能追溯到 pass。
+
+### 8.8 golden
+
+- T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<class>/<method>.ir`；emit 的源码 → `tests/golden/<class>/<method>.java`。
+- `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。
+- `region` 快照不在本契约内：`docs/adr/0001-ir-shape.md` 允许 `Region` 独立 golden，是否要、放哪里，由 [控制流结构化选型与可编译回退边界](https://github.com/sodekim/kurisu/issues/7) 决定。
+- `--dump-after=<pass>` 只做调试，不进 golden。
+- golden 变更必须人工评审；CI 不提供 `--bless`；格式不版本化（见本章开头）。
 
 ## 9. 变更规则
 
 - 先改本文件，再改代码；不兼容的形状变更新增 ADR。
 - 新增 `Stmt`/`Expr`/`ValueOp` 变体必须同时更新 emit、passes 与 dump。
+- dump 行格式或诊断行格式的变更，先改 §7/§8，再改代码与 golden；改了格式必须在 PR 里说明是格式变更还是语义变更。
+- 新增 `DiagCode` 必须同时更新 §7 的枚举与 §7.2 的退出码归属。
 - 模块依赖图变更需要 ADR。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
