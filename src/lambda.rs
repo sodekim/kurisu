@@ -15,7 +15,8 @@ use std::sync::Arc;
 use crate::diag::{Budget, DiagCode, DiagError, Stage};
 use crate::ir::body::Body;
 use crate::ir::value::{
-    EffectMask, LambdaBody, LocalId, MethodRefForm, MethodRefInfo, Value, ValueArena, ValueOp,
+    EffectMask, ErasedSam, LambdaBody, LocalId, MethodRefForm, MethodRefInfo, Value, ValueArena,
+    ValueOp,
 };
 use crate::model::{
     AccessFlags, BootstrapArg, BootstrapRef, ClassFile, ClassRef, InvokeKind, MethodDescriptor,
@@ -35,11 +36,17 @@ pub(crate) trait MethodDecompiler {
 
 /// One validated bootstrap argument protocol.
 struct Site<'a> {
+    /// The erased SAM signature (`samMethodType`).
+    sam: &'a MethodDescriptor,
     /// The implementation method (`implMethod`).
     impl_method: &'a MethodHandleRef,
     /// The instantiated generic signature (`instantiatedMethodType`).
     instantiated: &'a MethodDescriptor,
     markers: Vec<ClassRef>,
+    /// A `FLAG_BRIDGES` entry disagrees with `instantiatedMethodType` in
+    /// arity or return type (ADR 0008 §6): lambda syntax cannot express the
+    /// site and it needs the anonymous-class fallback.
+    bridges_incompatible: bool,
 }
 
 /// Lower every recognized call site in `values`. Unrecognized sites are
@@ -57,8 +64,8 @@ pub(crate) fn lower<D: MethodDecompiler>(
         };
         let bci = values.values[index].bci;
         let call_args = values.values[index].args.clone();
-        let desc = match &values.values[index].op {
-            ValueOp::Invoke { desc, .. } => desc.clone(),
+        let (desc, sam_name) = match &values.values[index].op {
+            ValueOp::Invoke { desc, name, .. } => (desc.clone(), name.clone()),
             _ => continue,
         };
         let site = recognize(site, bci)?;
@@ -68,9 +75,24 @@ pub(crate) fn lower<D: MethodDecompiler>(
                 && method.flags.contains(AccessFlags::SYNTHETIC)
                 && method.code.is_some()
         });
-
+        if site.bridges_incompatible {
+            if !is_lambda_body {
+                return Err(rejected(
+                    bci,
+                    "an incompatible FLAG_BRIDGES shape has no anonymous-class fallback for a method reference",
+                ));
+            }
+            if !site.markers.is_empty() {
+                // Java 8 only allows intersection casts on lambdas, and an
+                // anonymous class cannot add marker interfaces of its own.
+                return Err(rejected(
+                    bci,
+                    "an incompatible FLAG_BRIDGES shape with FLAG_MARKERS has no anonymous-class fallback",
+                ));
+            }
+        }
         let op = if is_lambda_body {
-            let lambda = build_lambda(budget, depth, &site, &desc, decompiler, bci)?;
+            let lambda = build_lambda(budget, depth, &site, &desc, &sam_name, decompiler, bci)?;
             ValueOp::Lambda(Arc::new(lambda))
         } else {
             let receiver_is_this = call_args.first().is_some_and(|arg| {
@@ -105,10 +127,10 @@ fn recognize<'a>(bootstrap: &'a BootstrapRef, bci: u32) -> Result<Site<'a>, Diag
             "call site is not a LambdaMetafactory bootstrap",
         ));
     }
-    let (sam, impl_method, instantiated, markers) = match &*bootstrap.name {
+    let (sam, impl_method, instantiated, markers, bridges_incompatible) = match &*bootstrap.name {
         "metafactory" => {
             let (sam, impl_method, instantiated) = metafactory_args(bootstrap, bci)?;
-            (sam, impl_method, instantiated, Vec::new())
+            (sam, impl_method, instantiated, Vec::new(), false)
         }
         "altMetafactory" => alt_metafactory_args(bootstrap, bci)?,
         _ => {
@@ -135,9 +157,11 @@ fn recognize<'a>(bootstrap: &'a BootstrapRef, bci: u32) -> Result<Site<'a>, Diag
         return Err(rejected(bci, "implMethod reference kind is not supported"));
     }
     Ok(Site {
+        sam,
         impl_method,
         instantiated,
         markers,
+        bridges_incompatible,
     })
 }
 
@@ -184,18 +208,18 @@ fn metafactory_args(bootstrap: &BootstrapRef, bci: u32) -> Result<MetafactoryArg
     Ok((sam, impl_method, instantiated))
 }
 
+type AltMetafactoryArgs<'a> = (
+    &'a MethodDescriptor,
+    &'a MethodHandleRef,
+    &'a MethodDescriptor,
+    Vec<ClassRef>,
+    bool,
+);
+
 fn alt_metafactory_args(
     bootstrap: &BootstrapRef,
     bci: u32,
-) -> Result<
-    (
-        &MethodDescriptor,
-        &MethodHandleRef,
-        &MethodDescriptor,
-        Vec<ClassRef>,
-    ),
-    DiagError,
-> {
+) -> Result<AltMetafactoryArgs<'_>, DiagError> {
     if bootstrap.args.len() < 4 {
         return Err(rejected(
             bci,
@@ -243,6 +267,7 @@ fn alt_metafactory_args(
     }
     let mut cursor = 4usize;
     let mut markers = Vec::new();
+    let mut bridges_incompatible = false;
     if flags & FLAG_MARKERS != 0 {
         let count = count_arg(bootstrap, cursor, bci, "marker")?;
         cursor = cursor.saturating_add(1);
@@ -260,14 +285,10 @@ fn alt_metafactory_args(
         for _ in 0..count {
             match bootstrap.args.get(cursor) {
                 Some(BootstrapArg::MethodType(bridge)) => {
-                    if !erasure_compatible(bridge, instantiated) {
-                        // ADR 0008 §6 tier 2 (anonymous class) is not
-                        // implemented in v0.1; the site goes to tier 3.
-                        return Err(rejected(
-                            bci,
-                            "an incompatible FLAG_BRIDGES shape needs the anonymous-class fallback",
-                        ));
-                    }
+                    // Compatible bridges are only erasure differences; a
+                    // lambda or method reference re-infers them (ADR 0008
+                    // §9). An incompatible one needs tier 2 (§6).
+                    bridges_incompatible |= !erasure_compatible(bridge, instantiated);
                 }
                 _ => return Err(rejected(bci, "bridge list is truncated or mistyped")),
             }
@@ -280,7 +301,13 @@ fn alt_metafactory_args(
             "altMetafactory static arguments have trailing entries",
         ));
     }
-    Ok((sam, impl_method, instantiated, markers))
+    Ok((
+        sam,
+        impl_method,
+        instantiated,
+        markers,
+        bridges_incompatible,
+    ))
 }
 
 fn count_arg(
@@ -323,6 +350,7 @@ fn build_lambda<D: MethodDecompiler>(
     depth: usize,
     site: &Site<'_>,
     indy: &MethodDescriptor,
+    sam_name: &Arc<str>,
     decompiler: &mut D,
     bci: u32,
 ) -> Result<LambdaBody, DiagError> {
@@ -378,10 +406,15 @@ fn build_lambda<D: MethodDecompiler>(
         ));
     }
     let params = params.split_off(params.len() - sam_arity);
+    let anon = site.bridges_incompatible.then(|| ErasedSam {
+        name: Arc::clone(sam_name),
+        desc: site.sam.clone(),
+    });
     Ok(LambdaBody {
         params,
         body,
         markers: site.markers.clone(),
+        anon,
     })
 }
 
@@ -562,7 +595,9 @@ mod tests {
             BootstrapArg::Int(1),
             bridges(),
         ]);
-        assert!(recognize(&bootstrap("altMetafactory", compatible), 0).is_ok());
+        let compatible_site = bootstrap("altMetafactory", compatible);
+        let site = recognize(&compatible_site, 0).expect("erasure-only bridge");
+        assert!(!site.bridges_incompatible);
 
         let mut incompatible = metafactory_args(RefKind::InvokeStatic);
         incompatible[0] = BootstrapArg::MethodType(desc("(Ljava/lang/Object;)Ljava/lang/Object;"));
@@ -570,9 +605,12 @@ mod tests {
         incompatible.extend([
             BootstrapArg::Int(FLAG_BRIDGES),
             BootstrapArg::Int(1),
-            BootstrapArg::MethodType(desc("()V")),
+            BootstrapArg::MethodType(desc("(Ljava/lang/Object;)Ljava/lang/CharSequence;")),
         ]);
-        assert!(recognize(&bootstrap("altMetafactory", incompatible), 0).is_err());
+        let incompatible_site = bootstrap("altMetafactory", incompatible);
+        let site = recognize(&incompatible_site, 0)
+            .expect("an incompatible bridge triggers tier 2 instead of rejecting");
+        assert!(site.bridges_incompatible);
     }
 
     #[test]

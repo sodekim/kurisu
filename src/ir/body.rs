@@ -216,6 +216,9 @@ pub(crate) enum ExprKind {
         params: Vec<LocalId>,
         body: Box<Body>,
         captures: Vec<Expr>,
+        /// `Some` = ADR 0008 §6 tier 2: render an anonymous class instead of
+        /// lambda syntax (`new Iface() { public Erased sam(...) { ... } }`).
+        anon: Option<crate::ir::value::ErasedSam>,
     },
     MethodRef {
         form: MethodRefForm,

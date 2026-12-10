@@ -538,6 +538,7 @@ fn collect_expr_reads(expr: &Expr, out: &mut std::collections::BTreeSet<LocalId>
             params: _,
             body,
             captures,
+            anon: _,
         } => {
             for capture in captures {
                 collect_expr_reads(capture, out);
@@ -1341,6 +1342,7 @@ impl<'a> Converter<'a> {
                         params: lambda.params.clone(),
                         body: Box::new(lambda.body.clone()),
                         captures,
+                        anon: lambda.anon.clone(),
                     },
                     value.ty,
                     value.bci,

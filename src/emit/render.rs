@@ -8,7 +8,7 @@ use crate::emit::EmitOutput;
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
-use crate::ir::value::{CtorTarget, LocalId, MethodRefForm};
+use crate::ir::value::{CtorTarget, ErasedSam, LocalId, MethodRefForm};
 use crate::model::signature;
 use crate::model::Ctx;
 use crate::model::{
@@ -1903,7 +1903,39 @@ struct Capture<'a> {
     vars: Option<&'a VarTable>,
 }
 
-type CaptureMap<'a> = BTreeMap<LocalId, Capture<'a>>;
+impl Capture<'_> {
+    /// Capture expressions are a `Local` or a `Const` (ADR 0008 §4): every
+    /// non-trivial value is materialized at the creation point.
+    fn is_enclosing_this(&self) -> bool {
+        let ExprKind::Local(local) = &self.expr.kind else {
+            return false;
+        };
+        match self.vars {
+            Some(vars) => vars.get(*local).is_some_and(|info| info.is_this),
+            None => local.slot == 0 && local.version == 0,
+        }
+    }
+}
+
+/// Captured locals of one nested body, plus the tier 2 anonymous-class
+/// context. `anon` is inherited by nested lambdas: inside an anonymous class
+/// an unqualified `this`/`super` names the anonymous instance, so the captured
+/// enclosing instance prints as `Outer.this` (and a super call as
+/// `Outer.super.m()`), ADR 0008 §6.
+struct CaptureMap<'a> {
+    map: BTreeMap<LocalId, Capture<'a>>,
+    anon: Option<String>,
+}
+
+impl<'a> CaptureMap<'a> {
+    fn get(&self, local: LocalId) -> Option<&Capture<'a>> {
+        self.map.get(&local)
+    }
+
+    fn anon_class(&self) -> Option<&str> {
+        self.anon.as_deref()
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn expr_text(
@@ -1982,7 +2014,12 @@ fn expr_text_inner(
             Ok((text, PREC_ATOM))
         }
         ExprKind::Local(local) => {
-            if let Some(capture) = captures.and_then(|map| map.get(local)) {
+            if let Some(capture) = captures.and_then(|map| map.get(*local)) {
+                if let Some(anon) = captures.and_then(|map| map.anon_class()) {
+                    if capture.is_enclosing_this() {
+                        return Ok((format!("{anon}.this"), PREC_POSTFIX));
+                    }
+                }
                 return expr_text_inner(
                     capture.expr,
                     capture.types,
@@ -2078,6 +2115,16 @@ fn expr_text_inner(
                     .iter()
                     .map(|arg| child(arg, PREC_TERNARY, diags))
                     .collect::<Result<Vec<_>, _>>()?;
+                // A tier 2 body lives in an anonymous class, where `super`
+                // is the SAM interface; qualify with the enclosing class.
+                if let Some(anon) = captures.and_then(|map| map.anon_class()) {
+                    if receiver_is_captured_this(captures, args.first()) {
+                        return Ok((
+                            format!("{anon}.super.{name}({})", rest.join(", ")),
+                            PREC_POSTFIX,
+                        ));
+                    }
+                }
                 return Ok((format!("super.{name}({})", rest.join(", ")), PREC_POSTFIX));
             }
             if *kind == crate::ir::InvokeKind::Static {
@@ -2171,17 +2218,39 @@ fn expr_text_inner(
             params,
             body,
             captures: values,
-        } => render_lambda(
-            params,
-            body,
-            values,
-            types,
-            vars,
-            class,
-            table,
-            diags,
-            method_index,
-        ),
+            anon,
+        } => {
+            let anon_context = captures.and_then(|map| map.anon_class());
+            if let Some(anon) = anon {
+                let target = types.resolved(expr.ty);
+                render_anonymous_lambda(
+                    params,
+                    body,
+                    values,
+                    anon,
+                    &target,
+                    types,
+                    vars,
+                    class,
+                    table,
+                    diags,
+                    method_index,
+                )
+            } else {
+                render_lambda(
+                    params,
+                    body,
+                    values,
+                    anon_context,
+                    types,
+                    vars,
+                    class,
+                    table,
+                    diags,
+                    method_index,
+                )
+            }
+        }
         ExprKind::MethodRef {
             form,
             owner,
@@ -2202,7 +2271,10 @@ fn expr_text_inner(
                     PREC_POSTFIX,
                 ))
             }
-            MethodRefForm::Super => Ok((format!("super::{name}"), PREC_POSTFIX)),
+            MethodRefForm::Super => match captures.and_then(|map| map.anon_class()) {
+                Some(anon) => Ok((format!("{anon}.super::{name}"), PREC_POSTFIX)),
+                None => Ok((format!("super::{name}"), PREC_POSTFIX)),
+            },
         },
     }
 }
@@ -2215,6 +2287,7 @@ fn render_lambda(
     params: &[LocalId],
     body: &Body,
     values: &[Expr],
+    anon: Option<&str>,
     types: &TypeTable,
     vars: Option<&VarTable>,
     class: &ClassDecl,
@@ -2222,33 +2295,7 @@ fn render_lambda(
     diags: &mut Vec<DiagError>,
     method_index: Option<usize>,
 ) -> Result<(String, u8), DiagError> {
-    let mut captured: Vec<LocalId> = body
-        .vars
-        .vars
-        .iter()
-        .filter(|info| (info.is_param || info.is_this) && !params.contains(&info.local))
-        .map(|info| info.local)
-        .collect();
-    captured.sort_by_key(|local| local.slot);
-    if captured.len() != values.len() {
-        return Err(DiagError::new(
-            Stage::Emit,
-            DiagCode::Unrepresentable,
-            "lambda capture list does not match the nested body's locals",
-        )
-        .for_optional_method(method_index));
-    }
-    let mut map: CaptureMap<'_> = BTreeMap::new();
-    for (local, value) in captured.iter().zip(values.iter()) {
-        map.insert(
-            *local,
-            Capture {
-                expr: value,
-                types,
-                vars,
-            },
-        );
-    }
+    let map = capture_map(params, body, values, types, vars, anon, method_index)?;
     let params_text = params
         .iter()
         .map(|param| local_name(body, *param))
@@ -2289,6 +2336,210 @@ fn render_lambda(
     }
     text.push('}');
     Ok((text, PREC_ATOM))
+}
+
+/// Map the nested body's captured `is_this`/`is_param` locals (not SAM
+/// parameters, slot order) onto the enclosing capture expressions by position.
+#[allow(clippy::too_many_arguments)]
+fn capture_map<'a>(
+    params: &[LocalId],
+    body: &'a Body,
+    values: &'a [Expr],
+    types: &'a TypeTable,
+    vars: Option<&'a VarTable>,
+    anon: Option<&str>,
+    method_index: Option<usize>,
+) -> Result<CaptureMap<'a>, DiagError> {
+    let mut captured: Vec<LocalId> = body
+        .vars
+        .vars
+        .iter()
+        .filter(|info| (info.is_param || info.is_this) && !params.contains(&info.local))
+        .map(|info| info.local)
+        .collect();
+    captured.sort_by_key(|local| local.slot);
+    if captured.len() != values.len() {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "lambda capture list does not match the nested body's locals",
+        )
+        .for_optional_method(method_index));
+    }
+    let mut map = BTreeMap::new();
+    for (local, value) in captured.iter().zip(values.iter()) {
+        map.insert(
+            *local,
+            Capture {
+                expr: value,
+                types,
+                vars,
+            },
+        );
+    }
+    Ok(CaptureMap {
+        map,
+        anon: anon.map(str::to_string),
+    })
+}
+
+/// True when `receiver` is the nested body's captured enclosing instance; a
+/// `super` invocation always targets that instance.
+fn receiver_is_captured_this(captures: Option<&CaptureMap<'_>>, receiver: Option<&Expr>) -> bool {
+    let Some(captures) = captures else {
+        return false;
+    };
+    let Some(ExprKind::Local(local)) = receiver.map(|expr| &expr.kind) else {
+        return false;
+    };
+    captures.get(*local).is_some_and(Capture::is_enclosing_this)
+}
+
+/// Render a tier 2 (ADR 0008 §6) lambda as an inline anonymous class:
+///
+/// ```text
+/// new Iface() {
+///     public ErasedRet sam(ErasedArgs a0) {
+///         InstantiatedArgs p0 = (InstantiatedArgs) a0;
+///         ... inlined body ...
+///     }
+/// }
+/// ```
+///
+/// The method signature is the erased `samMethodType`; anything else would be
+/// a mere overload and leave the anonymous class abstract. The body is
+/// inlined, so the synthetic `lambda$...` method stays dropped.
+#[allow(clippy::too_many_arguments)]
+fn render_anonymous_lambda(
+    params: &[LocalId],
+    body: &Body,
+    values: &[Expr],
+    anon: &ErasedSam,
+    target: &TypeRef,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    if !matches!(target, TypeRef::Class(_)) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "anonymous-class fallback target is not a named class type",
+        )
+        .for_optional_method(method_index));
+    }
+    if anon.desc.params.len() != params.len() {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "anonymous-class fallback SAM arity does not match the lambda body",
+        )
+        .for_optional_method(method_index));
+    }
+    diags.push(
+        DiagError::new(
+            Stage::Emit,
+            DiagCode::SugarDiverged,
+            "lambda call site with an incompatible FLAG_BRIDGES entry rendered as an anonymous-class fallback (ADR 0008 §6 tier 2)",
+        )
+        .for_optional_method(method_index),
+    );
+
+    let anon_class = table.class_name(&class.name);
+    let map = capture_map(
+        params,
+        body,
+        values,
+        types,
+        vars,
+        Some(&anon_class),
+        method_index,
+    )?;
+
+    // SAM argument names must not shadow a nested body local or a captured
+    // outer local (both are referenced by name inside the anonymous method).
+    let mut taken: BTreeSet<String> = body
+        .vars
+        .vars
+        .iter()
+        .filter_map(|info| info.name.as_ref().map(|name| name.to_string()))
+        .collect();
+    for value in values {
+        if let ExprKind::Local(local) = &value.kind {
+            if let Some(name) = vars
+                .and_then(|vars| vars.get(*local))
+                .and_then(|info| info.name.as_ref())
+            {
+                taken.insert(name.to_string());
+            }
+        }
+    }
+    let mut argument_names = Vec::with_capacity(params.len());
+    for index in 0..params.len() {
+        let mut name = format!("a{index}");
+        while taken.contains(&name) {
+            name.push('_');
+        }
+        taken.insert(name.clone());
+        argument_names.push(name);
+    }
+
+    let parameters = anon
+        .desc
+        .params
+        .iter()
+        .zip(&argument_names)
+        .map(|(ty, name)| format!("{} {name}", table.type_name(ty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut preamble = Vec::with_capacity(params.len());
+    for (index, local) in params.iter().enumerate() {
+        let info = body
+            .vars
+            .get(*local)
+            .ok_or_else(|| internal("anonymous-class SAM parameter is not in the nested body"))?;
+        let name = info
+            .name
+            .as_ref()
+            .ok_or_else(|| internal("anonymous-class SAM parameter has no name"))?
+            .to_string();
+        let ty = render_local_type(body, table, info.ty, &[], diags, method_index, &name)?;
+        preamble.push(format!("{ty} {name} = ({ty}) {};", argument_names[index]));
+    }
+
+    let mut lines = Vec::new();
+    render_body_stmts(
+        body,
+        class,
+        table,
+        2,
+        &mut lines,
+        diags,
+        method_index,
+        Some(&map),
+        &[],
+    )?;
+
+    let mut text = format!("new {}() {{\n", table.type_name(target));
+    text.push_str(&format!(
+        "    public {} {}({parameters}) {{\n",
+        table.type_name(&anon.desc.ret),
+        anon.name
+    ));
+    for line in preamble {
+        text.push_str("        ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    for line in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str("    }\n}");
+    Ok((text, PREC_POSTFIX))
 }
 
 /// The expression lambda form: `Seq([Return(Some(e))])`, or a void SAM's
