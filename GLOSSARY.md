@@ -23,8 +23,20 @@ _Avoid_: 表达式树、E-graph
 _Avoid_: 栈机 IR、寄存器 IR
 
 **Region**:
-CFG 结构化后的带类型控制树（`Seq` / `If` / `Loop` / `Switch` / `Try` / `Labeled` / 跳转），只描述控制，不持表达式。
+CFG 结构化后的带类型控制树（`Seq` / `If` / `Loop` / `Switch` / `Try` / `Dispatch` / `Labeled` / 跳转），只描述控制，不持表达式。
 _Avoid_: 区域图、语句图
+
+**结构化逃逸**:
+结构化时把跨区域的合法边表达为 labeled `break`/`continue` 或 labeled block；不复制代码，不计入回退。
+_Avoid_: goto、跳转补丁
+
+**有界复制**:
+在块数预算内克隆入口或目标块，把多入口、跳进区域内部的边变成单入口；语义不变，计入回退。
+_Avoid_: 代码展开、无限复制
+
+**dispatcher**:
+方法级状态机：`while(true)` + `switch(state)` 把任意控制流降级成可编译 Java；是最后手段。
+_Avoid_: 状态机回退、switch 展开
 
 **BlockResult**:
 `convert` 阶段的块视图，由语句列表与终结符组成；它不进入最终 **IR-B**。
@@ -97,3 +109,7 @@ _Avoid_: 空方法、stub
 **原因码**:
 稳定的字符串标识，是诊断唯一的机器可读身份；人类可读文案随它出现，但不受契约约束。
 _Avoid_: 错误信息、错误号
+
+**回退级别**:
+方法结构化时用到的最深降级手段：**有界复制** 或 **dispatcher**；**结构化逃逸** 不计入。
+_Avoid_: 降级等级、失败率
