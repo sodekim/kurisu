@@ -264,6 +264,8 @@ impl EffectMask {
 - `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
 
+`ValueOp::Phi` 同时承载两类汇合：局部变量版本与操作数栈槽。栈 `Phi` 的 `def_block` 是汇合块，`args` 的每条 `(pred, value)` 是沿该前驱边进入汇合点的值；`convert` 把它物化成合成临时变量，并在每条前驱边上发一次 `Assign`。局部变量汇合另在汇合块落一条 `LocalPut(phi_local)`，后续 `LocalGet` 读该版本。
+
 `Lambda` / `MethodRef` 只由 `lambda` 阶段产出，`lift` 只记录 `InvokeKind::Dynamic`。捕获值与接收者放进 `args` 而非 `LambdaBody`，是为了让 def-use 的 `uses` 计数看得到它们，避免被 §3.4 的死值规则删除。
 
 `def_block` 是值的归属块，也是 §3.5 语句落位的唯一依据：`lift` 按 `bci ∈ [start_pc, end_pc)` 填，`analysis::split` 给克隆值填克隆块（§3.6）。`bci` 落在块区间内只是**必要**条件——克隆块与被克隆块区间相同。克隆值与原值共享 `op`、`ty`（同一个 `TypeVarId`，不复制类型约束）、`bci` 与 `effects`，只有 `args` 里的块内引用与 `def_block` 不同。

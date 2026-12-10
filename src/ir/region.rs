@@ -28,11 +28,18 @@ impl LabelAllocator {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // `Return`/`Throw` leaves are wired by the control-flow milestone.
 pub(crate) enum Region {
     Block(BlockId),
     Seq(Vec<RegionId>),
+    If {
+        branch: BlockId,
+        then_: RegionId,
+        else_: Option<RegionId>,
+        follow: Option<BlockId>,
+    },
+    #[allow(dead_code)] // terminal leaves; the If milestone emits them as Block terms.
     Return(Option<ValueId>),
+    #[allow(dead_code)]
     Throw(ValueId),
 }
 

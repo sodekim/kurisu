@@ -499,6 +499,24 @@ fn render_stmt(
             out.push(format!("{pad}{value};"));
             Ok(())
         }
+        Stmt::If { cond, then_, else_ } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}if ({cond}) {{"));
+            render_stmt(then_, body, table, indent + 1, out)?;
+            if let Some(else_) = else_ {
+                out.push(format!("{pad}}} else {{"));
+                render_stmt(else_, body, table, indent + 1, out)?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
         Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
             Stage::Emit,
             DiagCode::SyncUnpaired,
@@ -600,9 +618,12 @@ fn local_name(body: &Body, local: LocalId) -> Result<String, DiagError> {
 }
 
 const PREC_TERNARY: u8 = 2;
+const PREC_LOR: u8 = 3;
+const PREC_LAND: u8 = 4;
 const PREC_BOR: u8 = 5;
 const PREC_BXOR: u8 = 6;
 const PREC_BAND: u8 = 7;
+const PREC_EQ: u8 = 8;
 const PREC_REL: u8 = 9;
 const PREC_SHIFT: u8 = 10;
 const PREC_ADD: u8 = 11;
@@ -777,6 +798,7 @@ fn expr_text_inner(
             let value = child(value, PREC_UNARY)?;
             let symbol = match op {
                 UnOpKind::Neg => "-",
+                UnOpKind::Not => "!",
             };
             Ok((format!("{symbol}{value}"), PREC_UNARY))
         }
@@ -791,6 +813,12 @@ fn expr_text_inner(
             let value = child(value, PREC_POSTFIX)?;
             Ok((format!("{value}.length"), PREC_POSTFIX))
         }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            let cond = child(cond, PREC_LOR)?;
+            let then_ = child(then_, PREC_TERNARY + 1)?;
+            let else_ = child(else_, PREC_TERNARY)?;
+            Ok((format!("{cond} ? {then_} : {else_}"), PREC_TERNARY))
+        }
     }
 }
 
@@ -802,6 +830,10 @@ fn binop_precedence(op: BinOpKind) -> u8 {
         BinOpKind::Shl | BinOpKind::Shr | BinOpKind::UShr => PREC_SHIFT,
         BinOpKind::Add | BinOpKind::Sub => PREC_ADD,
         BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => PREC_MUL,
+        BinOpKind::Eq | BinOpKind::Ne => PREC_EQ,
+        BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => PREC_REL,
+        BinOpKind::LogicalAnd => PREC_LAND,
+        BinOpKind::LogicalOr => PREC_LOR,
     }
 }
 

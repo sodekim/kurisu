@@ -69,34 +69,350 @@ pub(crate) fn lift(
         ));
     }
 
-    let mut lifter = Lifter::new(class, method, code);
+    let plan = plan_blocks(code)?;
+    let mut lifter = Lifter::new(
+        class,
+        method,
+        code,
+        plan.pc_to_block.clone(),
+        plan.instr_ranges.clone(),
+    );
+    let initial_local = lifter.initial_local.clone();
     let mut ctor_head = None;
-    for (index, instruction) in code.instrs.iter().enumerate() {
-        if let Err(error) = lifter.step(instruction, &mut ctor_head) {
-            return Err(error.with_head(&ctor_head));
-        }
-        if lifter.term.is_some() && index + 1 != code.instrs.len() {
-            return Err(LiftError::new(
-                DiagCode::UnsupportedBytecode,
-                Some(instruction.pc),
-                "unreachable instructions after a return or throw",
-            )
-            .with_head(&ctor_head));
+    let block_count = plan.blocks.len() + 2;
+    let mut blocks: Vec<Option<Block>> = vec![None; block_count];
+    let mut incoming: Vec<Vec<Incoming>> = (0..block_count).map(|_| Vec::new()).collect();
+
+    if plan.blocks.is_empty() {
+        return Err(LiftError::new(
+            DiagCode::UnsupportedBytecode,
+            None,
+            "method has no reachable code",
+        ));
+    }
+    blocks[0] = Some(Block {
+        id: BlockId(0),
+        start_pc: 0,
+        end_pc: 0,
+        stack_in: Vec::new(),
+        term: Term::Goto(BlockId(1)),
+        succ: SmallVec::new(),
+        pred: SmallVec::new(),
+    });
+    blocks[block_count - 1] = Some(Block {
+        id: BlockId(block_count as u32 - 1),
+        start_pc: code.code_len,
+        end_pc: code.code_len,
+        stack_in: Vec::new(),
+        term: Term::Return(None),
+        succ: SmallVec::new(),
+        pred: SmallVec::new(),
+    });
+
+    for (index, planned) in plan.blocks.iter().enumerate() {
+        let block_id = BlockId(index as u32 + 1);
+        let (entry_stack, entry_locals) = if index == 0 {
+            (Vec::new(), initial_local.clone())
+        } else {
+            match lifter.build_entry(block_id, planned.start_pc, &incoming[index]) {
+                Ok(entry) => entry,
+                Err(error) => return Err(error.with_head(&ctor_head)),
+            }
+        };
+        let outgoing = match lifter.simulate(
+            block_id,
+            planned.end_pc,
+            &plan.instr_ranges[index + 1],
+            entry_stack,
+            entry_locals,
+            &mut ctor_head,
+        ) {
+            Ok(outgoing) => outgoing,
+            Err(error) => return Err(error.with_head(&ctor_head)),
+        };
+        let succ = outgoing.term.successors();
+        blocks[index + 1] = Some(Block {
+            id: block_id,
+            start_pc: planned.start_pc,
+            end_pc: planned.end_pc,
+            stack_in: outgoing.stack_in,
+            term: outgoing.term,
+            succ: SmallVec::new(),
+            pred: SmallVec::new(),
+        });
+        for successor in succ {
+            let slot = (successor.0 as usize).saturating_sub(1);
+            if let Some(entry) = incoming.get_mut(slot) {
+                entry.push(Incoming {
+                    pred: block_id,
+                    stack: outgoing.stack.clone(),
+                    locals: outgoing.locals.clone(),
+                });
+            }
         }
     }
-    let term = match lifter.term.take() {
-        Some(term) => term,
-        None => {
+
+    if !code.handlers.is_empty() {
+        return Err(LiftError::new(
+            DiagCode::UnsupportedBytecode,
+            code.handlers.first().map(|handler| handler.start_pc),
+            "exception tables are not supported yet",
+        )
+        .with_head(&ctor_head));
+    }
+
+    let blocks = blocks
+        .into_iter()
+        .map(|block| {
+            block.ok_or_else(|| {
+                LiftError::new(
+                    DiagCode::UnsupportedBytecode,
+                    None,
+                    "control-flow graph left a reachable block unresolved",
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let cfg = Cfg::new(
+        blocks,
+        Vec::new(),
+        BlockId(0),
+        BlockId(block_count as u32 - 1),
+    );
+    lifter.recompute_uses(&cfg, ctor_head.as_ref());
+    Ok(LiftOutput {
+        cfg,
+        values: lifter.values,
+        types: lifter.types,
+        vars: lifter.vars,
+        ctor_head,
+    })
+}
+
+struct Incoming {
+    pred: BlockId,
+    stack: Vec<ValueId>,
+    locals: Vec<Option<LocalId>>,
+}
+
+struct Outgoing {
+    term: Term,
+    stack: Vec<ValueId>,
+    locals: Vec<Option<LocalId>>,
+    stack_in: Vec<ValueId>,
+}
+
+struct PlannedBlock {
+    start_pc: u32,
+    end_pc: u32,
+}
+
+struct BlockPlan {
+    blocks: Vec<PlannedBlock>,
+    pc_to_block: std::collections::BTreeMap<u32, BlockId>,
+    instr_ranges: Vec<std::ops::Range<usize>>,
+}
+
+fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
+    if code.instrs.is_empty() {
+        return Err(LiftError::new(
+            DiagCode::UnsupportedBytecode,
+            None,
+            "method has an empty instruction list",
+        ));
+    }
+    let instr_index: std::collections::BTreeMap<u32, usize> = code
+        .instrs
+        .iter()
+        .enumerate()
+        .map(|(index, instruction)| (instruction.pc, index))
+        .collect();
+    let mut leaders: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    leaders.insert(0);
+    for instruction in &code.instrs {
+        let next_pc = instruction.pc.saturating_add(instruction.len);
+        match &instruction.op {
+            Instr::Branch { target, .. } | Instr::Goto(target) => {
+                let target = u32::try_from(*target).map_err(|_| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "negative branch offset",
+                    )
+                })?;
+                leaders.insert(target);
+                if next_pc < code.code_len {
+                    leaders.insert(next_pc);
+                }
+            }
+            Instr::Return | Instr::Throw if next_pc < code.code_len => {
+                leaders.insert(next_pc);
+            }
+            Instr::Return | Instr::Throw => {}
+            _ => {}
+        }
+    }
+    let mut leader_list: Vec<u32> = leaders.into_iter().collect();
+    leader_list.sort_unstable();
+    for pc in &leader_list {
+        if !instr_index.contains_key(pc) {
             return Err(LiftError::new(
                 DiagCode::UnsupportedBytecode,
-                code.instrs.last().map(|instruction| instruction.pc),
-                "method has no final return or throw",
-            )
-            .with_head(&ctor_head))
+                Some(*pc),
+                format!("control-flow target {pc} is not an instruction boundary"),
+            ));
         }
-    };
+    }
+    let raw_pc_to_index: std::collections::BTreeMap<u32, usize> = leader_list
+        .iter()
+        .enumerate()
+        .map(|(index, pc)| (*pc, index))
+        .collect();
 
-    lifter.finish(term, ctor_head)
+    struct RawBlock {
+        start_pc: u32,
+        end_pc: u32,
+        instrs: std::ops::Range<usize>,
+        succ: SmallVec<[BlockId; 2]>,
+    }
+    let mut raw: Vec<RawBlock> = Vec::with_capacity(leader_list.len());
+    for (index, start_pc) in leader_list.iter().enumerate() {
+        let end_pc = leader_list.get(index + 1).copied().unwrap_or(code.code_len);
+        let start_index = instr_index[start_pc];
+        let end_index = if index + 1 < leader_list.len() {
+            instr_index[&leader_list[index + 1]]
+        } else {
+            code.instrs.len()
+        };
+        if start_index >= end_index {
+            return Err(LiftError::new(
+                DiagCode::UnsupportedBytecode,
+                Some(*start_pc),
+                "empty basic block",
+            ));
+        }
+        raw.push(RawBlock {
+            start_pc: *start_pc,
+            end_pc,
+            instrs: start_index..end_index,
+            succ: SmallVec::new(),
+        });
+    }
+
+    for index in 0..raw.len() {
+        let last_index = raw[index].instrs.end.saturating_sub(1);
+        let instruction = &code.instrs[last_index];
+        let fallthrough = if index + 1 < raw.len() {
+            Some(BlockId(index as u32 + 2))
+        } else {
+            None
+        };
+        match &instruction.op {
+            Instr::Branch { target, .. } => {
+                let target_pc = u32::try_from(*target).map_err(|_| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "negative branch offset",
+                    )
+                })?;
+                let target_index = *raw_pc_to_index.get(&target_pc).ok_or_else(|| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        format!("branch target {target_pc} has no block"),
+                    )
+                })?;
+                if raw[target_index].start_pc <= raw[index].start_pc {
+                    return Err(LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "backward branch (loops are not supported yet)",
+                    ));
+                }
+                let if_false = fallthrough.ok_or_else(|| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "conditional branch has no fallthrough block",
+                    )
+                })?;
+                raw[index].succ.push(BlockId(target_index as u32 + 1));
+                raw[index].succ.push(if_false);
+            }
+            Instr::Goto(target) => {
+                let target_pc = u32::try_from(*target).map_err(|_| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "negative branch offset",
+                    )
+                })?;
+                let target_index = *raw_pc_to_index.get(&target_pc).ok_or_else(|| {
+                    LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        format!("goto target {target_pc} has no block"),
+                    )
+                })?;
+                if raw[target_index].start_pc <= raw[index].start_pc {
+                    return Err(LiftError::new(
+                        DiagCode::UnsupportedBytecode,
+                        Some(instruction.pc),
+                        "backward goto (loops are not supported yet)",
+                    ));
+                }
+                raw[index].succ.push(BlockId(target_index as u32 + 1));
+            }
+            Instr::Return | Instr::Throw => {}
+            Instr::Switch | Instr::Jsr | Instr::Ret | Instr::InvokeDynamic => {}
+            Instr::Unrepresentable(_) | Instr::Unsupported(_) => {}
+            _ => {
+                if let Some(next) = fallthrough {
+                    raw[index].succ.push(next);
+                }
+            }
+        }
+    }
+
+    let mut reachable = std::collections::BTreeSet::new();
+    let mut pending = vec![0usize];
+    while let Some(index) = pending.pop() {
+        if !reachable.insert(index) {
+            continue;
+        }
+        for successor in &raw[index].succ {
+            let next = (successor.0 as usize).saturating_sub(1);
+            if next < raw.len() {
+                pending.push(next);
+            }
+        }
+    }
+
+    let mut kept: Vec<usize> = reachable.into_iter().collect();
+    kept.sort_unstable();
+    let mut new_index = std::collections::BTreeMap::new();
+    for (position, old) in kept.iter().enumerate() {
+        new_index.insert(*old, position);
+    }
+    let mut blocks = Vec::with_capacity(kept.len());
+    let mut pc_to_block = std::collections::BTreeMap::new();
+    let mut instr_ranges = vec![0..0; kept.len() + 2];
+    for (position, old) in kept.iter().enumerate() {
+        let block_id = BlockId(position as u32 + 1);
+        pc_to_block.insert(raw[*old].start_pc, block_id);
+        instr_ranges[position + 1] = raw[*old].instrs.clone();
+        blocks.push(PlannedBlock {
+            start_pc: raw[*old].start_pc,
+            end_pc: raw[*old].end_pc,
+        });
+    }
+    instr_ranges[kept.len() + 1] = code.instrs.len()..code.instrs.len();
+    Ok(BlockPlan {
+        blocks,
+        pc_to_block,
+        instr_ranges,
+    })
 }
 
 struct Lifter<'a> {
@@ -108,11 +424,23 @@ struct Lifter<'a> {
     vars: VarTable,
     stack: Vec<ValueId>,
     current_local: Vec<Option<LocalId>>,
+    initial_local: Vec<Option<LocalId>>,
+    next_version: Vec<u16>,
+    pc_to_block: std::collections::BTreeMap<u32, BlockId>,
+    instr_ranges: Vec<std::ops::Range<usize>>,
+    current_block: BlockId,
+    fallthrough: Option<BlockId>,
     term: Option<Term>,
 }
 
 impl<'a> Lifter<'a> {
-    fn new(class: &'a ClassFile, method: &'a MethodInfo, code: &'a CodeView) -> Self {
+    fn new(
+        class: &'a ClassFile,
+        method: &'a MethodInfo,
+        code: &'a CodeView,
+        pc_to_block: std::collections::BTreeMap<u32, BlockId>,
+        instr_ranges: Vec<std::ops::Range<usize>>,
+    ) -> Self {
         let mut types = TypeTable::default();
         let mut vars = VarTable::default();
         let slots = usize::from(code.max_locals.max(1));
@@ -163,6 +491,13 @@ impl<'a> Lifter<'a> {
             let _ = index;
         }
 
+        let mut next_version = vec![0u16; slots];
+        for local in current_local.iter().flatten() {
+            if let Some(version) = next_version.get_mut(usize::from(local.slot)) {
+                *version = (*version).max(local.version.saturating_add(1));
+            }
+        }
+        let initial_local = current_local.clone();
         Self {
             class,
             method,
@@ -172,6 +507,12 @@ impl<'a> Lifter<'a> {
             vars,
             stack: Vec::new(),
             current_local,
+            initial_local,
+            next_version,
+            pc_to_block,
+            instr_ranges,
+            current_block: BlockId(1),
+            fallthrough: None,
             term: None,
         }
     }
@@ -523,6 +864,7 @@ impl<'a> Lifter<'a> {
                 is_static,
             } => {
                 let value = self.pop(Some(bci))?;
+                self.coerce_value(value, desc.clone());
                 let args = if *is_static {
                     SmallVec::from_slice(&[value])
                 } else {
@@ -630,6 +972,9 @@ impl<'a> Lifter<'a> {
             } => {
                 let mut args = self.pop_many(desc.params.len(), bci)?;
                 args.reverse();
+                for (arg, param) in args.iter().zip(desc.params.iter()) {
+                    self.coerce_value(*arg, param.clone());
+                }
                 if *kind != InvokeKind::Static {
                     let receiver = self.pop(Some(bci))?;
                     if *kind == InvokeKind::Special
@@ -655,7 +1000,20 @@ impl<'a> Lifter<'a> {
                     let mut invoke_args = SmallVec::<[ValueId; 4]>::new();
                     invoke_args.push(receiver);
                     invoke_args.extend(args.iter().copied());
-                    let ty = self.types.add_resolved(desc.ret.clone());
+                    // A folded `new + dup + <init>` value stands for the
+                    // constructed object, not for the void constructor call.
+                    let created = *kind == InvokeKind::Special
+                        && &**name == "<init>"
+                        && matches!(
+                            self.values.get(receiver).map(|value| &value.op),
+                            Some(ValueOp::New(_))
+                        );
+                    let ty = if created {
+                        let receiver_ty = self.value_type(receiver);
+                        self.types.add_resolved(receiver_ty)
+                    } else {
+                        self.types.add_resolved(desc.ret.clone())
+                    };
                     let invoke = self.create(
                         ValueOp::Invoke {
                             kind: *kind,
@@ -756,6 +1114,10 @@ impl<'a> Lifter<'a> {
                         ),
                     ));
                 }
+                if let Some(value) = value {
+                    let ret = self.method.desc.ret.clone();
+                    self.coerce_value(value, ret);
+                }
                 self.term = Some(Term::Return(value));
             }
             Instr::Throw => {
@@ -772,10 +1134,22 @@ impl<'a> Lifter<'a> {
                 }
                 self.term = Some(Term::Throw(value));
             }
-            Instr::Branch => {
-                return Err(self.unsupported(bci, "conditional branches are not supported yet"))
+            Instr::Branch { kind, target } => {
+                let cond = self.condition_value(*kind, bci)?;
+                let if_true = self.target_block(*target, bci)?;
+                let if_false = self.fallthrough.ok_or_else(|| {
+                    self.unsupported(bci, "conditional branch has no fallthrough block")
+                })?;
+                self.term = Some(Term::Branch {
+                    cond,
+                    if_true,
+                    if_false,
+                });
             }
-            Instr::Goto => return Err(self.unsupported(bci, "goto is not supported yet")),
+            Instr::Goto(target) => {
+                let target = self.target_block(*target, bci)?;
+                self.term = Some(Term::Goto(target));
+            }
             Instr::Switch => return Err(self.unsupported(bci, "switch is not supported yet")),
             Instr::Jsr => return Err(self.unsupported(bci, "jsr is not supported")),
             Instr::Ret => return Err(self.unsupported(bci, "ret is not supported")),
@@ -796,61 +1170,336 @@ impl<'a> Lifter<'a> {
         Ok(())
     }
 
-    fn finish(mut self, term: Term, ctor_head: Option<CtorHead>) -> Result<LiftOutput, LiftError> {
-        if self.code.handlers.is_empty() {
-            // Straight-line path only. A method with handlers is rejected in
-            // the control-flow milestone; the check lives here (rather than in
-            // `lift`) so a constructor head discovered above survives for
-            // `convert::ctor_stub`.
+    fn simulate(
+        &mut self,
+        block: BlockId,
+        end_pc: u32,
+        instrs: &std::ops::Range<usize>,
+        entry_stack: Vec<ValueId>,
+        entry_locals: Vec<Option<LocalId>>,
+        ctor_head: &mut Option<CtorHead>,
+    ) -> Result<Outgoing, LiftError> {
+        let stack_in = entry_stack.clone();
+        self.current_block = block;
+        self.stack = entry_stack;
+        self.current_local = entry_locals;
+        self.term = None;
+        let real_blocks = self.instr_ranges.len().saturating_sub(2);
+        self.fallthrough = if (block.0 as usize) < real_blocks {
+            Some(BlockId(block.0 + 1))
         } else {
+            None
+        };
+        for index in instrs.clone() {
+            let instruction = self.code.instrs.get(index).ok_or_else(|| {
+                LiftError::new(
+                    DiagCode::UnsupportedBytecode,
+                    Some(end_pc),
+                    "block instruction range is out of bounds",
+                )
+            })?;
+            if self.term.is_some() {
+                return Err(
+                    self.unsupported(instruction.pc, "instruction follows a block terminator")
+                );
+            }
+            self.step(instruction, ctor_head)?;
+        }
+        let term = match self.term.take() {
+            Some(term) => term,
+            None => match self.fallthrough {
+                Some(next) => Term::Goto(next),
+                None => {
+                    return Err(self.unsupported(
+                        end_pc.saturating_sub(1),
+                        "method has no final return, throw or jump",
+                    ))
+                }
+            },
+        };
+        Ok(Outgoing {
+            term,
+            stack: self.stack.clone(),
+            locals: self.current_local.clone(),
+            stack_in,
+        })
+    }
+
+    fn build_entry(
+        &mut self,
+        block: BlockId,
+        start_pc: u32,
+        incoming: &[Incoming],
+    ) -> Result<(Vec<ValueId>, Vec<Option<LocalId>>), LiftError> {
+        if incoming.is_empty() {
             return Err(LiftError::new(
                 DiagCode::UnsupportedBytecode,
-                self.code.handlers.first().map(|handler| handler.start_pc),
-                "exception tables are not supported yet",
-            )
-            .with_head(&ctor_head));
+                Some(start_pc),
+                "reachable block has no incoming edge",
+            ));
         }
-        let body = BlockId(1);
-        let entry = BlockId(0);
-        let exit = BlockId(2);
-        let blocks = vec![
-            Block {
-                id: entry,
-                start_pc: 0,
-                end_pc: 0,
-                stack_in: Vec::new(),
-                term: Term::Goto(body),
-                succ: SmallVec::new(),
-                pred: SmallVec::new(),
-            },
-            Block {
-                id: body,
-                start_pc: 0,
-                end_pc: self.code.code_len,
-                stack_in: Vec::new(),
-                term,
-                succ: SmallVec::new(),
-                pred: SmallVec::new(),
-            },
-            Block {
-                id: exit,
-                start_pc: self.code.code_len,
-                end_pc: self.code.code_len,
-                stack_in: Vec::new(),
-                term: Term::Return(None),
-                succ: SmallVec::new(),
-                pred: SmallVec::new(),
-            },
-        ];
-        let cfg = Cfg::new(blocks, Vec::new(), entry, exit);
-        self.recompute_uses(&cfg, ctor_head.as_ref());
-        Ok(LiftOutput {
-            cfg,
-            values: self.values,
-            types: self.types,
-            vars: self.vars,
-            ctor_head,
+        let stack_len = incoming.first().map(|entry| entry.stack.len()).unwrap_or(0);
+        if incoming.iter().any(|entry| entry.stack.len() != stack_len) {
+            return Err(LiftError::new(
+                DiagCode::UnsupportedBytecode,
+                Some(start_pc),
+                "predecessors disagree on the operand stack depth",
+            ));
+        }
+        let mut stack = Vec::with_capacity(stack_len);
+        for position in 0..stack_len {
+            let values: Vec<(BlockId, ValueId)> = incoming
+                .iter()
+                .filter_map(|entry| entry.stack.get(position).map(|value| (entry.pred, *value)))
+                .collect();
+            if values.windows(2).all(|pair| pair[0].1 == pair[1].1) {
+                if let Some((_, value)) = values.first() {
+                    stack.push(*value);
+                }
+            } else {
+                let ty = self.value_type(values[0].1);
+                let ty = self.types.add_resolved(ty);
+                let phi = self.values.push(Value {
+                    op: ValueOp::Phi(values.clone()),
+                    args: SmallVec::new(),
+                    ty,
+                    bci: start_pc,
+                    def_block: block,
+                    effects: EffectMask::PURE,
+                });
+                stack.push(phi);
+            }
+        }
+
+        let slots = incoming
+            .iter()
+            .map(|entry| entry.locals.len())
+            .max()
+            .unwrap_or(0)
+            .max(self.initial_local.len());
+        let mut locals = vec![None; slots];
+        for (slot, entry) in locals.iter_mut().enumerate() {
+            let per_pred: Vec<(BlockId, LocalId)> = incoming
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .locals
+                        .get(slot)
+                        .copied()
+                        .flatten()
+                        .map(|local| (entry.pred, local))
+                })
+                .collect();
+            let Some((_, first)) = per_pred.first().copied() else {
+                continue;
+            };
+            if per_pred.iter().all(|(_, local)| *local == first) {
+                *entry = Some(first);
+                continue;
+            }
+            let ty = self
+                .vars
+                .get(first)
+                .map(|info| info.ty)
+                .unwrap_or_else(|| self.types.add_resolved(TypeRef::Unknown));
+            let local = self.phi_local(u16::try_from(slot).unwrap_or(u16::MAX), ty, start_pc);
+            let mut args = Vec::with_capacity(per_pred.len());
+            for (pred, value_local) in &per_pred {
+                let value = self.local_value(*pred, *value_local);
+                args.push((*pred, value));
+            }
+            let phi = self.values.push(Value {
+                op: ValueOp::Phi(args),
+                args: SmallVec::new(),
+                ty,
+                bci: start_pc,
+                def_block: block,
+                effects: EffectMask::PURE,
+            });
+            self.values.push(Value {
+                op: ValueOp::LocalPut(local),
+                args: SmallVec::from_slice(&[phi]),
+                ty: self.types.add_resolved(TypeRef::void()),
+                bci: start_pc,
+                def_block: block,
+                effects: EffectMask::WRITES,
+            });
+            *entry = Some(local);
+        }
+        Ok((stack, locals))
+    }
+
+    fn local_value(&mut self, pred: BlockId, local: LocalId) -> ValueId {
+        let ty = self
+            .vars
+            .get(local)
+            .map(|info| info.ty)
+            .unwrap_or_else(|| self.types.add_resolved(TypeRef::Unknown));
+        let bci = self
+            .code
+            .instrs
+            .get(
+                self.instr_ranges
+                    .get(pred.0 as usize)
+                    .map_or(0, |range| range.end.saturating_sub(1)),
+            )
+            .map(|instruction| instruction.pc)
+            .unwrap_or(0);
+        self.values.push(Value {
+            op: ValueOp::LocalGet(local),
+            args: SmallVec::new(),
+            ty,
+            bci,
+            def_block: pred,
+            effects: EffectMask::PURE,
         })
+    }
+
+    fn phi_local(&mut self, slot: u16, ty: TypeVarId, bci: u32) -> LocalId {
+        let next = self
+            .next_version
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or(0);
+        let local = LocalId::new(slot, next);
+        if let Some(version) = self.next_version.get_mut(usize::from(slot)) {
+            *version = version.saturating_add(1);
+        }
+        let lvt = lvt_for(self.code, slot, bci);
+        if self.vars.index_of(local).is_none() {
+            self.vars.insert(VarInfo {
+                local,
+                name: lvt.map(|entry| entry.name.clone()),
+                ty,
+                decl_bci: Some(bci),
+                range: lvt_range(lvt),
+                is_param: false,
+                is_this: false,
+                synthetic: false,
+            });
+        }
+        local
+    }
+
+    fn target_block(&self, pc: i32, bci: u32) -> Result<BlockId, LiftError> {
+        let pc = u32::try_from(pc).map_err(|_| self.unsupported(bci, "negative branch target"))?;
+        self.pc_to_block.get(&pc).copied().ok_or_else(|| {
+            LiftError::new(
+                DiagCode::UnsupportedBytecode,
+                Some(bci),
+                format!("branch target {pc} is not a block entry"),
+            )
+        })
+    }
+
+    fn condition_value(
+        &mut self,
+        kind: crate::model::CondKind,
+        bci: u32,
+    ) -> Result<ValueId, LiftError> {
+        use crate::model::CondKind;
+        let bool_ty = self.types.add_resolved(TypeRef::boolean());
+        let comparison = |this: &mut Self, op: BinOpKind, lhs: ValueId, rhs: ValueId| {
+            this.values.push(Value {
+                op: ValueOp::BinOp(op),
+                args: SmallVec::from_slice(&[lhs, rhs]),
+                ty: bool_ty,
+                bci,
+                def_block: this.current_block,
+                effects: EffectMask::PURE,
+            })
+        };
+        match kind {
+            CondKind::Eq
+            | CondKind::Ne
+            | CondKind::Lt
+            | CondKind::Ge
+            | CondKind::Gt
+            | CondKind::Le => {
+                let value = self.pop(Some(bci))?;
+                if matches!(
+                    self.value_type(value),
+                    TypeRef::Primitive(Primitive::Boolean)
+                ) {
+                    return match kind {
+                        CondKind::Ne => Ok(value),
+                        CondKind::Eq => Ok(self.values.push(Value {
+                            op: ValueOp::UnOp(crate::model::UnOpKind::Not),
+                            args: SmallVec::from_slice(&[value]),
+                            ty: bool_ty,
+                            bci,
+                            def_block: self.current_block,
+                            effects: EffectMask::PURE,
+                        })),
+                        _ => Err(self.unsupported(bci, "ordered comparison of a boolean value")),
+                    };
+                }
+                let zero = self.values.push(Value {
+                    op: ValueOp::Const(Constant::Int(0)),
+                    args: SmallVec::new(),
+                    ty: self.types.add_resolved(TypeRef::int()),
+                    bci,
+                    def_block: self.current_block,
+                    effects: EffectMask::PURE,
+                });
+                let op = match kind {
+                    CondKind::Eq => BinOpKind::Eq,
+                    CondKind::Ne => BinOpKind::Ne,
+                    CondKind::Lt => BinOpKind::Lt,
+                    CondKind::Ge => BinOpKind::Ge,
+                    CondKind::Gt => BinOpKind::Gt,
+                    CondKind::Le => BinOpKind::Le,
+                    _ => unreachable!(),
+                };
+                Ok(comparison(self, op, value, zero))
+            }
+            CondKind::ICmpEq
+            | CondKind::ICmpNe
+            | CondKind::ICmpLt
+            | CondKind::ICmpGe
+            | CondKind::ICmpGt
+            | CondKind::ICmpLe => {
+                let rhs = self.pop(Some(bci))?;
+                let lhs = self.pop(Some(bci))?;
+                let op = match kind {
+                    CondKind::ICmpEq => BinOpKind::Eq,
+                    CondKind::ICmpNe => BinOpKind::Ne,
+                    CondKind::ICmpLt => BinOpKind::Lt,
+                    CondKind::ICmpGe => BinOpKind::Ge,
+                    CondKind::ICmpGt => BinOpKind::Gt,
+                    CondKind::ICmpLe => BinOpKind::Le,
+                    _ => unreachable!(),
+                };
+                Ok(comparison(self, op, lhs, rhs))
+            }
+            CondKind::ACmpEq | CondKind::ACmpNe => {
+                let rhs = self.pop(Some(bci))?;
+                let lhs = self.pop(Some(bci))?;
+                let op = if kind == CondKind::ACmpEq {
+                    BinOpKind::Eq
+                } else {
+                    BinOpKind::Ne
+                };
+                Ok(comparison(self, op, lhs, rhs))
+            }
+            CondKind::IsNull | CondKind::NonNull => {
+                let value = self.pop(Some(bci))?;
+                let null = self.values.push(Value {
+                    op: ValueOp::Const(Constant::Null),
+                    args: SmallVec::new(),
+                    ty: self.types.add(TypeRef::Unknown, TypeRef::object()),
+                    bci,
+                    def_block: self.current_block,
+                    effects: EffectMask::PURE,
+                });
+                let op = if kind == CondKind::IsNull {
+                    BinOpKind::Eq
+                } else {
+                    BinOpKind::Ne
+                };
+                Ok(comparison(self, op, value, null))
+            }
+        }
     }
 
     fn recompute_uses(&mut self, cfg: &Cfg, ctor_head: Option<&CtorHead>) {
@@ -918,7 +1567,7 @@ impl<'a> Lifter<'a> {
             args,
             ty,
             bci,
-            def_block: BlockId(1),
+            def_block: self.current_block,
             effects,
         })
     }
@@ -969,11 +1618,49 @@ impl<'a> Lifter<'a> {
         self.current_local.get(usize::from(slot)).copied().flatten()
     }
 
+    fn coerce_value(&mut self, value: ValueId, ty: TypeRef) {
+        if ty.is_unknown() || ty.is_void() {
+            return;
+        }
+        let is_boolean = matches!(ty, TypeRef::Primitive(Primitive::Boolean));
+        let resolved = self.types.add_resolved(ty.clone());
+        let mut phi_args = Vec::new();
+        if let Some(entry) = self.values.values.get_mut(value.0 as usize) {
+            if is_boolean {
+                match entry.op {
+                    ValueOp::Const(Constant::Int(0)) => {
+                        entry.op = ValueOp::Const(Constant::Boolean(false))
+                    }
+                    ValueOp::Const(Constant::Int(1)) => {
+                        entry.op = ValueOp::Const(Constant::Boolean(true))
+                    }
+                    _ => {}
+                }
+                entry.ty = resolved;
+            } else if matches!(entry.op, ValueOp::Phi(_)) {
+                entry.ty = resolved;
+            }
+            if let ValueOp::Phi(args) = &entry.op {
+                phi_args = args.iter().map(|(_, arg)| *arg).collect();
+            }
+        }
+        if is_boolean {
+            for arg in phi_args {
+                self.coerce_value(arg, ty.clone());
+            }
+        }
+    }
+
     fn store_local(&mut self, slot: u16, value: ValueId, ty: TypeRef, bci: u32, next_pc: u32) {
+        self.coerce_value(value, ty.clone());
         let next_version = self
-            .current_local(slot)
-            .map(|local| local.version.saturating_add(1))
+            .next_version
+            .get(usize::from(slot))
+            .copied()
             .unwrap_or(0);
+        if let Some(version) = self.next_version.get_mut(usize::from(slot)) {
+            *version = version.saturating_add(1);
+        }
         let local = LocalId::new(slot, next_version);
         let lvt = lvt_for(self.code, slot, next_pc).or_else(|| lvt_for(self.code, slot, bci));
         let ty = self.types.add_resolved(ty);
@@ -997,7 +1684,7 @@ impl<'a> Lifter<'a> {
             args: SmallVec::from_slice(&[value]),
             ty: self.types.add_resolved(TypeRef::void()),
             bci,
-            def_block: BlockId(1),
+            def_block: self.current_block,
             effects: EffectMask::WRITES,
         });
     }
@@ -1065,7 +1752,7 @@ mod tests {
 
     fn convert_for(class: &ClassFile, method: &MethodInfo) -> (LiftOutput, StructureOutput, Body) {
         let lifted = lift(class, method, &Budget::default()).expect("lift");
-        let structured = structure::structure(&lifted.cfg);
+        let structured = structure::structure(&lifted.cfg).expect("structure");
         let mut body = convert::convert(
             &lifted.cfg,
             &lifted.values,
@@ -1384,19 +2071,28 @@ mod tests {
     }
 
     #[test]
-    fn branch_is_a_method_level_rejection() {
+    fn backward_branch_is_a_method_level_rejection() {
         let code = CodeView {
             max_stack: 1,
             max_locals: 1,
             code_len: 2,
-            instrs: vec![instruction(0, Instr::Branch), instruction(1, Instr::Return)],
+            instrs: vec![
+                instruction(
+                    0,
+                    Instr::Branch {
+                        kind: crate::model::CondKind::Ne,
+                        target: 0,
+                    },
+                ),
+                instruction(1, Instr::Return),
+            ],
             handlers: Vec::new(),
             lvt: Vec::new(),
             lvtt: Vec::new(),
         };
         let method = method("b", "()V", AccessFlags::STATIC, code);
         let class = class(method.clone());
-        let error = lift(&class, &method, &Budget::default()).expect_err("branch must fail");
+        let error = lift(&class, &method, &Budget::default()).expect_err("loop must fail");
         assert_eq!(error.code, DiagCode::UnsupportedBytecode);
         assert_eq!(error.bci, Some(0));
     }

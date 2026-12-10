@@ -133,9 +133,10 @@ pub(crate) enum ValueOp {
     Length,
     MonitorEnter,
     MonitorExit,
-    /// Reserved for the control-flow milestone; no straight-line lift creates
-    /// one yet.
-    #[allow(dead_code)]
+    /// Merge at a control-flow join. `args` holds one `(predecessor, value)`
+    /// per incoming edge. The same node merges local-variable versions and
+    /// operand-stack slots; `convert` lowers it to a synthetic local with one
+    /// assignment per predecessor edge.
     Phi(Vec<(BlockId, ValueId)>),
 }
 

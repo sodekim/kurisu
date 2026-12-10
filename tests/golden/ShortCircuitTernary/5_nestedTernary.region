@@ -1,0 +1,17 @@
+region nestedTernary (int) -> int access=static  regions=11 labels=0
+  seq
+    if b1 follow=b6
+     then
+      seq
+        block b5
+     else
+      seq
+        if b2 follow=-
+         then
+          seq
+            block b4
+         else
+          seq
+            block b3
+    block b6
+

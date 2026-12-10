@@ -11,10 +11,39 @@ code = ""
 
 [[case]]
 name = "Branchy"
-kind = "reject"
+kind = "semantic"
 src = "java/Branchy/Branchy.java"
-exit = 4
-code = "UnsupportedBytecode"
+main = "Branchy"
+stdout = "java/Branchy/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "IfElse"
+kind = "semantic"
+src = "java/IfElse/IfElse.java"
+main = "demo.IfElse"
+stdout = "java/IfElse/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ShortCircuitTernary"
+kind = "semantic"
+src = "java/ShortCircuitTernary/ShortCircuitTernary.java"
+main = "demo.ShortCircuitTernary"
+stdout = "java/ShortCircuitTernary/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "NestedIf"
+kind = "semantic"
+src = "java/NestedIf/NestedIf.java"
+main = "demo.NestedIf"
+stdout = "java/NestedIf/expected.txt"
+exit = 0
+code = ""
 
 [[case]]
 name = "MemberInput"

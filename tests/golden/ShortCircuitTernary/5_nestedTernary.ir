@@ -1,0 +1,15 @@
+body nestedTernary (int) -> int access=static
+  seq
+    return
+      ternary  ty=int  bci=1
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+        const 0  ty=int  bci=18
+        ternary  ty=int  bci=7
+          binop le  ty=boolean  bci=7
+            local x0.0  ty=int  bci=4
+            const 10  ty=int  bci=5
+          const 1  ty=int  bci=14
+          const 2  ty=int  bci=10
+

@@ -35,6 +35,11 @@ pub(crate) struct Block {
 #[derive(Clone, Debug)]
 pub(crate) enum Term {
     Goto(BlockId),
+    Branch {
+        cond: ValueId,
+        if_true: BlockId,
+        if_false: BlockId,
+    },
     Return(Option<ValueId>),
     Throw(ValueId),
 }
@@ -43,6 +48,9 @@ impl Term {
     pub(crate) fn successors(&self) -> SmallVec<[BlockId; 2]> {
         match self {
             Term::Goto(target) => SmallVec::from_slice(&[*target]),
+            Term::Branch {
+                if_true, if_false, ..
+            } => SmallVec::from_slice(&[*if_true, *if_false]),
             Term::Return(_) | Term::Throw(_) => SmallVec::new(),
         }
     }

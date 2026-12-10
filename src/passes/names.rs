@@ -186,6 +186,13 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             }
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => walk_expr(expr, names),
+        Stmt::If { cond, then_, else_ } => {
+            walk_expr(cond, names);
+            walk_stmt(then_, names);
+            if let Some(else_) = else_ {
+                walk_stmt(else_, names);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
         Stmt::Return(None) | Stmt::Empty => {}
     }
@@ -247,6 +254,11 @@ fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
             walk_expr(value, names);
         }
         ExprKind::Length(value) => walk_expr(value, names),
+        ExprKind::Ternary { cond, then_, else_ } => {
+            walk_expr(cond, names);
+            walk_expr(then_, names);
+            walk_expr(else_, names);
+        }
     }
 }
 
