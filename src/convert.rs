@@ -10,7 +10,7 @@ use crate::ir::table::{TypeTable, VarInfo, VarTable};
 use crate::ir::value::{
     CtorHead, EffectMask, LocalId, MethodRefForm, Value, ValueArena, ValueId, ValueOp,
 };
-use crate::model::{ClassRef, TypeRef};
+use crate::model::{ClassRef, InvokeKind, TypeRef};
 
 /// One emitted `case` group: keys sharing a case body, ordered by target
 /// `start_pc` (§4.2 #6). `entry` is `None` for a `Break` leaf (empty case that
@@ -639,6 +639,10 @@ struct Converter<'a> {
     vars: VarTable,
     uses: Vec<u32>,
     use_bcis: Vec<Vec<u32>>,
+    /// `new T` values whose only use is the receiver of a `<init>` call.
+    /// Java evaluates the receiver before the constructor arguments, so such a
+    /// value may be inlined across the argument-evaluation barriers.
+    ctor_receivers: Vec<bool>,
     plans: Vec<Plan>,
     temps: Vec<Option<LocalId>>,
     stores: BTreeMap<u16, Vec<u32>>,
@@ -693,6 +697,28 @@ impl<'a> Converter<'a> {
                     push_use(&mut use_bcis, *value, block.end_pc);
                 }
                 _ => {}
+            }
+        }
+        let mut ctor_receivers = vec![false; values.values.len()];
+        for value in &values.values {
+            if let ValueOp::Invoke {
+                kind: InvokeKind::Special,
+                name,
+                ..
+            } = &value.op
+            {
+                if &**name == "<init>" {
+                    if let Some(receiver) = value.args.first() {
+                        if matches!(
+                            values.get(*receiver).map(|value| &value.op),
+                            Some(ValueOp::New(_))
+                        ) {
+                            if let Some(slot) = ctor_receivers.get_mut(receiver.0 as usize) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
             }
         }
         let mut head_values = BTreeSet::new();
@@ -784,6 +810,7 @@ impl<'a> Converter<'a> {
             vars: vars.clone(),
             uses: values.uses.clone(),
             use_bcis,
+            ctor_receivers,
             plans: vec![Plan::Inline; values.values.len()],
             temps: vec![None; values.values.len()],
             stores,
@@ -956,6 +983,12 @@ impl<'a> Converter<'a> {
                     }
                 }
                 ValueOp::Const(_) => Plan::Inline,
+                // A `new` used only as the receiver of its `<init>` renders as
+                // `new T(args...)`. The receiver is evaluated before the
+                // arguments, so the argument-evaluation barriers do not apply.
+                _ if uses == 1 && self.ctor_receivers.get(id).copied().unwrap_or(false) => {
+                    Plan::Inline
+                }
                 _ if uses == 1 && self.move_is_legal(id) => Plan::Inline,
                 _ if is_cheap(&value.op) && value.effects == EffectMask::PURE => Plan::Inline,
                 _ => Plan::Materialize,
