@@ -1,0 +1,12 @@
+[package]
+name = "structuring-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Throwaway prototype for wayfinder ticket #16. Not part of the product tree.
+# It exists to answer one question: do the #7 predicates (postdom follow-node,
+# natural loops, outside-in recursion, E/D/S fallback) survive contact with
+# javac 8 CFGs and emit compilable Java?
+[dependencies]
+cafebabe = "=0.9.0"
