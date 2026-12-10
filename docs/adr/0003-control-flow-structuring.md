@@ -57,7 +57,7 @@ Java 的合法定向跳转只有 `break`/`continue` 到外层标签或循环头�
 
 **D 的实现约束**
 - D 是 `structure` 之前的 IR-A 图变换（`analysis::split`），输入输出都是 IR-A；重建时重编号，保持 `blocks[i].id == BlockId(i)`，`BlockId` 在 `Term`/`Phi`/`handlers` 中同步重映射。
-- 克隆一个块，重定向一条边，并给后继的 `Phi` 补 `(clone, 与原作者 pred 相同的值)` 项，不新增值。
+- 克隆一个块，重定向一条边，并给后继的 `Phi` 补 `(clone, 与原作者 pred 相同的值)` 项，不新增值。（值的身份由 [ADR 0010](0010-bounded-copy-value-ownership.md) 定案：克隆块连同块内值一起克隆，补项取克隆值；本句的「不新增值」已作废。）
 - v0.1 只实现快路径：目标块自身无 `Phi`；目标块自带 `Phi` 时直接进 S。
 - 预算沿用 `Budget.max_copy_blocks = 64`，最多 `max_split_rounds = 5` 轮；候选按 `(start_pc, BlockId)` 确定性选取。
 - 禁止克隆 handler 入口与异常范围边界上的块（重复的 `start_pc` 会破坏 Try 边界识别）；monitor 配对不因克隆改变——克隆在重定向路径上执行同一段指令，动态配对不变。
