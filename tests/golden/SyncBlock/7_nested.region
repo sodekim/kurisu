@@ -1,0 +1,40 @@
+region nested () -> int access=-  regions=31 labels=0
+  seq
+    block b1
+    try entry=b2
+     body
+      seq
+        block b2
+        try entry=b3
+         body
+          seq
+            block b3
+            block b4
+         catch [any]:
+          seq
+            block b5
+            block b6
+        try entry=b7
+         body
+          seq
+            block b7
+            try entry=b8
+             body
+              seq
+                block b8
+                block b9
+                block b12
+             catch [any]:
+              seq
+                block b10
+                block b11
+         catch [java.lang.RuntimeException]:
+          seq
+            block b13
+        block b14
+        block b15
+     catch [any]:
+      seq
+        block b16
+        block b17
+    block b18

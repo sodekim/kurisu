@@ -30,7 +30,11 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
             ))
         }
     };
-    let natural = analysis::natural_loops(cfg);
+    let dominators = analysis::idom(cfg);
+    let mut natural = analysis::natural_loops(cfg);
+    for loop_info in &mut natural {
+        extend_loop_exits(cfg, &dominators, loop_info);
+    }
     let mut by_header = BTreeMap::new();
     for (index, natural) in natural.iter().enumerate() {
         by_header.insert(natural.header, index);
@@ -1458,6 +1462,101 @@ impl<'a> Structurer<'a> {
             None => content,
         }
     }
+}
+
+/// Natural loops stop at blocks that do not reach a latch, which drops the
+/// tail of an early `return`/`throw` inside the loop (`if (c) return x;`).
+/// Those tails are dominated by the loop header, cannot reach it again, end
+/// only in method-terminating blocks, and live before the loop's unique exit;
+/// folding them into the loop body keeps the `if` arm inside the loop region
+/// instead of producing an unstructured edge. Shapes with several exits (or a
+/// trampoline) stay untouched and are rejected as before.
+fn extend_loop_exits(cfg: &Cfg, dominators: &[Option<BlockId>], loop_info: &mut NaturalLoop) {
+    let mut external = BTreeSet::new();
+    for block in &loop_info.blocks {
+        if let Some(block) = cfg.block(*block) {
+            for successor in block.term.successors() {
+                if !loop_info.blocks.contains(&successor) {
+                    external.insert(successor);
+                }
+            }
+        }
+    }
+    // A `while` header names its follow directly even when the loop also has
+    // an early-return tail (that tail is one of the external successors).
+    let header_follow = cfg.block(loop_info.header).and_then(|block| {
+        let Term::Branch {
+            if_true, if_false, ..
+        } = block.term
+        else {
+            return None;
+        };
+        let true_inside = loop_info.blocks.contains(&if_true);
+        let false_inside = loop_info.blocks.contains(&if_false);
+        match (true_inside, false_inside) {
+            (true, false) => Some(if_false),
+            (false, true) => Some(if_true),
+            _ => None,
+        }
+    });
+    let Some(follow) = header_follow.or_else(|| unique_external(&external)) else {
+        return;
+    };
+    if cfg.block(follow).is_none_or(|block| block.trampoline) {
+        return;
+    }
+    let reachable = analysis::reachable(cfg, loop_info.header);
+    let extras: Vec<BlockId> = reachable
+        .into_iter()
+        .filter(|block| {
+            *block != loop_info.header
+                && !loop_info.blocks.contains(block)
+                && dominates(dominators, loop_info.header, *block)
+                && !dominates(dominators, follow, *block)
+                && cfg.block(*block).is_some_and(|block| !block.trampoline)
+                && terminal_only(cfg, *block)
+        })
+        .collect();
+    loop_info.blocks.extend(extras);
+}
+
+fn dominates(dominators: &[Option<BlockId>], dominator: BlockId, block: BlockId) -> bool {
+    let mut current = Some(block);
+    let mut steps = 0usize;
+    while let Some(node) = current {
+        if node == dominator {
+            return true;
+        }
+        steps = steps.saturating_add(1);
+        if steps > dominators.len() {
+            return false;
+        }
+        current = dominators.get(node.0 as usize).copied().flatten();
+        if current == Some(node) {
+            return false;
+        }
+    }
+    false
+}
+
+fn terminal_only(cfg: &Cfg, start: BlockId) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![start];
+    while let Some(block) = pending.pop() {
+        if !seen.insert(block) {
+            return false;
+        }
+        let Some(block) = cfg.block(block) else {
+            return false;
+        };
+        match block.term {
+            Term::Return(_) | Term::Throw(_) => {}
+            Term::Goto(_) | Term::Branch { .. } | Term::Switch { .. } => {
+                pending.extend(block.term.successors());
+            }
+        }
+    }
+    true
 }
 
 /// Group the exception table into handler groups and validate the relations

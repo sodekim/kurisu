@@ -398,6 +398,10 @@ fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
             rename_local_expr(expr, from, to)
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_local_expr(expr, from, to),
+        Stmt::Synchronized { lock, body } => {
+            rename_local_expr(lock, from, to);
+            rename_local(body, from, to);
+        }
         Stmt::If { cond, then_, else_ } => {
             rename_local_expr(cond, from, to);
             rename_local(then_, from, to);
@@ -1084,6 +1088,10 @@ fn walk_calls(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
             walk_expr_calls(expr, visit)
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr_calls(expr, visit),
+        Stmt::Synchronized { lock, body } => {
+            walk_expr_calls(lock, visit);
+            walk_calls(body, visit);
+        }
         Stmt::If { cond, then_, else_ } => {
             walk_expr_calls(cond, visit);
             walk_calls(then_, visit);

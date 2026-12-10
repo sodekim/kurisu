@@ -1,0 +1,12 @@
+body paramBlock (java.lang.Object) -> void access=-
+  seq
+    synchronized
+      local x1.0  ty=java.lang.Object  bci=0
+      seq
+        assign field virtual demo.SyncBlock.n : int
+          local x0.0  ty=demo.SyncBlock  bci=4
+          binop add  ty=int  bci=10
+            fieldget virtual demo.SyncBlock.n : int  ty=int  bci=6
+              local x0.0  ty=demo.SyncBlock  bci=4
+            const 3  ty=int  bci=9
+    return

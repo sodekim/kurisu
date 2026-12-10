@@ -142,3 +142,10 @@ if (r != null) { if (primary != null) { try { r.close(); } catch (Throwable s) {
 - **handler 入口的局部状态只取所有覆盖块一致的版本。** handler 可由范围内任意抛出点进入；跨路径合并会造出只在某一条路径上存在、且 Java 作用域已经结束的局部（嵌套 handler 的 catch 参数是典型）。`StackMapTable` 帧只补类型，不决定版本。
 - `finally` 的复制体比较忽略 `bci`/`TypeVarId`、合成临时变量按出现顺序配对：每份拷贝是同一段字节码的另一份实例，源码变量由 `coalesce` 保证同一 `LocalId`。
 - A 形态脱糖时两条编译器生成的 catch 子句若无法折成 `try (...)`，必须合成一条 catch-all：两个 `Throwable` 子句不是合法 Java，而 ADR 原文的脱糖示意（catch-all 段落在 `try` 之后）在字节码里是同一 Try 的第二个子句。
+
+## 施工记录（#31）
+
+- **锁身份不能按「enter 与 exit 用同一个 `LocalId`」直判。** javac 的 `dup; astore saved; monitorenter` 让 enter 用 `dup` 留下的原值、exit 用 saved 副本；块级形态里两者必然是两个 `LocalId`。实现改为：`saved` 的初始化表达式与 `MonitorEnter` 操作数相同（同一值），且 body/catch 的所有 exit 都是 `MonitorExit(saved)`；三处 lock 指的是同一个锁对象，不是同一个槽位。
+- **saved 在 monitor 之外还有读时保留声明。** `convert` 在 try/follow 汇合处可能留下 saved 槽位的纯拷贝（嵌套 `synchronized` 外层有 catch 时可见）。此时按 ADR 原文写 `synchronized (saved)` 并保留 `saved = init`；只有所有读都是 monitor 操作数时才把 `init` 放回头部并删掉声明。`monitorenter` 与 `try` 之间无初值的 `VarDecl`（源码局部首次赋值在同步块内）上提到块前，运行期无影响。
+- **循环内 early `return` 的尾部块并入循环体。** 自然循环只收能回到 latch 的块，`if (c) return x;` 的返回尾巴会被漏掉；`structure` 在唯一 follow（或 `while` 头部的循环外分支）之前，把被头部支配、不再回到头部、只通向 `Return`/`Throw` 的非 trampoline 块补进循环体。`throw` 仍由 catch 出口负责，不需要内联 `MonitorExit`。
+- 只有 `throw`、没有正常出口的 synchronized 形态（异常表唯一项自覆盖 handler）仍无法建 `Try`，按未配对 monitor 走方法级 `SyncUnpaired`；这是 #31 的有意拒绝面，未新增契约形状。

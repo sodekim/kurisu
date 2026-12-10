@@ -1,0 +1,34 @@
+body paramLock (java.lang.Object, int) -> int access=-
+  seq
+    synchronized
+      local x1.0  ty=java.lang.Object  bci=0
+      seq
+        decl x4.0 : int
+          const 0  ty=int  bci=4
+        while
+        cond
+          unop not  ty=boolean  bci=10
+            binop ge  ty=boolean  bci=10
+              local x4.0  ty=int  bci=7
+              local x2.0  ty=int  bci=9
+        body
+          seq
+            if
+              binop ne  ty=boolean  bci=16
+                local x4.0  ty=int  bci=13
+                const 2  ty=int  bci=15
+            then
+              seq
+                assign x4.0
+                  binop add  ty=int  bci=24
+                    local x4.0  ty=int  bci=24
+                    const 1  ty=int  bci=24
+                continue
+            else
+              seq
+                decl x6.0 : int
+                  local x4.0  ty=int  bci=19
+                return
+                  local x6.0  ty=int  bci=19
+    return
+      const -1  ty=int  bci=30

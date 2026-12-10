@@ -363,6 +363,10 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
         Stmt::Labeled { body: labeled, .. } => walk_stmt(labeled, names),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
+        Stmt::Synchronized { lock, body } => {
+            walk_expr(lock, names);
+            walk_stmt(body, names);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }

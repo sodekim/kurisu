@@ -84,6 +84,13 @@ pub(crate) enum Stmt {
     Continue(Option<LabelId>),
     MonitorEnter(Expr),
     MonitorExit(Expr),
+    /// `synchronized (lock) { body }`, synthesized by the `synchronized`
+    /// pass from a paired `MonitorEnter`/`MonitorExit` + catch-all shape
+    /// (IR contract §5.4 invariant 8). `emit` never renders a bare monitor.
+    Synchronized {
+        lock: Expr,
+        body: Box<Stmt>,
+    },
     Return(Option<Expr>),
     Throw(Expr),
     Empty,

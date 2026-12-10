@@ -1,0 +1,55 @@
+body nested () -> int access=-
+  seq
+    decl x10.0 : java.lang.Object
+    decl x6.0 : java.lang.Object
+      fieldget virtual demo.SyncBlock.lock : java.lang.Object  ty=java.lang.Object  bci=1
+        local x0.0  ty=demo.SyncBlock  bci=0
+    synchronized
+      local x6.0  ty=java.lang.Object  bci=1
+      seq
+        synchronized
+          local x0.0  ty=demo.SyncBlock  bci=7
+          seq
+            assign field virtual demo.SyncBlock.n : int
+              local x0.0  ty=demo.SyncBlock  bci=11
+              binop add  ty=int  bci=18
+                fieldget virtual demo.SyncBlock.n : int  ty=int  bci=13
+                  local x0.0  ty=demo.SyncBlock  bci=11
+                const 6  ty=int  bci=16
+        try
+         body
+          seq
+            decl x7.0 : java.lang.Object
+              arrayload  ty=java.lang.Object  bci=37
+                fieldget virtual demo.SyncBlock.locks : java.lang.Object[]  ty=java.lang.Object[]  bci=33
+                  local x0.0  ty=demo.SyncBlock  bci=32
+                const 0  ty=int  bci=36
+            decl x2.1 : java.lang.Object
+              local x7.0  ty=java.lang.Object  bci=37
+            synchronized
+              local x2.1  ty=java.lang.Object  bci=37
+              seq
+                assign field virtual demo.SyncBlock.n : int
+                  local x0.0  ty=demo.SyncBlock  bci=41
+                  binop add  ty=int  bci=48
+                    fieldget virtual demo.SyncBlock.n : int  ty=int  bci=43
+                      local x0.0  ty=demo.SyncBlock  bci=41
+                    const 7  ty=int  bci=46
+            decl x8.0 : java.lang.Object
+              local x2.1  ty=java.lang.Object  bci=64
+            assign x10.0
+              local x8.0  ty=java.lang.Object  bci=64
+         catch [java.lang.RuntimeException] (x2.2):
+          seq
+            assign field virtual demo.SyncBlock.n : int
+              local x0.0  ty=demo.SyncBlock  bci=68
+              const -1  ty=int  bci=69
+            decl x9.0 : java.lang.RuntimeException
+              local x2.2  ty=java.lang.RuntimeException  bci=70
+            assign x10.0
+              local x9.0  ty=java.lang.RuntimeException  bci=70
+        decl x2.3 : java.lang.Object
+          local x10.0  ty=java.lang.Object  bci=73
+    return
+      fieldget virtual demo.SyncBlock.n : int  ty=int  bci=86
+        local x0.0  ty=demo.SyncBlock  bci=85

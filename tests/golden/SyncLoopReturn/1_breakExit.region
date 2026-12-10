@@ -1,0 +1,23 @@
+region breakExit (int) -> int access=-  regions=18 labels=0
+  seq
+    block b1
+    try entry=b2
+     body
+      seq
+        block b2
+        loop kind=while header=b3 follow=b7
+          seq
+            if b4 follow=-
+             then
+              seq
+                block b6
+                continue
+             else
+              break
+        block b7
+        block b8
+     catch [any]:
+      seq
+        block b9
+        block b10
+    block b11

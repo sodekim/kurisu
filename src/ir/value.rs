@@ -214,3 +214,20 @@ impl ValueArena {
         self.values.get(id.0 as usize)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::EffectMask;
+
+    #[test]
+    fn sync_is_an_inline_barrier() {
+        assert!(EffectMask::SYNC.move_barrier());
+        assert!(EffectMask::CALLS.move_barrier());
+        assert!(!EffectMask::READS.move_barrier());
+        assert_eq!(EffectMask::SYNC.dump_names(), vec!["sync"]);
+        assert_eq!(
+            (EffectMask::SYNC | EffectMask::MAY_THROW).dump_names(),
+            vec!["may_throw", "sync"]
+        );
+    }
+}

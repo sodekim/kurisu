@@ -472,6 +472,9 @@ fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
         Stmt::Labeled { body, .. } => body_calls_enum_api(body, class),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_calls_enum_api(expr, class),
+        Stmt::Synchronized { lock, body } => {
+            expr_calls_enum_api(lock, class) || body_calls_enum_api(body, class)
+        }
         Stmt::Return(Some(expr)) => expr_calls_enum_api(expr, class),
         Stmt::Throw(expr) => expr_calls_enum_api(expr, class),
         Stmt::Return(None) | Stmt::Empty => false,

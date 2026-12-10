@@ -226,6 +226,10 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
         Stmt::Labeled { body, .. } => refine_stmt(body, types),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => refine_expr(expr, types),
+        Stmt::Synchronized { lock, body } => {
+            refine_expr(lock, types);
+            refine_stmt(body, types);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }
@@ -559,6 +563,10 @@ fn walk_uses_stmt(
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             walk_uses_expr(expr, Context::Reference, uses)
         }
+        Stmt::Synchronized { lock, body } => {
+            walk_uses_expr(lock, Context::Reference, uses);
+            walk_uses_stmt(body, expected, types, vars, uses);
+        }
         Stmt::Return(Some(expr)) => walk_uses_expr(expr, expected, uses),
         Stmt::Return(None) | Stmt::Empty => {}
         Stmt::Throw(expr) => walk_uses_expr(expr, Context::Reference, uses),
@@ -812,6 +820,10 @@ impl<'a> Walker<'a> {
             Stmt::Labeled { body, .. } => self.stmt(body, ret),
             Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => self.expr_any(expr),
+            Stmt::Synchronized { lock, body } => {
+                self.expr_any(lock);
+                self.stmt(body, ret);
+            }
             Stmt::Return(value) => {
                 if let Some(value) = value {
                     let target = ret.clone();
@@ -1376,6 +1388,10 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
         Stmt::Labeled { body, .. } => sanitize_stmt(body, diags),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => sanitize_expr(expr, diags),
+        Stmt::Synchronized { lock, body } => {
+            sanitize_expr(lock, diags);
+            sanitize_stmt(body, diags);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }

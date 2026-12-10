@@ -692,6 +692,7 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_reads(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_reads(expr, local),
+        Stmt::Synchronized { lock, body } => expr_reads(lock, local) || reads_local(body, local),
         Stmt::If { cond, then_, else_ } => {
             expr_reads(cond, local)
                 || reads_local(then_, local)

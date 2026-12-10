@@ -280,6 +280,10 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
         Stmt::Labeled { body, .. } => rename_stmt(body, keep, members),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_expr(expr, keep, members),
+        Stmt::Synchronized { lock, body } => {
+            rename_expr(lock, keep, members);
+            rename_stmt(body, keep, members);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }
@@ -320,6 +324,7 @@ fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
         | Stmt::MonitorEnter(_)
         | Stmt::MonitorExit(_)
         | Stmt::Empty => {}
+        Stmt::Synchronized { body, .. } => fold_decls(body, keep, plan, seen),
         Stmt::If { then_, else_, .. } => {
             fold_decls(then_, keep, plan, seen);
             if let Some(else_) = else_ {
@@ -571,6 +576,10 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
         Stmt::Labeled { body, .. } => visit_reads(body, visit),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_expr_reads(expr, visit),
+        Stmt::Synchronized { lock, body } => {
+            visit_expr_reads(lock, visit);
+            visit_reads(body, visit);
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }

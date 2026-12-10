@@ -1,0 +1,15 @@
+body fieldBlock () -> void access=-
+  seq
+    decl x3.0 : java.lang.Object
+      fieldget virtual demo.SyncBlock.lock : java.lang.Object  ty=java.lang.Object  bci=1
+        local x0.0  ty=demo.SyncBlock  bci=0
+    synchronized
+      local x3.0  ty=java.lang.Object  bci=1
+      seq
+        assign field virtual demo.SyncBlock.n : int
+          local x0.0  ty=demo.SyncBlock  bci=7
+          binop add  ty=int  bci=13
+            fieldget virtual demo.SyncBlock.n : int  ty=int  bci=9
+              local x0.0  ty=demo.SyncBlock  bci=7
+            const 1  ty=int  bci=12
+    return

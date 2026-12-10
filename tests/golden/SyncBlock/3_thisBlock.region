@@ -1,0 +1,13 @@
+region thisBlock () -> void access=-  regions=10 labels=0
+  seq
+    block b1
+    try entry=b2
+     body
+      seq
+        block b2
+        block b3
+     catch [any]:
+      seq
+        block b4
+        block b5
+    block b6

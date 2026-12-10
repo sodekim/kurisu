@@ -1,0 +1,63 @@
+body nestedLoops (int) -> int access=-
+  seq
+    decl x2.0 : int
+      const 0  ty=int  bci=0
+    synchronized
+      local x0.0  ty=demo.SyncLoopReturn  bci=2
+      seq
+        decl x4.0 : int
+          const 0  ty=int  bci=6
+        while
+        cond
+          unop not  ty=boolean  bci=12
+            binop ge  ty=boolean  bci=12
+              local x4.0  ty=int  bci=9
+              const 5  ty=int  bci=11
+        body
+          seq
+            decl x5.0 : int
+              const 0  ty=int  bci=15
+            while
+            cond
+              unop not  ty=boolean  bci=21
+                binop ge  ty=boolean  bci=21
+                  local x5.0  ty=int  bci=18
+                  local x1.0  ty=int  bci=20
+            body
+              seq
+                if
+                  binop ne  ty=boolean  bci=27
+                    local x5.0  ty=int  bci=24
+                    const 2  ty=int  bci=26
+                then
+                  seq
+                    assign x2.0
+                      binop add  ty=int  bci=39
+                        local x2.0  ty=int  bci=33
+                        binop add  ty=int  bci=38
+                          local x4.0  ty=int  bci=34
+                          local x5.0  ty=int  bci=36
+                    assign x5.0
+                      binop add  ty=int  bci=41
+                        local x5.0  ty=int  bci=41
+                        const 1  ty=int  bci=41
+                    continue
+                else
+                  seq
+                    break
+            if
+              binop ne  ty=boolean  bci=50
+                local x4.0  ty=int  bci=47
+                const 3  ty=int  bci=49
+            then
+              seq
+                assign x4.0
+                  binop add  ty=int  bci=56
+                    local x4.0  ty=int  bci=56
+                    const 1  ty=int  bci=56
+                continue
+            else
+              seq
+                break
+    return
+      local x2.0  ty=int  bci=74

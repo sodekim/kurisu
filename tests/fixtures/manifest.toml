@@ -289,3 +289,21 @@ main = "demo.TryResources"
 stdout = "java/TryResources/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "SyncBlock"
+kind = "semantic"
+src = "java/SyncBlock/SyncBlock.java"
+main = "demo.SyncBlock"
+stdout = "java/SyncBlock/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SyncLoopReturn"
+kind = "semantic"
+src = "java/SyncLoopReturn/SyncLoopReturn.java"
+main = "demo.SyncLoopReturn"
+stdout = "java/SyncLoopReturn/expected.txt"
+exit = 0
+code = ""

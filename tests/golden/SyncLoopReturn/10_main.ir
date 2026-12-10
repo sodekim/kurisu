@@ -1,0 +1,92 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.SyncLoopReturn
+      invoke special demo.SyncLoopReturn.<init>() -> void  ty=demo.SyncLoopReturn  bci=4
+        new demo.SyncLoopReturn  ty=demo.SyncLoopReturn  bci=0
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=16
+        local x3.0  ty=java.io.PrintStream  bci=8
+        invoke virtual demo.SyncLoopReturn.breakExit(int) -> int  ty=int  bci=13
+          local x1.0  ty=demo.SyncLoopReturn  bci=11
+          const 3  ty=int  bci=12
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=19
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=27
+        local x4.0  ty=java.io.PrintStream  bci=19
+        invoke virtual demo.SyncLoopReturn.continueLoop(int) -> int  ty=int  bci=24
+          local x1.0  ty=demo.SyncLoopReturn  bci=22
+          const 4  ty=int  bci=23
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=30
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=38
+        local x5.0  ty=java.io.PrintStream  bci=30
+        invoke virtual demo.SyncLoopReturn.earlyReturn(int) -> int  ty=int  bci=35
+          local x1.0  ty=demo.SyncLoopReturn  bci=33
+          const 3  ty=int  bci=34
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=48
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=41
+        fieldget virtual demo.SyncLoopReturn.n : int  ty=int  bci=45
+          local x1.0  ty=demo.SyncLoopReturn  bci=44
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=51
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=59
+        local x6.0  ty=java.io.PrintStream  bci=51
+        invoke virtual demo.SyncLoopReturn.returnAfterLoop(int) -> int  ty=int  bci=56
+          local x1.0  ty=demo.SyncLoopReturn  bci=54
+          const 5  ty=int  bci=55
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=62
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=70
+        local x7.0  ty=java.io.PrintStream  bci=62
+        invoke virtual demo.SyncLoopReturn.nestedLoops(int) -> int  ty=int  bci=67
+          local x1.0  ty=demo.SyncLoopReturn  bci=65
+          const 4  ty=int  bci=66
+    decl x8.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=73
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=88
+        local x8.0  ty=java.io.PrintStream  bci=73
+        invoke virtual demo.SyncLoopReturn.paramLock(java.lang.Object, int) -> int  ty=int  bci=85
+          local x1.0  ty=demo.SyncLoopReturn  bci=76
+          invoke special java.lang.Object.<init>() -> void  ty=java.lang.Object  bci=81
+            new java.lang.Object  ty=java.lang.Object  bci=77
+          const 5  ty=int  bci=84
+    decl x9.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=91
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=99
+        local x9.0  ty=java.io.PrintStream  bci=91
+        invoke static demo.SyncLoopReturn.classLock(int) -> int  ty=int  bci=96
+          const 6  ty=int  bci=94
+    decl x10.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=102
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=110
+        local x10.0  ty=java.io.PrintStream  bci=102
+        invoke virtual demo.SyncLoopReturn.synchronizedInLoop(int) -> int  ty=int  bci=107
+          local x1.0  ty=demo.SyncLoopReturn  bci=105
+          const 4  ty=int  bci=106
+    try
+     body
+      seq
+        decl x11.0 : int
+          invoke virtual demo.SyncLoopReturn.throwInLoop(int) -> int  ty=int  bci=115
+            local x1.0  ty=demo.SyncLoopReturn  bci=113
+            const 5  ty=int  bci=114
+     catch [java.lang.IllegalStateException] (x2.0):
+      seq
+        decl x12.0 : java.io.PrintStream
+          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=123
+        expr
+          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=130
+            local x12.0  ty=java.io.PrintStream  bci=123
+            invoke virtual java.lang.IllegalStateException.getMessage() -> java.lang.String  ty=java.lang.String  bci=127
+              local x2.0  ty=java.lang.IllegalStateException  bci=126
+    return

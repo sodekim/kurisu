@@ -226,6 +226,7 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
         Stmt::CtorCall { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_uses(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses(expr, local),
+        Stmt::Synchronized { lock, body } => expr_uses(lock, local) + local_uses(body, local),
         Stmt::If { cond, then_, else_ } => {
             expr_uses(cond, local)
                 + local_uses(then_, local)
