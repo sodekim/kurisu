@@ -25,6 +25,12 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         fold_class(inner, diags)?;
     }
 
+    if class.flags.contains(AccessFlags::INTERFACE)
+        && !class.flags.contains(AccessFlags::ANNOTATION)
+    {
+        promote_interface_static_init(class)?;
+    }
+
     let enum_class = class.flags.contains(AccessFlags::ENUM);
     let simple_enum = enum_class && class.methods.iter().any(|method| method.enum_header);
     let complex_enum = enum_class && !simple_enum;
@@ -61,6 +67,67 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
     } else if complex_enum {
         clear_complex_enum_heads(class);
         stub_enum_api_calls(class, diags);
+    }
+    Ok(())
+}
+
+/// Interface fields cannot be assigned from a `static {}` block (JLS 9.3.1:
+/// interface bodies have no static initializer). javac's `<clinit>` for a
+/// non-constant field is a top-level store to the field; move each store back
+/// to its declaration. Anything else is left as a class-level emit failure,
+/// never as an illegal interface initializer.
+fn promote_interface_static_init(class: &mut ClassDecl) -> Result<(), DiagError> {
+    let Some(body) = class.static_init.take() else {
+        return Ok(());
+    };
+    let fail = |message: String| {
+        Err(DiagError::new(
+            Stage::Inits,
+            DiagCode::EmitFailed,
+            format!(
+                "interface {} static initializer cannot be folded: {message}",
+                class.name.source_name()
+            ),
+        ))
+    };
+    let stmts: Vec<Stmt> = match body.root {
+        Stmt::Seq(stmts) => stmts,
+        Stmt::Assign { .. } => vec![body.root],
+        Stmt::Return(None) | Stmt::Empty => Vec::new(),
+        _ => return fail("not a top-level field store sequence".to_string()),
+    };
+    for stmt in stmts {
+        match stmt {
+            Stmt::Return(None) | Stmt::Empty => {}
+            Stmt::Assign {
+                target:
+                    LValue::Field {
+                        target: None,
+                        owner,
+                        name,
+                        desc,
+                        is_static: true,
+                    },
+                op: None,
+                value,
+            } if owner == class.name => {
+                let Some(field) = class
+                    .fields
+                    .iter_mut()
+                    .find(|field| field.info.name == name && field.info.desc == desc)
+                else {
+                    return fail(format!("field {name} is not declared"));
+                };
+                if field.init.is_some() {
+                    return fail(format!("field {name} already has an initializer"));
+                }
+                field.init = Some(FieldInit {
+                    expr: value,
+                    types: std::sync::Arc::new(body.types.clone()),
+                });
+            }
+            _ => return fail("statement is not a direct field store".to_string()),
+        }
     }
     Ok(())
 }

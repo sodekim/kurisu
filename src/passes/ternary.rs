@@ -154,7 +154,7 @@ fn simplify_seq(stmt: &mut Stmt) {
                     )
                 );
                 if pattern {
-                    let local = match (&items[index], &items[index + 1], &items[index + 2]) {
+                    let Some(local) = (match (&items[index], &items[index + 1], &items[index + 2]) {
                         (
                             Stmt::VarDecl { local, .. },
                             Stmt::Assign {
@@ -165,8 +165,11 @@ fn simplify_seq(stmt: &mut Stmt) {
                                 kind: ExprKind::Local(used),
                                 ..
                             })),
-                        ) => (*local, *target, *used),
-                        _ => unreachable!(),
+                        ) => Some((*local, *target, *used)),
+                        _ => None,
+                    }) else {
+                        index += 1;
+                        continue;
                     };
                     if local.0 == local.1
                         && local.0 == local.2
@@ -176,9 +179,12 @@ fn simplify_seq(stmt: &mut Stmt) {
                             .sum::<u32>()
                             == 1
                     {
-                        let value = match &items[index + 1] {
-                            Stmt::Assign { value, .. } => value.clone(),
-                            _ => unreachable!(),
+                        let Some(value) = (match &items[index + 1] {
+                            Stmt::Assign { value, .. } => Some(value.clone()),
+                            _ => None,
+                        }) else {
+                            index += 1;
+                            continue;
                         };
                         items.splice(index..index + 3, std::iter::once(Stmt::Return(Some(value))));
                         continue;

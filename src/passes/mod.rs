@@ -1,6 +1,5 @@
-//! IR-B pass registry. The straight-line milestone only needs `names`; the
-//! other passes are registered so CLI validation, `--dump-after` and
-//! `PassReport` already read the single source of truth.
+//! IR-B pass registry. `PassId::ALL` is the single source of truth for the
+//! pipeline, CLI `--dump-after` validation and `PassReport`.
 
 mod array_init;
 mod coalesce;

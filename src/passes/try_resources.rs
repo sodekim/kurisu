@@ -587,9 +587,11 @@ fn fold_outer(resources: &mut Vec<Resource>, body: &mut Box<Stmt>, catches: &mut
         ty,
         init,
         body: inner_body,
+        prefix: shape_prefix,
         ..
     } = shape;
     let mut prefix: Vec<Stmt> = stmts.drain(..index).collect();
+    prefix.extend(shape_prefix);
     prefix.push(inner_body);
     **body = Stmt::Seq(prefix);
     resources.push(Resource {
@@ -605,11 +607,16 @@ struct Shape {
     init: Expr,
     body: Stmt,
     consumed: usize,
+    /// Effect-free statements between the resource header and the protected
+    /// try (bare declarations and `empty`). They must stay before the folded
+    /// try, so they ride along in the replacement sequence.
+    prefix: Vec<Stmt>,
 }
 
 impl Shape {
     fn into_try(self) -> Stmt {
-        Stmt::Try {
+        let mut stmts = self.prefix;
+        stmts.push(Stmt::Try {
             resources: vec![Resource {
                 local: self.resource,
                 ty: self.ty,
@@ -618,6 +625,11 @@ impl Shape {
             body: Box::new(self.body),
             catches: Vec::new(),
             finally_: None,
+        });
+        if stmts.len() == 1 {
+            stmts.pop().unwrap_or(Stmt::Empty)
+        } else {
+            Stmt::Seq(stmts)
         }
     }
 }
@@ -630,7 +642,18 @@ fn match_at(list: &[Stmt], index: usize) -> Option<Shape> {
 fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
     let (resource, ty, init) = resource_decl(list.get(index)?)?;
     let primary = list.get(index + 1).and_then(primary_decl)?;
-    let third = list.get(index + 2)?;
+    let mut third_index = index + 2;
+    let mut prefix = Vec::new();
+    while let Some(stmt) = list.get(third_index) {
+        match stmt {
+            Stmt::Empty => prefix.push(stmt.clone()),
+            Stmt::VarDecl { init: None, .. } => prefix.push(stmt.clone()),
+            _ => break,
+        }
+        third_index += 1;
+    }
+    let third = list.get(third_index)?;
+    let consumed = third_index - index + 1;
     match third {
         Stmt::Try {
             body,
@@ -660,7 +683,8 @@ fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
                 ty,
                 init,
                 body: clean,
-                consumed: 3,
+                consumed,
+                prefix,
             })
         }
         // Empty body: javac emits no protected try at all, only the close.
@@ -674,7 +698,8 @@ fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
                 ty,
                 init,
                 body: Stmt::Seq(Vec::new()),
-                consumed: 3,
+                consumed,
+                prefix,
             })
         }
     }
@@ -691,7 +716,18 @@ fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
 /// shape: close-then-rethrow in one catch-all.
 fn match_form_b(list: &[Stmt], index: usize) -> Option<Shape> {
     let (resource, ty, init) = resource_decl(list.get(index)?)?;
-    let second = list.get(index + 1)?;
+    let mut second_index = index + 1;
+    let mut prefix = Vec::new();
+    while let Some(stmt) = list.get(second_index) {
+        match stmt {
+            Stmt::Empty => prefix.push(stmt.clone()),
+            Stmt::VarDecl { init: None, .. } => prefix.push(stmt.clone()),
+            _ => break,
+        }
+        second_index += 1;
+    }
+    let second = list.get(second_index)?;
+    let consumed = second_index - index + 1;
     if let Stmt::Try {
         body,
         catches,
@@ -725,7 +761,8 @@ fn match_form_b(list: &[Stmt], index: usize) -> Option<Shape> {
             ty,
             init,
             body: clean,
-            consumed: 2,
+            consumed,
+            prefix,
         });
     }
     // Empty body: only the close stub follows the assignment.
@@ -738,7 +775,8 @@ fn match_form_b(list: &[Stmt], index: usize) -> Option<Shape> {
         ty,
         init,
         body: Stmt::Seq(Vec::new()),
-        consumed: 2,
+        consumed,
+        prefix,
     })
 }
 

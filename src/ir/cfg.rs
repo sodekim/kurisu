@@ -6,7 +6,7 @@ use crate::ir::value::ValueId;
 use crate::model::ClassRef;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct BlockId(pub u32);
+pub struct BlockId(pub(crate) u32);
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct CatchKind {

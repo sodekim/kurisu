@@ -2120,6 +2120,11 @@ impl<'a> Converter<'a> {
                 let saved = self.declared.clone();
                 let mut header_stmts = Vec::new();
                 self.emit_block_values(header, &mut header_stmts)?;
+                // A header can be the source edge of a join outside the loop
+                // (an exit phi). Its edge assignment must run on every
+                // iteration before the exit test, not only on the paths that
+                // leave through a `break`.
+                self.emit_edge_assignments(header, &mut header_stmts)?;
                 if header_stmts.is_empty() {
                     let mut stmts = Vec::new();
                     let result = self.emit_region(body, arena, &mut stmts);

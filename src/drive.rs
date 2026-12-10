@@ -320,7 +320,8 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 &values,
                                 &lifted.types,
                                 &lifted.vars,
-                            )?;
+                            )
+                            .map_err(ctor_stub_error)?;
                             passes::name_stub(&mut body, &class);
                             bodies[index] = Some(body);
                             stubs[index] = Some(error.code);
@@ -360,7 +361,8 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         .ctor_head
                         .as_ref()
                         .ok_or_else(|| ctor_failure(&class))?;
-                    let body = convert::ctor_stub(head, is_enum_class(&class))?;
+                    let body =
+                        convert::ctor_stub(head, is_enum_class(&class)).map_err(ctor_stub_error)?;
                     bodies[index] = Some(body);
                     stubs[index] = Some(error.code);
                     stats[index] = Some(StructureStats::default());
@@ -453,7 +455,8 @@ fn stub_method(
         let Some(head) = head else {
             return Err(ctor_failure(class));
         };
-        let mut body = convert::ctor_stub_from_values(head, values, types, vars)?;
+        let mut body =
+            convert::ctor_stub_from_values(head, values, types, vars).map_err(ctor_stub_error)?;
         passes::name_stub(&mut body, class);
         bodies[index] = Some(body);
         stubs[index] = Some(code);
@@ -498,6 +501,19 @@ fn is_enum_class(class: &ClassFile) -> bool {
 
 fn is_object_ctor(class: &ClassFile, method: &MethodInfo) -> bool {
     class.super_class.is_none() && &*method.name == "<init>"
+}
+
+/// A constructor head that exists but cannot be printed is still a class-level
+/// constructor failure (ADR 0012 §6), never a class-level `Unrepresentable`.
+fn ctor_stub_error(error: DiagError) -> DiagError {
+    if error.code == DiagCode::CtorUnrepresentable {
+        return error;
+    }
+    DiagError::new(
+        Stage::Inits,
+        DiagCode::CtorUnrepresentable,
+        format!("constructor head could not be printed: {}", error.message),
+    )
 }
 
 fn ctor_failure(class: &ClassFile) -> DiagError {

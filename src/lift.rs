@@ -1855,7 +1855,7 @@ impl<'a> Lifter<'a> {
                     CondKind::Ge => BinOpKind::Ge,
                     CondKind::Gt => BinOpKind::Gt,
                     CondKind::Le => BinOpKind::Le,
-                    _ => unreachable!(),
+                    _ => return Err(self.unsupported(bci, "unsupported comparison opcode")),
                 };
                 Ok(comparison(self, op, value, zero))
             }
@@ -1874,7 +1874,7 @@ impl<'a> Lifter<'a> {
                     CondKind::ICmpGe => BinOpKind::Ge,
                     CondKind::ICmpGt => BinOpKind::Gt,
                     CondKind::ICmpLe => BinOpKind::Le,
-                    _ => unreachable!(),
+                    _ => return Err(self.unsupported(bci, "unsupported integer comparison opcode")),
                 };
                 Ok(comparison(self, op, lhs, rhs))
             }
