@@ -2247,6 +2247,42 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_fills_an_unknown_stack_type() {
+        let code = CodeView {
+            max_stack: 1,
+            max_locals: 0,
+            code_len: 3,
+            instrs: vec![
+                instruction(0, Instr::AconstNull),
+                instruction(1, Instr::Goto(2)),
+                instruction(2, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+            frames: vec![StackMapFrame {
+                offset: 2,
+                locals: Vec::new(),
+                stack: vec![FrameType::Object(ClassRef::new("java/lang/String"))],
+            }],
+        };
+        let method = method("f", "()Ljava/lang/Object;", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        assert!(lifted.diags.is_empty());
+        let null = lifted
+            .values
+            .values
+            .iter()
+            .find(|value| matches!(value.op, ValueOp::Const(crate::model::Constant::Null)))
+            .expect("null constant");
+        assert_eq!(
+            lifted.types.resolved(null.ty),
+            TypeRef::Class(ClassRef::new("java/lang/String"))
+        );
+    }
+
+    #[test]
     fn a_frame_that_conflicts_with_a_declaration_is_dropped() {
         let object = TypeRef::object();
         let code = CodeView {

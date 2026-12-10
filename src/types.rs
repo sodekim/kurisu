@@ -1404,6 +1404,38 @@ mod tests {
     }
 
     #[test]
+    fn value_of_is_kept_when_the_target_is_not_the_wrapper() {
+        let ctx = class();
+        let mut body = body_with(Vec::new());
+        let int_id = body.types.add_resolved(TypeRef::int());
+        let integer_id = body
+            .types
+            .add_resolved(TypeRef::Class(ClassRef::new("java/lang/Integer")));
+        let mut expr = Expr::new(
+            ExprKind::Invoke {
+                kind: crate::model::InvokeKind::Static,
+                owner: ClassRef::new("java/lang/Integer"),
+                name: Arc::from("valueOf"),
+                desc: MethodDescriptor {
+                    params: vec![TypeRef::int()],
+                    ret: TypeRef::Class(ClassRef::new("java/lang/Integer")),
+                },
+                args: vec![Expr::new(ExprKind::Const(Constant::Int(3)), int_id, 0)],
+            },
+            integer_id,
+            0,
+        );
+        let target = TypeRef::object();
+        let mut walker = Walker {
+            types: &mut body.types,
+            vars: &body.vars,
+            ctx: &ctx,
+        };
+        walker.expr(&mut expr, &target);
+        assert!(matches!(expr.kind, ExprKind::Invoke { .. }));
+    }
+
+    #[test]
     fn int_value_out_of_char_range_gets_a_cast() {
         let ctx = class();
         let mut body = body_with(Vec::new());
