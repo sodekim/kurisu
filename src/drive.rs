@@ -206,36 +206,53 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                     )?;
                     continue;
                 }
-                let structured = match structure::structure(&cfg) {
-                    Ok(structured) => structured,
-                    Err(error) => {
-                        stub_method(
-                            &class,
-                            method,
-                            index,
-                            error.stage,
-                            error.code,
-                            error.bci,
-                            error.message,
-                            lifted.ctor_head.as_ref(),
-                            &lifted.values,
-                            &lifted.types,
-                            &lifted.vars,
-                            &mut bodies,
-                            &mut stubs,
-                            &mut stats,
-                            &mut collected,
-                        )?;
-                        continue;
-                    }
-                };
+                let extra_uses: &[crate::ir::value::ValueId] = lifted
+                    .ctor_head
+                    .as_ref()
+                    .map(|head| head.args.as_slice())
+                    .unwrap_or(&[]);
+                let structured =
+                    match structure::structure_with(&cfg, &lifted.values, &opts.budget, extra_uses)
+                    {
+                        Ok(structured) => structured,
+                        Err(failure) => {
+                            let structure::StructureFailure {
+                                error,
+                                diags: structure_diags,
+                                stats: structure_stats,
+                            } = *failure;
+                            collect_stage_diags(index, structure_diags, &mut collected);
+                            stub_method(
+                                &class,
+                                method,
+                                index,
+                                error.stage,
+                                error.code,
+                                error.bci,
+                                error.message,
+                                lifted.ctor_head.as_ref(),
+                                &lifted.values,
+                                &lifted.types,
+                                &lifted.vars,
+                                &mut bodies,
+                                &mut stubs,
+                                &mut stats,
+                                &mut collected,
+                            )?;
+                            stats[index] = Some(structure_stats);
+                            continue;
+                        }
+                    };
+                let cfg = structured.cfg;
+                let mut values = structured.values;
+                collect_stage_diags(index, structured.diags.clone(), &mut collected);
                 let mut decompiler = LambdaBodies {
                     class: &class,
                     budget: &opts.budget,
                     depth: 0,
                 };
                 if let Err(error) =
-                    lambda::lower(&mut lifted.values, &class, &opts.budget, 0, &mut decompiler)
+                    lambda::lower(&mut values, &class, &opts.budget, 0, &mut decompiler)
                 {
                     stub_method(
                         &class,
@@ -258,7 +275,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                 }
                 match convert::convert(
                     &cfg,
-                    &lifted.values,
+                    &values,
                     &lifted.types,
                     &lifted.vars,
                     &structured.arena,
@@ -283,7 +300,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                         bodies[index] = Some(body.clone());
                         irs[index] = MethodIr {
                             cfg: Some(cfg),
-                            values: Some(lifted.values),
+                            values: Some(values),
                             types: Some(lifted.types),
                             region: Some(structured.arena),
                             body: Some(after_body.unwrap_or(body)),
@@ -300,7 +317,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 .ok_or_else(|| ctor_failure(&class))?;
                             let mut body = convert::ctor_stub_from_values(
                                 head,
-                                &lifted.values,
+                                &values,
                                 &lifted.types,
                                 &lifted.vars,
                             )?;
@@ -318,7 +335,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                                 error.bci,
                                 error.message,
                                 lifted.ctor_head.as_ref(),
-                                &lifted.values,
+                                &values,
                                 &lifted.types,
                                 &lifted.vars,
                                 &mut bodies,
@@ -545,16 +562,24 @@ fn decompile_lambda_body(
         &nest,
         &accessors,
     )?;
-    let structured = structure::structure(&cfg)?;
+    let extra_uses: &[crate::ir::value::ValueId] = lifted
+        .ctor_head
+        .as_ref()
+        .map(|head| head.args.as_slice())
+        .unwrap_or(&[]);
+    let structured = structure::structure_with(&cfg, &lifted.values, budget, extra_uses)
+        .map_err(|failure| failure.error)?;
+    let cfg = structured.cfg;
+    let mut values = structured.values;
     let mut decompiler = LambdaBodies {
         class,
         budget,
         depth,
     };
-    lambda::lower(&mut lifted.values, class, budget, depth, &mut decompiler)?;
+    lambda::lower(&mut values, class, budget, depth, &mut decompiler)?;
     let mut body = convert::convert(
         &cfg,
-        &lifted.values,
+        &values,
         &lifted.types,
         &lifted.vars,
         &structured.arena,

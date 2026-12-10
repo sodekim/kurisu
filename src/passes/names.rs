@@ -15,7 +15,7 @@ use crate::ir::value::LocalId;
 use crate::model::{ClassRef, Ctx, TypeRef};
 
 pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
-    let type_names = collect_type_names(body);
+    let (type_names, nested_names) = collect_names(body);
     let order = source_order(&body.vars.vars);
     let param_index = param_indices(&body.vars.vars);
 
@@ -66,7 +66,14 @@ pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
             let base = format!("p{}", param_cursor.get(&info.local).copied().unwrap_or(0));
             positional(&base, &used, &type_names, &mut None)
         } else if info.synthetic {
-            positional("t", &used, &type_names, &mut Some(&mut synthetic_cursor))
+            let mut reserved = used.clone();
+            reserved.extend(nested_names.iter().cloned());
+            positional(
+                "t",
+                &reserved,
+                &type_names,
+                &mut Some(&mut synthetic_cursor),
+            )
         } else {
             let base = format!("v{}", v_index.get(&info.local).copied().unwrap_or(0));
             positional(&base, &used, &type_names, &mut None)
@@ -180,8 +187,9 @@ fn param_indices(vars: &[crate::ir::table::VarInfo]) -> BTreeMap<u16, usize> {
         .collect()
 }
 
-fn collect_type_names(body: &Body) -> BTreeSet<String> {
+fn collect_names(body: &Body) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut names = BTreeSet::new();
+    let mut nested = BTreeSet::new();
     for var in &body.types.vars {
         for ty in [&var.lower, &var.upper] {
             add_type_names(ty, &mut names);
@@ -195,8 +203,8 @@ fn collect_type_names(body: &Body) -> BTreeSet<String> {
             }
         }
     }
-    walk_stmt(&body.root, &mut names);
-    names
+    walk_stmt(&body.root, &mut names, &mut nested);
+    (names, nested)
 }
 
 fn add_type_names(ty: &TypeRef, names: &mut BTreeSet<String>) {
@@ -259,16 +267,16 @@ fn add_class_names(class: &ClassRef, names: &mut BTreeSet<String>) {
     }
 }
 
-fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
+fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>, nested: &mut BTreeSet<String>) {
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                walk_stmt(stmt, names);
+                walk_stmt(stmt, names, nested);
             }
         }
         Stmt::VarDecl { init, .. } => {
             if let Some(init) = init {
-                walk_expr(init, names);
+                walk_expr(init, names, nested);
             }
         }
         Stmt::Assign {
@@ -276,20 +284,22 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             op: _,
             value,
         } => {
-            walk_lvalue(target, names);
-            walk_expr(value, names);
+            walk_lvalue(target, names, nested);
+            walk_expr(value, names, nested);
         }
         Stmt::CtorCall { args, .. } => {
             for arg in args {
-                walk_expr(arg, names);
+                walk_expr(arg, names, nested);
             }
         }
-        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => walk_expr(expr, names),
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
+            walk_expr(expr, names, nested)
+        }
         Stmt::If { cond, then_, else_ } => {
-            walk_expr(cond, names);
-            walk_stmt(then_, names);
+            walk_expr(cond, names, nested);
+            walk_stmt(then_, names, nested);
             if let Some(else_) = else_ {
-                walk_stmt(else_, names);
+                walk_stmt(else_, names, nested);
             }
         }
         Stmt::Switch {
@@ -297,29 +307,29 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             cases,
             default,
         } => {
-            walk_expr(selector, names);
+            walk_expr(selector, names, nested);
             for case in cases {
                 for stmt in &case.body {
-                    walk_stmt(stmt, names);
+                    walk_stmt(stmt, names, nested);
                 }
             }
             if let Some(default) = default {
-                walk_stmt(default, names);
+                walk_stmt(default, names, nested);
             }
         }
         Stmt::While {
             cond,
             body: loop_body,
         } => {
-            walk_expr(cond, names);
-            walk_stmt(loop_body, names);
+            walk_expr(cond, names, nested);
+            walk_stmt(loop_body, names, nested);
         }
         Stmt::DoWhile {
             body: loop_body,
             cond,
         } => {
-            walk_stmt(loop_body, names);
-            walk_expr(cond, names);
+            walk_stmt(loop_body, names, nested);
+            walk_expr(cond, names, nested);
         }
         Stmt::For {
             init,
@@ -328,20 +338,20 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             body: loop_body,
         } => {
             for stmt in init.iter().chain(update.iter()) {
-                walk_stmt(stmt, names);
+                walk_stmt(stmt, names, nested);
             }
             if let Some(cond) = cond {
-                walk_expr(cond, names);
+                walk_expr(cond, names, nested);
             }
-            walk_stmt(loop_body, names);
+            walk_stmt(loop_body, names, nested);
         }
         Stmt::ForEach {
             iterable,
             body: loop_body,
             ..
         } => {
-            walk_expr(iterable, names);
-            walk_stmt(loop_body, names);
+            walk_expr(iterable, names, nested);
+            walk_stmt(loop_body, names, nested);
         }
         Stmt::Try {
             resources,
@@ -350,28 +360,28 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             finally_,
         } => {
             for resource in resources {
-                walk_expr(&resource.init, names);
+                walk_expr(&resource.init, names, nested);
             }
-            walk_stmt(body, names);
+            walk_stmt(body, names, nested);
             for clause in catches {
-                walk_stmt(&clause.body, names);
+                walk_stmt(&clause.body, names, nested);
             }
             if let Some(finally_) = finally_ {
-                walk_stmt(finally_, names);
+                walk_stmt(finally_, names, nested);
             }
         }
-        Stmt::Labeled { body: labeled, .. } => walk_stmt(labeled, names),
+        Stmt::Labeled { body: labeled, .. } => walk_stmt(labeled, names, nested),
         Stmt::Break(_) | Stmt::Continue(_) => {}
-        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names, nested),
         Stmt::Synchronized { lock, body } => {
-            walk_expr(lock, names);
-            walk_stmt(body, names);
+            walk_expr(lock, names, nested);
+            walk_stmt(body, names, nested);
         }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }
 
-fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>) {
+fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>, nested: &mut BTreeSet<String>) {
     match target {
         LValue::Local(_) => {}
         LValue::Field {
@@ -383,17 +393,17 @@ fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>) {
             add_class_names(owner, names);
             add_type_names(desc, names);
             if let Some(target) = target {
-                walk_expr(target, names);
+                walk_expr(target, names, nested);
             }
         }
         LValue::Array { array, index } => {
-            walk_expr(array, names);
-            walk_expr(index, names);
+            walk_expr(array, names, nested);
+            walk_expr(index, names, nested);
         }
     }
 }
 
-fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
+fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>, nested: &mut BTreeSet<String>) {
     match &expr.kind {
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::FieldGet {
@@ -405,55 +415,65 @@ fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
             add_class_names(owner, names);
             add_type_names(desc, names);
             if let Some(target) = target {
-                walk_expr(target, names);
+                walk_expr(target, names, nested);
             }
         }
         ExprKind::ArrayLoad { array, index } => {
-            walk_expr(array, names);
-            walk_expr(index, names);
+            walk_expr(array, names, nested);
+            walk_expr(index, names, nested);
         }
         ExprKind::Invoke { owner, args, .. } => {
             add_class_names(owner, names);
             for arg in args {
-                walk_expr(arg, names);
+                walk_expr(arg, names, nested);
             }
         }
         ExprKind::New(class) => add_class_names(class, names),
         ExprKind::NewArray { elem, dims } => {
             add_type_names(elem, names);
             for dim in dims {
-                walk_expr(dim, names);
+                walk_expr(dim, names, nested);
             }
         }
         ExprKind::ArrayInit { elem, values } => {
             add_type_names(elem, names);
             for value in values {
-                walk_expr(value, names);
+                walk_expr(value, names, nested);
             }
         }
         ExprKind::Cast { value, to } => {
             add_type_names(to, names);
-            walk_expr(value, names);
+            walk_expr(value, names, nested);
         }
         ExprKind::BinOp { lhs, rhs, .. } => {
-            walk_expr(lhs, names);
-            walk_expr(rhs, names);
+            walk_expr(lhs, names, nested);
+            walk_expr(rhs, names, nested);
         }
-        ExprKind::UnOp { value, .. } => walk_expr(value, names),
+        ExprKind::UnOp { value, .. } => walk_expr(value, names, nested),
         ExprKind::InstanceOf { value, ty } => {
             add_type_names(ty, names);
-            walk_expr(value, names);
+            walk_expr(value, names, nested);
         }
-        ExprKind::Length(value) => walk_expr(value, names),
+        ExprKind::Length(value) => walk_expr(value, names, nested),
         ExprKind::Ternary { cond, then_, else_ } => {
-            walk_expr(cond, names);
-            walk_expr(then_, names);
-            walk_expr(else_, names);
+            walk_expr(cond, names, nested);
+            walk_expr(then_, names, nested);
+            walk_expr(else_, names, nested);
         }
-        ExprKind::Lambda { captures, .. } => {
+        ExprKind::Lambda { body, captures, .. } => {
             for capture in captures {
-                walk_expr(capture, names);
+                walk_expr(capture, names, nested);
             }
+            // A lambda body is a nested Java block scope: an outer synthetic
+            // temporary may not shadow one of its locals. Collect those names
+            // for synthetic naming only (the outer passes never rewrite the
+            // nested body itself).
+            for info in &body.vars.vars {
+                if let Some(name) = info.name.as_deref() {
+                    nested.insert(name.to_string());
+                }
+            }
+            walk_stmt(&body.root, names, nested);
         }
         ExprKind::MethodRef {
             owner,
@@ -468,7 +488,7 @@ fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
             }
             add_type_names(&desc.ret, names);
             if let Some(receiver) = receiver {
-                walk_expr(receiver, names);
+                walk_expr(receiver, names, nested);
             }
         }
     }

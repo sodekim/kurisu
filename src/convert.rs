@@ -41,7 +41,11 @@ pub(crate) fn convert(
     arena: &RegionArena,
     ctor_head: Option<&CtorHead>,
 ) -> Result<Body, DiagError> {
-    let mut converter = Converter::new(cfg, values, types, vars, ctor_head);
+    let dispatcher = arena
+        .regions
+        .iter()
+        .any(|region| matches!(region, Region::Dispatch { .. }));
+    let mut converter = Converter::new(cfg, values, types, vars, ctor_head, dispatcher);
     converter.plan_values();
     let mut stmts = Vec::new();
     if let Some(head) = ctor_head {
@@ -55,22 +59,24 @@ pub(crate) fn convert(
             args,
         });
     }
-    for id in 0..converter.values.values.len() {
-        if converter.plans.get(id) != Some(&Plan::Phi) {
-            continue;
+    if !dispatcher {
+        for id in 0..converter.values.values.len() {
+            if converter.plans.get(id) != Some(&Plan::Phi) {
+                continue;
+            }
+            let value = &converter.values.values[id];
+            let local = converter
+                .temps
+                .get(id)
+                .copied()
+                .flatten()
+                .ok_or_else(|| internal("phi without a target local"))?;
+            stmts.push(Stmt::VarDecl {
+                local,
+                ty: value.ty,
+                init: None,
+            });
         }
-        let value = &converter.values.values[id];
-        let local = converter
-            .temps
-            .get(id)
-            .copied()
-            .flatten()
-            .ok_or_else(|| internal("phi without a target local"))?;
-        stmts.push(Stmt::VarDecl {
-            local,
-            ty: value.ty,
-            init: None,
-        });
     }
     if !arena.regions.is_empty() {
         let root = crate::ir::RegionId(arena.regions.len() as u32 - 1);
@@ -598,7 +604,7 @@ pub(crate) fn ctor_stub_from_values(
         entry: BlockId(0),
         exit: BlockId(0),
     };
-    let converter = Converter::new(&cfg, values, types, vars, Some(head));
+    let converter = Converter::new(&cfg, values, types, vars, Some(head), false);
     let args = head
         .args
         .iter()
@@ -652,6 +658,10 @@ struct Converter<'a> {
     suppressed_values: std::collections::BTreeSet<u32>,
     declared: std::collections::BTreeSet<LocalId>,
     parameter_slots: std::collections::BTreeSet<u16>,
+    /// A whole-method dispatcher needs every value that crosses a case
+    /// boundary to live in a method-scoped temporary.
+    dispatcher: bool,
+    use_blocks: Vec<BTreeSet<BlockId>>,
 }
 
 impl<'a> Converter<'a> {
@@ -661,6 +671,7 @@ impl<'a> Converter<'a> {
         types: &TypeTable,
         vars: &VarTable,
         ctor_head: Option<&'a CtorHead>,
+        dispatcher: bool,
     ) -> Self {
         let mut use_bcis = vec![Vec::new(); values.values.len()];
         for value in &values.values {
@@ -727,12 +738,45 @@ impl<'a> Converter<'a> {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        let parameter_slots = vars
+        let parameter_slots: std::collections::BTreeSet<u16> = vars
             .vars
             .iter()
             .filter(|info| info.is_param || info.is_this)
             .map(|info| info.local.slot)
             .collect();
+        let mut use_blocks: Vec<BTreeSet<BlockId>> = vec![BTreeSet::new(); values.values.len()];
+        for value in &values.values {
+            for arg in &value.args {
+                if let Some(slot) = use_blocks.get_mut(arg.0 as usize) {
+                    slot.insert(value.def_block);
+                }
+            }
+            if let ValueOp::Phi(args) = &value.op {
+                for (pred, arg) in args {
+                    if let Some(slot) = use_blocks.get_mut(arg.0 as usize) {
+                        slot.insert(*pred);
+                    }
+                }
+            }
+        }
+        for block in &cfg.blocks {
+            match &block.term {
+                Term::Return(Some(value))
+                | Term::Throw(value)
+                | Term::Branch { cond: value, .. }
+                | Term::Switch { key: value, .. } => {
+                    if let Some(slot) = use_blocks.get_mut(value.0 as usize) {
+                        slot.insert(block.id);
+                    }
+                }
+                Term::Goto(_) | Term::Return(None) => {}
+            }
+            for value in &block.stack_in {
+                if let Some(slot) = use_blocks.get_mut(value.0 as usize) {
+                    slot.insert(block.id);
+                }
+            }
+        }
         Self {
             cfg,
             values,
@@ -751,6 +795,8 @@ impl<'a> Converter<'a> {
             suppressed_values: std::collections::BTreeSet::new(),
             declared: std::collections::BTreeSet::new(),
             parameter_slots,
+            dispatcher,
+            use_blocks,
         }
     }
 
@@ -826,6 +872,15 @@ impl<'a> Converter<'a> {
         dead
     }
 
+    fn crosses_block(&self, id: usize) -> bool {
+        let Some(value) = self.values.values.get(id) else {
+            return false;
+        };
+        self.use_blocks
+            .get(id)
+            .is_some_and(|blocks| blocks.iter().any(|block| *block != value.def_block))
+    }
+
     fn plan_values(&mut self) {
         let dead = self.dead_values();
         for id in 0..self.values.values.len() {
@@ -837,6 +892,15 @@ impl<'a> Converter<'a> {
             let uses = self.uses.get(id).copied().unwrap_or(0);
             let head_value =
                 self.head_values.contains(&ValueId(id as u32)) && is_expression_op(&value.op);
+            if self.dispatcher
+                && !head_value
+                && self.crosses_block(id)
+                && is_expression_op(&value.op)
+            {
+                self.plans[id] = Plan::Materialize;
+                self.materialize(id);
+                continue;
+            }
             let plan = match &value.op {
                 // A head argument is printed inside the `super(...)` call; a
                 // temporary for it would have to be declared before the head,
@@ -1357,6 +1421,7 @@ impl<'a> Converter<'a> {
                 catches,
                 finally_,
             } => self.emit_try(*body, catches, finally_, arena, out),
+            Region::Dispatch { entry, blocks } => self.emit_dispatch(*entry, blocks, arena, out),
             Region::Labeled { label, body } => {
                 let saved = self.declared.clone();
                 let mut stmts = Vec::new();
@@ -1395,6 +1460,296 @@ impl<'a> Converter<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// `Region::Dispatch` -> `while (true) { switch (state) { ... } }`.
+    /// No new `Stmt` variants: state transitions are `Assign` + `Continue`,
+    /// and terminators keep their `Return`/`Throw`. Every local that may be
+    /// observed from another case is declared before the loop so the switch's
+    /// Java scopes do not hide it.
+    fn emit_dispatch(
+        &mut self,
+        entry: BlockId,
+        blocks: &[RegionId],
+        arena: &RegionArena,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        let mut states: BTreeMap<BlockId, i32> = BTreeMap::new();
+        for (index, region) in blocks.iter().enumerate() {
+            let Some(Region::Block(block)) = arena.get(*region) else {
+                return Err(internal("dispatch contains a non-block region"));
+            };
+            states.insert(*block, index as i32);
+        }
+        if !states.contains_key(&entry) {
+            return Err(internal("dispatch entry is not one of its blocks"));
+        }
+
+        let captured_slots = self.captured_slots();
+        let mut locals = self.vars.vars.clone();
+        locals.sort_by_key(|info| (info.local.slot, info.local.version));
+        for info in locals {
+            if info.is_param || info.is_this {
+                continue;
+            }
+            if self.declared.insert(info.local) {
+                // Java's switch dataflow does not connect the read in one
+                // case label to the store in another. Zero-initialize every
+                // local except a lambda/method-ref capture, which must stay
+                // effectively final (assigned exactly once in its case).
+                let init = (info.synthetic || !captured_slots.contains(&info.local.slot))
+                    .then(|| self.zero_expr(info.ty));
+                out.push(Stmt::VarDecl {
+                    local: info.local,
+                    ty: info.ty,
+                    init,
+                });
+            }
+        }
+
+        let int_ty = self.types.add_resolved(crate::model::TypeRef::Primitive(
+            crate::model::Primitive::Int,
+        ));
+        let state = self.new_synthetic_local(int_ty, 0);
+        let entry_index = states.get(&entry).copied().unwrap_or(0);
+        out.push(Stmt::VarDecl {
+            local: state,
+            ty: int_ty,
+            init: Some(Expr::new(
+                ExprKind::Const(crate::model::Constant::Int(entry_index)),
+                int_ty,
+                0,
+            )),
+        });
+        self.declared.insert(state);
+
+        // A Phi in the entry block may still carry the virtual entry's edge;
+        // that edge has no case to release it, so assign it before the loop.
+        for (id, value) in self.values.values.iter().enumerate() {
+            if value.def_block != entry {
+                continue;
+            }
+            if self.plans.get(id) != Some(&Plan::Phi) {
+                continue;
+            }
+            let ValueOp::Phi(args) = &value.op else {
+                continue;
+            };
+            let Some((_, incoming)) = args
+                .iter()
+                .find(|(pred, _)| !states.contains_key(pred))
+                .copied()
+            else {
+                continue;
+            };
+            let local = self
+                .temps
+                .get(id)
+                .copied()
+                .flatten()
+                .ok_or_else(|| internal("dispatch phi has no target local"))?;
+            out.push(Stmt::Assign {
+                target: LValue::Local(local),
+                op: None,
+                value: self.expr(incoming)?,
+            });
+        }
+
+        let mut cases = Vec::with_capacity(blocks.len());
+        for (index, region) in blocks.iter().enumerate() {
+            let Some(Region::Block(block)) = arena.get(*region) else {
+                return Err(internal("dispatch contains a non-block region"));
+            };
+            let block = *block;
+            let mut body = Vec::new();
+            self.emit_block_values(block, &mut body)?;
+            self.emit_edge_assignments(block, &mut body)?;
+            let term = self
+                .cfg
+                .block(block)
+                .map(|block| block.term.clone())
+                .ok_or_else(|| internal("dispatch block is missing"))?;
+            match term {
+                Term::Goto(target) => {
+                    body.extend(self.dispatch_transition(target, &states, state, int_ty)?);
+                }
+                Term::Branch {
+                    cond,
+                    if_true,
+                    if_false,
+                } => {
+                    let then_ =
+                        Stmt::Seq(self.dispatch_transition(if_true, &states, state, int_ty)?);
+                    let else_ =
+                        Stmt::Seq(self.dispatch_transition(if_false, &states, state, int_ty)?);
+                    body.push(Stmt::If {
+                        cond: self.expr(cond)?,
+                        then_: Box::new(then_),
+                        else_: Some(Box::new(else_)),
+                    });
+                }
+                Term::Switch {
+                    key,
+                    cases: switch_cases,
+                    default,
+                } => {
+                    let selector = self.expr(key)?;
+                    let mut grouped: BTreeMap<u32, (BlockId, Vec<i32>)> = BTreeMap::new();
+                    for (key, target) in switch_cases {
+                        grouped
+                            .entry(target.0)
+                            .or_insert_with(|| (target, Vec::new()))
+                            .1
+                            .push(key);
+                    }
+                    let mut rendered = Vec::with_capacity(grouped.len());
+                    for (_, (target, keys)) in grouped {
+                        let body = self.dispatch_transition(target, &states, state, int_ty)?;
+                        rendered.push(SwitchCase {
+                            keys,
+                            body,
+                            falls_through: true,
+                            is_default: false,
+                        });
+                    }
+                    let default = Some(Box::new(Stmt::Seq(
+                        self.dispatch_transition(default, &states, state, int_ty)?,
+                    )));
+                    body.push(Stmt::Switch {
+                        selector,
+                        cases: rendered,
+                        default,
+                    });
+                }
+                Term::Return(value) => {
+                    let expr = match value {
+                        Some(value) => Some(self.expr(value)?),
+                        None => None,
+                    };
+                    body.push(Stmt::Return(expr));
+                }
+                Term::Throw(value) => body.push(Stmt::Throw(self.expr(value)?)),
+            }
+            cases.push(SwitchCase {
+                keys: vec![index as i32],
+                body,
+                falls_through: true,
+                is_default: false,
+            });
+        }
+
+        let ty = self.types.add_resolved(crate::model::TypeRef::boolean());
+        let always = Expr::new(
+            ExprKind::Const(crate::model::Constant::Boolean(true)),
+            ty,
+            0,
+        );
+        out.push(Stmt::While {
+            cond: always,
+            body: Box::new(Stmt::Switch {
+                selector: Expr::new(ExprKind::Local(state), int_ty, 0),
+                cases,
+                default: None,
+            }),
+        });
+        Ok(())
+    }
+
+    fn dispatch_transition(
+        &mut self,
+        target: BlockId,
+        states: &BTreeMap<BlockId, i32>,
+        state: LocalId,
+        int_ty: crate::ir::table::TypeVarId,
+    ) -> Result<Vec<Stmt>, DiagError> {
+        if target == self.cfg.exit {
+            return Ok(vec![Stmt::Return(None)]);
+        }
+        let Some(index) = states.get(&target).copied() else {
+            return Err(internal(format!(
+                "dispatch edge to b{} is outside the state set",
+                target.0
+            )));
+        };
+        Ok(vec![
+            Stmt::Assign {
+                target: LValue::Local(state),
+                op: None,
+                value: Expr::new(
+                    ExprKind::Const(crate::model::Constant::Int(index)),
+                    int_ty,
+                    0,
+                ),
+            },
+            Stmt::Continue(None),
+        ])
+    }
+
+    fn captured_slots(&self) -> BTreeSet<u16> {
+        let mut slots = BTreeSet::new();
+        for value in &self.values.values {
+            if !matches!(value.op, ValueOp::Lambda(_) | ValueOp::MethodRef(_)) {
+                continue;
+            }
+            let mut pending: Vec<ValueId> = value.args.iter().copied().collect();
+            let mut seen = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id.0) {
+                    continue;
+                }
+                let Some(arg) = self.values.get(id) else {
+                    continue;
+                };
+                if let ValueOp::LocalGet(local) = &arg.op {
+                    slots.insert(local.slot);
+                }
+                pending.extend(arg.args.iter().copied());
+            }
+        }
+        slots
+    }
+
+    /// Java's definite-assignment analysis does not follow values across
+    /// `switch` case labels inside a loop, so dispatcher locals start at their
+    /// type's zero value; every real assignment still happens before use.
+    fn zero_expr(&self, ty: crate::ir::table::TypeVarId) -> Expr {
+        let resolved = self.types.resolved(ty);
+        let constant = match &resolved {
+            crate::model::TypeRef::Primitive(crate::model::Primitive::Boolean) => {
+                crate::model::Constant::Boolean(false)
+            }
+            crate::model::TypeRef::Primitive(crate::model::Primitive::Long) => {
+                crate::model::Constant::Long(0)
+            }
+            crate::model::TypeRef::Primitive(crate::model::Primitive::Float) => {
+                crate::model::Constant::Float(0.0)
+            }
+            crate::model::TypeRef::Primitive(crate::model::Primitive::Double) => {
+                crate::model::Constant::Double(0.0)
+            }
+            crate::model::TypeRef::Primitive(crate::model::Primitive::Void) => {
+                crate::model::Constant::Int(0)
+            }
+            crate::model::TypeRef::Primitive(_) => crate::model::Constant::Int(0),
+            _ => crate::model::Constant::Null,
+        };
+        Expr::new(ExprKind::Const(constant), ty, 0)
+    }
+
+    fn new_synthetic_local(&mut self, ty: crate::ir::table::TypeVarId, bci: u32) -> LocalId {
+        let local = LocalId::new(self.next_temp_slot, 0);
+        self.next_temp_slot = self.next_temp_slot.saturating_add(1);
+        self.vars.insert(VarInfo {
+            local,
+            name: None,
+            ty,
+            decl_bci: Some(bci),
+            range: None,
+            is_param: false,
+            is_this: false,
+            synthetic: true,
+        });
+        local
     }
 
     /// `Region::Try` -> `Stmt::Try`. `structure` only builds the boundary, so
@@ -1691,6 +2046,7 @@ impl<'a> Converter<'a> {
             Region::Switch { header, .. } => Ok(*header),
             Region::Loop { header, .. } => Ok(*header),
             Region::Try { body, .. } => self.region_entry(*body, arena),
+            Region::Dispatch { entry, .. } => Ok(*entry),
             Region::Labeled { body, .. } => self.region_entry(*body, arena),
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {
                 Err(internal("terminal region cannot be an arm"))
@@ -1884,6 +2240,7 @@ impl<'a> Converter<'a> {
                 }
             }
             Region::Labeled { body, .. } => self.find_latch(*body, arena, header),
+            Region::Dispatch { .. } => Ok(None),
             Region::Switch { cases, default, .. } => {
                 let mut seen = Vec::new();
                 for (_, region) in cases {
@@ -1989,18 +2346,34 @@ impl<'a> Converter<'a> {
                                 .values
                                 .get(arg)
                                 .ok_or_else(|| internal("lambda capture has no value"))?;
-                            out.push(Stmt::VarDecl {
-                                local: *temp,
-                                ty: arg_value.ty,
-                                init: Some(self.build_expr(arg)?),
-                            });
+                            if self.dispatcher {
+                                out.push(Stmt::Assign {
+                                    target: LValue::Local(*temp),
+                                    op: None,
+                                    value: self.build_expr(arg)?,
+                                });
+                            } else {
+                                out.push(Stmt::VarDecl {
+                                    local: *temp,
+                                    ty: arg_value.ty,
+                                    init: Some(self.build_expr(arg)?),
+                                });
+                            }
                         }
                     }
-                    out.push(Stmt::VarDecl {
-                        local,
-                        ty: value.ty,
-                        init: Some(self.build_expr(id)?),
-                    });
+                    if self.dispatcher {
+                        out.push(Stmt::Assign {
+                            target: LValue::Local(local),
+                            op: None,
+                            value: self.build_expr(id)?,
+                        });
+                    } else {
+                        out.push(Stmt::VarDecl {
+                            local,
+                            ty: value.ty,
+                            init: Some(self.build_expr(id)?),
+                        });
+                    }
                 }
                 Plan::Emit => self.emit_value(id, value, out)?,
             }

@@ -25,6 +25,8 @@ struct Case {
     stdout: Option<String>,
     exit: i32,
     code: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[test]
@@ -161,6 +163,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
 
     let class_file = classes.join(main.replace('.', "/")).with_extension("class");
     let first = Command::new(bin)
+        .args(&case.args)
         .arg(&class_file)
         .arg("-o")
         .arg(&decoded)
@@ -229,6 +232,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 
     let second = Command::new(bin)
+        .args(&case.args)
         .arg(&class_file)
         .arg("-o")
         .arg(&decoded_again)
@@ -255,7 +259,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 
     for kind in ["cfg", "values", "region", "body"] {
-        let first = run_dump(bin, &class_file, kind, None);
+        let first = run_dump(bin, &class_file, kind, None, &case.args);
         assert_eq!(
             first.status.code(),
             Some(0),
@@ -274,7 +278,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
             "{}: --dump={kind} must end with exactly one LF",
             case.name
         );
-        let second = run_dump(bin, &class_file, kind, None);
+        let second = run_dump(bin, &class_file, kind, None, &case.args);
         assert_eq!(
             text,
             String::from_utf8_lossy(&second.stdout),
@@ -284,7 +288,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     }
 
     for pass in PassId::ALL {
-        let after = run_dump(bin, &class_file, "body", Some(pass.name()));
+        let after = run_dump(bin, &class_file, "body", Some(pass.name()), &case.args);
         assert_eq!(
             after.status.code(),
             Some(0),
@@ -300,7 +304,7 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
             case.name,
             pass.name()
         );
-        let second = run_dump(bin, &class_file, "body", Some(pass.name()));
+        let second = run_dump(bin, &class_file, "body", Some(pass.name()), &case.args);
         assert_eq!(
             first,
             String::from_utf8_lossy(&second.stdout),
@@ -325,8 +329,15 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 }
 
-fn run_dump(bin: &str, class_file: &Path, kind: &str, after: Option<&str>) -> Output {
+fn run_dump(
+    bin: &str,
+    class_file: &Path,
+    kind: &str,
+    after: Option<&str>,
+    args: &[String],
+) -> Output {
     let mut command = Command::new(bin);
+    command.args(args);
     command.arg(format!("--dump={kind}"));
     if let Some(pass) = after {
         command.arg(format!("--dump-after={pass}"));
@@ -340,6 +351,7 @@ fn run_dump(bin: &str, class_file: &Path, kind: &str, after: Option<&str>) -> Ou
 fn run_reject(case: &Case, fixtures: &Path, work: &Path, bin: &str) {
     let (class_file, _) = compile_single(case, fixtures, work, "reject");
     let output = Command::new(bin)
+        .args(&case.args)
         .arg(&class_file)
         .output()
         .unwrap_or_else(|error| panic!("{}: cannot run kurisu: {error}", case.name));
@@ -356,6 +368,7 @@ fn run_reject(case: &Case, fixtures: &Path, work: &Path, bin: &str) {
 fn run_classfail(case: &Case, fixtures: &Path, work: &Path, bin: &str) {
     let (class_file, _) = compile_single(case, fixtures, work, "classfail");
     let output = Command::new(bin)
+        .args(&case.args)
         .arg(&class_file)
         .output()
         .unwrap_or_else(|error| panic!("{}: cannot run kurisu: {error}", case.name));
