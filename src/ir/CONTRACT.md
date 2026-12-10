@@ -18,6 +18,7 @@ lambda ─────► ir + model + diag
 convert ────► ir + diag
 types ──────► ir + model + diag
 passes ─────► ir + analysis + types + model + diag
+inits ──────► ir + model + diag
 emit ───────► ir + model
 diag ───────► ir
 main ───────► 全部
@@ -26,14 +27,15 @@ main ───────► 全部
 - `classfile`：`cafebabe` 适配、vendor 补丁、`model::CodeView` 构造。不暴露 `cafebabe` 类型给上层。
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
-- `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。
-- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)）。
+- `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。构造器另先提取 `CtorHead`（§3.2/§3.5）。
+- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；把被省略的外部实例参数的使用点改写成 `OuterThis`（`this(...)` 的首个实参丢弃），并在 `super`/`this`/`new` 调用点丢掉访问器构造器的标记参数；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md) 与 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md) §7）。
 - `analysis`：支配/后支配、自然循环/SCC、def-use、有界复制的 IR-A 图变换 `split`（`Cfg` + `ValueArena` → 新图，由 `structure` 驱动调用，§3.6）；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
 - `convert`：`RegionArena` + `ValueArena` + `Cfg` → `Body`；唯一的 A→B 转换点。`Cfg` 只用来取 `Value.def_block` 与每块的 `start_pc`（语句落位、`Switch` case 排序，§3.5），不读 `Block.instrs`；见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)、[`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`。
-- `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件。
+- `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件，按方法跑。
+- `inits`：class-level IR-B 折叠，`emit::prepare` 之后、`emit::emit` 之前跑一次：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header（见 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)）。
 - `emit`：`Body` + `&dyn Ctx` → Java 源码；唯一的语法输出点。
 - `diag`：`Budget`、`DiagError`、确定性 dump、原因码。
 
@@ -44,13 +46,15 @@ main ───────► 全部
 ```text
 bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
-       └─ lift::lift ───► LiftOutput { cfg, values, types }
+       └─ lift::lift ───► LiftOutput { cfg, values, types, ctor_head }
             └─ nest::lower ──► Cfg（原地改写外部实例读取）
                  └─ structure::structure ──► StructureOutput { arena, stats }
                       └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
                            └─ convert::convert ──► Body
                                 └─ passes::pipeline ──► Body（原地）
-                                     └─ emit::emit ──► String
+                                     └─ emit::prepare ──► Unit
+                                          └─ inits::fold ──► Unit（原地）
+                                               └─ emit::emit ──► String
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
@@ -59,6 +63,7 @@ bytes
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
+- `inits` 是 class-level、每 `Unit` 一次；构造器体被拒时，驱动先用 `convert::ctor_stub` 把 `CtorHead` 降成 `CtorCall + throw` 占位体。head 不可得的构造器在 `prepare`/`inits` 走类级失败（ADR 0012 §6）。
 
 ## 3. IR-A
 
@@ -117,6 +122,13 @@ pub struct ValueArena {
 }
 
 pub struct ValueId(pub(crate) u32);
+
+pub struct CtorHead {
+    pub target: CtorTarget,
+    pub args: Vec<ValueId>,
+}
+
+pub enum CtorTarget { Super, This }
 
 pub struct Value {
     pub op: ValueOp,
@@ -329,6 +341,8 @@ pub struct VarInfo {
 - 数组创建不是 Java 的 StatementExpression（`new int[5];` 不可编译），死数组创建只能物化，不能进 `Stmt::Expr`；也不丢——它可能是方法里唯一的 `NegativeArraySizeException` / `OOME` 来源。
 - 内联与否走 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3，屏障是 `CALLS | WRITES | SYNC`。
 
+构造器头的落位是 `convert` 的第一步：`CtorHead` 降成 `Stmt::CtorCall` 并固定为构造器 body 的第一条语句，不参与 `(bci, ValueId)` 排序。`CtorHead` 只由 `lift` 填（构造器里首个以 `this`（slot 0）为接收者的 `invokespecial <init>`）；`lift` 在 body 提升之前先做一次受限的 head 扫描，使 body 提升失败时 head 仍可交给 `convert::ctor_stub`。`CtorTarget` 在 IR-A/IR-B 共用。
+
 ### 3.6 有界复制与 `analysis::split`
 
 D 层回退（**有界复制**）是一次 IR-A 图变换：克隆一个块、把一条边重定向到克隆块，让区域重新变成单入口。输入输出都是 `Cfg` + `ValueArena`，不碰 `Region`；取舍见 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)，分层见 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
@@ -467,6 +481,7 @@ pub enum Stmt {
     Block { label: Option<LabelId>, stmts: Vec<Stmt> },
     VarDecl { local: LocalId, ty: TypeVarId, init: Option<Expr> },
     Assign { target: LValue, op: Option<BinOpKind>, value: Expr },
+    CtorCall { target: CtorTarget, args: Vec<Expr> },
     Expr(Expr),
     MonitorEnter(Expr),
     MonitorExit(Expr),
@@ -530,6 +545,8 @@ pub enum LValue {
 }
 ```
 
+`CtorCall` 是构造器首条的 `super(...)`/`this(...)`；`CtorTarget` 复用 §3.2 的定义。
+
 ### 5.2 Expr
 
 ```rust
@@ -583,7 +600,7 @@ pub enum ExprKind {
 
 `Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`、`MethodType(MethodDescriptor)`、`MethodHandle(MethodHandleRef)`。后两种只作为 bootstrap 实参被消费；它们出现在源码位置（`LDC`）时输出侧无法表达 → 方法级 `Unrepresentable`（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
 
-`Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。
+`Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。`ClassDecl` 的 `FieldDecl.init: Option<FieldInit>` 承载声明初值（static 来自 `ConstantValue`，实例来自 `inits` 恢复），`FieldInit { expr, types }` 自带 `TypeTable`，避免类级表达式带悬空的 `TypeVarId`；规则见 ADR 0012 §3–§5。
 
 ### 5.3 BlockResult
 
@@ -612,6 +629,8 @@ pub struct BlockResult {
 11. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
 12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
 13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
+14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
+15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
 
 ## 6. Ctx
 
@@ -686,7 +705,7 @@ pub struct DiagError {
     pub message: String,
 }
 
-pub enum Stage { Classfile, Model, Lift, Structure, Convert, Pass, Emit }
+pub enum Stage { Classfile, Model, Lift, Structure, Convert, Pass, Inits, Emit }
 
 pub enum DiagCode {
     InvalidClassfile,
@@ -710,6 +729,7 @@ pub enum DiagCode {
     TypeWidened,
     SugarDiverged,
     Unrepresentable,
+    CtorUnrepresentable,
     EmitFailed,
 }
 
@@ -807,10 +827,10 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | 2 | 用法错误：未知 flag/值、`--dump` 重复、`--dump-after` 与 `cfg\|values\|region` 同用、未知 pass 名 | 空 |
 | 3 | 输入错误：读不到文件、`InvalidClassfile` | 空 |
 | 4 | 部分方法占位：`UnsupportedBytecode`、`Unrepresentable`、`NestUnresolved`、单方法 `EmitFailed` | 源码（含占位体）或 dump |
-| 5 | 内部错误：类级 `EmitFailed`、panic 兜底 | 空 |
+| 5 | 类级失败：类级 `EmitFailed`（含 `CtorUnrepresentable`）、panic 兜底 | 空 |
 
 - **结构化回退是 0**：回退是既定策略，产物可编译且语义正确；回退形态只进 `PassReport`、stderr 的 `warn` 与基线计数，不进退出码。
-- **4 与 5 的分界是「谁错」**：输入超出支持面是 4（可预期，有占位体）；kurisu 自己 emit 出非法 Java 或 panic 是 5（bug）。
+- **4 与 5 的分界是「有没有输出」**：4 是方法级占位、仍产出源码（输入超出支持面但方法可局部放弃）；5 是类级失败、无输出（整类无法表达，含局部/匿名类输入、构造器头不可得）。
 - `TypeSolveDiverged` 默认 `warn`（保留上界渲染，让 javac 判），只有真导致该方法 `EmitFailed` 才计 4。
 - 退出码只增不改：已分配的码不得改含义。
 
@@ -838,6 +858,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | `TypeWidened` | warn | 0 |
 | `SugarDiverged` | warn | 0 |
 | `NestUnresolved` | error | 4 |
+| `CtorUnrepresentable` | error | 5 |
 
 新增码必须同时进本节枚举与本表，否则算契约缺口。
 
@@ -990,7 +1011,7 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
@@ -1030,4 +1051,5 @@ body sumTo (int) -> int access=static
 - `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
+- `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。

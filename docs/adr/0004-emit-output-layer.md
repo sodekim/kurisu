@@ -12,7 +12,7 @@ v0.1 的 `emit` 被定为唯一语法输出点，只吃 IR-B + `Ctx`。但 IR-B 
 
 **名字解析是两遍纯函数。** 先遍历 Unit 收集所有类型引用，建 `NameTable`，再打印。规则：`java.lang.*`、同包类型、本类及其嵌套类不 import；其余每个类型一条单类型 import，嵌套类型 import 完整名；简单名分桶，桶内出现多个不同 FQN（含本类名占位）→ 整桶改 FQN、不 import；不生成 `import static`、不生成通配符；import 按 FQN 字典序。`$` 优先按 `Ctx::enclosing` / `is_nested` 递归展开，`Ctx` 无信息时按 `$` 启发式拆分（每段须是合法标识符）。默认包类引用命名包用 FQN；命名包类引用默认包类不可表达。非法标识符不偷偷改名。
 
-**渲染范围锁定 Java 8。** 类型渲染走完整 Signature 语法（类型参数、多边界、通配符、数组、嵌套类型、varargs、泛型 `throws`），`Signature` 解析失败回退描述符；`TYPE_USE` 注解与 diamond 不还原。注解使用处零输出；`@interface` 输出空元素集。简单枚举输出 `enum`，复杂枚举降级为 `final class` + `static final` 常量。修饰符显式输出。`<clinit>` 输出为 `static {}`，字段只写 `ConstantValue` 初值。字符串按 CESU-8 解码为 UTF-16 后转义。格式固定为 UTF-8 无 BOM、LF、4 空格、K&R、不折行、文件末尾单 LF；让步链是**可重编译 > 语义等价 > 可读 > 格式**。
+**渲染范围锁定 Java 8。** 类型渲染走完整 Signature 语法（类型参数、多边界、通配符、数组、嵌套类型、varargs、泛型 `throws`），`Signature` 解析失败回退描述符；`TYPE_USE` 注解与 diamond 不还原。注解使用处零输出；`@interface` 输出空元素集。简单枚举输出 `enum`，复杂枚举降级为 `final class` + `static final` 常量。修饰符显式输出。`<clinit>` 输出为 `static {}`，字段只写 `ConstantValue` 初值（实例字段的初值恢复与 `final` 覆盖由 [ADR 0012](0012-constructor-initialization.md) 修订：实例侧忽略 `ConstantValue`，改由 `inits` 从前导字段存储恢复；static 侧不变）。字符串按 CESU-8 解码为 UTF-16 后转义。格式固定为 UTF-8 无 BOM、LF、4 空格、K&R、不折行、文件末尾单 LF；让步链是**可重编译 > 语义等价 > 可读 > 格式**。
 
 **补 IR-B 的输出节点。** `ExprKind::NewArray { elem, dims }`；`ExprKind::InstanceOf.ty` 从 `ClassRef` 改为 `TypeRef`（数组类型）；`model::Constant` 明确含 `Class(TypeRef)`。IR-A 的 `NewArray`、无值写操作（`FieldPut` / `ArrayStore`）、monitor 节点不在本 ADR 内，另开子票阻塞 [v0.1 规格与里程碑收敛](https://github.com/sodekim/kurisu/issues/13)。
 
