@@ -628,7 +628,7 @@ fn bootstrap_arg_text(arg: &BootstrapArg) -> String {
         ),
         BootstrapArg::Class(class) => format!("class {}", class.source_name()),
         BootstrapArg::Int(value) => format!("int {value}"),
-        BootstrapArg::String(value) => format!("\"{value}\""),
+        BootstrapArg::String(value) => crate::model::constant::quote_string(value),
         BootstrapArg::Other => "other".to_string(),
     }
 }
