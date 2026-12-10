@@ -138,7 +138,9 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 **局部类 / 匿名类作输入**（无 `InnerClasses` 自条目、只有 `EnclosingMethod`）：类级 `EmitFailed`。没有可用源码名，捕获值与外部实例的赋值都在 `super()` 之前，源码不可表达。
 
-lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由预算票（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)）定，v0.1 起点 16；超限记 `StructDepthExceeded` 并截断该子树。
+**输入类体内引用局部/匿名类**（无 `InnerClasses` 自条目、`inner_name == None`，如 `Outer$1`）：该方法级 `NestUnresolved`；该类型出现在签名/字段类型里则类级 `EmitFailed`。单类输入不读兄弟 classfile，拿不到匿名/局部类的体，不能像成员嵌套类那样发桩（ADR 0011 §7/§8 的引用点延伸）。
+
+lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由 `Budget::max_lambda_depth`（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)，默认 8）兜底；超限的调用点走拒绝档 `Unrepresentable`（[ADR 0008](../../docs/adr/0008-lambda-invokedynamic.md) §6），不截断子树、不记 `StructDepthExceeded`。
 
 ### 3.4 合成访问器调用点
 
@@ -318,7 +320,7 @@ pub struct EmitOutput {
 ```
 
 - **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、局部类/匿名类作输入、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点或 `$SwitchMap` 持有者不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点、`$SwitchMap` 持有者或输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
