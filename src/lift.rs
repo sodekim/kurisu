@@ -1123,6 +1123,7 @@ impl<'a> Lifter<'a> {
                         head_args.extend(args.iter().copied());
                         *ctor_head = Some(CtorHead {
                             target,
+                            desc: desc.clone(),
                             args: head_args.into_vec(),
                         });
                         return Ok(());

@@ -3,7 +3,7 @@
 pub(crate) mod name_table;
 mod render;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::diag::{DiagCode, DiagError, Stage};
@@ -12,8 +12,8 @@ use crate::ir::table::TypeTable;
 use crate::ir::unit::{ClassDecl, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{
-    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodInfo, NestPlan,
-    Primitive, TypeRef,
+    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDescriptor,
+    MethodInfo, NestLevel, NestPlan, Primitive, TypeRef,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -34,20 +34,110 @@ pub(crate) fn prepare(
             "local and anonymous class inputs are not supported",
         ));
     }
-    if nest.is_member() {
+    check_class_signature(class)?;
+    if nest.parent_is_member_inner {
         return Err(DiagError::new(
-            Stage::Emit,
-            DiagCode::EmitFailed,
-            "member class inputs (host shell) are not supported yet",
+            Stage::Inits,
+            DiagCode::CtorUnrepresentable,
+            format!(
+                "{} extends a non-static member class; only expr.super(...) is legal",
+                class.this_class.source_name()
+            ),
         ));
     }
     let mut diags = Vec::new();
     let static_writes = collect_static_writes(class, bodies);
     let enum_mode = enum_mode(class, bodies);
     let referenced = collect_field_references(class, bodies);
+    let input = prepare_input_class(
+        class,
+        nest,
+        bodies,
+        enum_mode,
+        &static_writes,
+        &referenced,
+        &mut diags,
+    )?;
+    let mut root = if nest.is_member() {
+        prepare_host_shell(nest, input)?
+    } else {
+        input
+    };
+    wire_unit_refs(&mut root, class, nest, bodies)?;
+    Ok(Unit {
+        package: class.package().map(Arc::from),
+        root,
+        diags,
+    })
+}
+
+/// ADR 0011 §7/§8 extension: a local/anonymous type in a signature or field
+/// type cannot be declared without the sibling classfile, so the whole unit
+/// fails. Body references stay method-level (`NestUnresolved`).
+fn check_class_signature(class: &ClassFile) -> Result<(), DiagError> {
+    let fail = |what: &str| {
+        Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            format!("{what} references a local or anonymous class outside the input unit"),
+        ))
+    };
+    if class
+        .super_class
+        .as_ref()
+        .is_some_and(crate::model::is_local_like)
+    {
+        return fail("the superclass");
+    }
+    if class.interfaces.iter().any(crate::model::is_local_like) {
+        return fail("an implemented interface");
+    }
+    for field in &class.fields {
+        if crate::model::type_has_local_like(&field.desc) {
+            return fail("a field type");
+        }
+    }
+    for method in class
+        .methods
+        .iter()
+        .filter(|method| !is_dropped_method(method))
+    {
+        if method
+            .desc
+            .params
+            .iter()
+            .any(crate::model::type_has_local_like)
+            || crate::model::type_has_local_like(&method.desc.ret)
+        {
+            return fail("a method descriptor");
+        }
+        if method.exceptions.iter().any(crate::model::is_local_like) {
+            return fail("a throws clause");
+        }
+    }
+    Ok(())
+}
+
+fn prepare_input_class(
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+    enum_mode: EnumMode,
+    static_writes: &BTreeSet<(String, String)>,
+    referenced: &BTreeSet<(String, String)>,
+    diags: &mut Vec<DiagError>,
+) -> Result<ClassDecl, DiagError> {
+    let outer_name = nest.outer_level().map(|level| format!("this${level}"));
     let mut fields = Vec::new();
     for field in &class.fields {
         if enum_mode == EnumMode::Simple && &*field.name == "$VALUES" {
+            continue;
+        }
+        if outer_name
+            .as_deref()
+            .is_some_and(|name| &*field.name == name)
+        {
+            // `nest` folded every read; the field has no source form left.
             continue;
         }
         if field.flags.contains(AccessFlags::SYNTHETIC)
@@ -57,7 +147,7 @@ pub(crate) fn prepare(
         }
         fields.push(FieldDecl {
             info: field.clone(),
-            init: static_init_expr(field, class, &static_writes, &mut diags)?,
+            init: static_init_expr(field, class, static_writes, diags)?,
         });
     }
 
@@ -92,31 +182,632 @@ pub(crate) fn prepare(
         }
         let body = bodies.get(index).cloned().flatten();
         let simple_ctor = enum_mode == EnumMode::Simple && &*method.name == "<init>";
+        let external_ctor = nest.restored && &*method.name == "<init>";
         methods.push(MethodDecl {
             id: MethodId(index as u16),
             info: method.clone(),
             body,
-            elided_params: if simple_ctor { 2 } else { 0 },
+            elided_params: if simple_ctor {
+                2
+            } else if external_ctor {
+                1
+            } else {
+                0
+            },
             enum_header: simple_ctor,
             stub: None,
         });
     }
 
-    Ok(Unit {
-        package: class.package().map(Arc::from),
-        root: ClassDecl {
-            name: class.this_class.clone(),
-            flags: class.access,
-            super_: class.super_class.clone(),
-            interfaces: class.interfaces.clone(),
-            signature: class.signature.clone(),
-            fields,
-            methods,
-            static_init,
-            inner: Vec::new(),
+    Ok(ClassDecl {
+        name: class.this_class.clone(),
+        inner_name: nest.input().and_then(|level| level.inner_name.clone()),
+        flags: if nest.is_member() {
+            nest.input()
+                .map(|level| level.flags)
+                .unwrap_or(class.access)
+        } else {
+            class.access
         },
-        diags,
+        super_: class.super_class.clone(),
+        interfaces: class.interfaces.clone(),
+        signature: class.signature.clone(),
+        fields,
+        methods,
+        static_init,
+        inner: Vec::new(),
     })
+}
+
+/// ADR 0011 §1: a member-class input is flattened into a host shell. The shell
+/// is a partial view: only members the input actually reaches are declared,
+/// and every body is a placeholder.
+fn prepare_host_shell(nest: &NestPlan, input: ClassDecl) -> Result<ClassDecl, DiagError> {
+    let depth = nest.input_depth();
+    let mut shells: Vec<ClassDecl> = nest
+        .chain
+        .iter()
+        .take(depth)
+        .enumerate()
+        .map(|(index, level)| shell_class(level, index == 0))
+        .collect();
+    if shells.is_empty() {
+        return Ok(input);
+    }
+    let mut root = shells
+        .pop()
+        .ok_or_else(|| DiagError::new(Stage::Emit, DiagCode::EmitFailed, "empty host chain"))?;
+    root.inner.push(input);
+    while let Some(mut outer) = shells.pop() {
+        outer.inner.push(root);
+        root = outer;
+    }
+
+    Ok(root)
+}
+
+fn wire_unit_refs(
+    root: &mut ClassDecl,
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+) -> Result<(), DiagError> {
+    let refs = collect_unit_refs(class, bodies);
+    let type_refs: Vec<String> = refs.types.iter().cloned().collect();
+    for name in type_refs {
+        ensure_member_stub(root, &ClassRef::new(name.as_str()), nest)?;
+    }
+    apply_unit_refs(root, class, nest, &refs)
+}
+
+fn shell_class(level: &NestLevel, outermost: bool) -> ClassDecl {
+    ClassDecl {
+        name: level.class.clone(),
+        inner_name: level.inner_name.clone(),
+        // The top host's own class header is unknowable; only its nesting
+        // entry (if any) would be, and `outermost` here is a top-level shell.
+        flags: if outermost {
+            AccessFlags::empty()
+        } else {
+            level.flags
+        },
+        super_: None,
+        interfaces: Vec::new(),
+        signature: None,
+        fields: Vec::new(),
+        methods: Vec::new(),
+        static_init: None,
+        inner: Vec::new(),
+    }
+}
+
+#[derive(Default)]
+struct UnitRefs {
+    fields: BTreeMap<(String, String, String, bool), TypeRef>,
+    methods: BTreeMap<(String, String, String, bool), MethodDescriptor>,
+    ctors: BTreeMap<(String, String), CtorRef>,
+    types: BTreeSet<String>,
+    super_class: Option<ClassRef>,
+}
+
+struct CtorRef {
+    desc: MethodDescriptor,
+    /// The descriptor is already the source-visible one (a `super(...)` call
+    /// carries no target descriptor, so its argument types stand in).
+    visible: bool,
+}
+
+fn collect_unit_refs(class: &ClassFile, bodies: &[Option<Body>]) -> UnitRefs {
+    let mut refs = UnitRefs {
+        super_class: class.super_class.clone(),
+        ..UnitRefs::default()
+    };
+    collect_type_ref(&TypeRef::Class(class.this_class.clone()), &mut refs);
+    if let Some(super_) = &class.super_class {
+        collect_type_ref(&TypeRef::Class(super_.clone()), &mut refs);
+    }
+    for interface in &class.interfaces {
+        collect_type_ref(&TypeRef::Class(interface.clone()), &mut refs);
+    }
+    for field in &class.fields {
+        collect_type_ref(&field.desc, &mut refs);
+    }
+    for method in &class.methods {
+        for param in &method.desc.params {
+            collect_type_ref(param, &mut refs);
+        }
+        collect_type_ref(&method.desc.ret, &mut refs);
+        for exception in &method.exceptions {
+            collect_type_ref(&TypeRef::Class(exception.clone()), &mut refs);
+        }
+    }
+    for body in bodies.iter().flatten() {
+        collect_stmt_refs(&body.root, &body.types, &mut refs);
+    }
+    refs
+}
+
+fn collect_type_ref(ty: &TypeRef, refs: &mut UnitRefs) {
+    match ty {
+        TypeRef::Class(class) => {
+            refs.types.insert(class.as_str().to_string());
+        }
+        TypeRef::Array(element, _) => collect_type_ref(element, refs),
+        TypeRef::Intersection(types) => {
+            for ty in types {
+                collect_type_ref(ty, refs);
+            }
+        }
+        TypeRef::Primitive(_) | TypeRef::Unknown => {}
+    }
+}
+
+fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_stmt_refs(stmt, types, refs);
+            }
+        }
+        Stmt::VarDecl { init, .. } => {
+            if let Some(init) = init {
+                collect_expr_refs(init, refs);
+            }
+        }
+        Stmt::Assign { target, value, .. } => {
+            collect_lvalue_refs(target, refs);
+            collect_expr_refs(value, refs);
+        }
+        Stmt::CtorCall { target, args } => {
+            if *target == CtorTarget::Super {
+                if let Some(super_) = refs.super_class.clone() {
+                    let desc = MethodDescriptor {
+                        params: args
+                            .iter()
+                            .map(|arg| expr_static_type(arg, types))
+                            .collect(),
+                        ret: TypeRef::void(),
+                    };
+                    refs.ctors
+                        .entry((super_.as_str().to_string(), desc.to_string()))
+                        .or_insert(CtorRef {
+                            desc,
+                            visible: true,
+                        });
+                    refs.types.insert(super_.as_str().to_string());
+                }
+            }
+            for arg in args {
+                collect_expr_refs(arg, refs);
+            }
+        }
+        Stmt::Expr(expr) => collect_expr_refs(expr, refs),
+        Stmt::If { cond, then_, else_ } => {
+            collect_expr_refs(cond, refs);
+            collect_stmt_refs(then_, types, refs);
+            if let Some(else_) = else_ {
+                collect_stmt_refs(else_, types, refs);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            collect_expr_refs(selector, refs);
+            for case in cases {
+                for stmt in &case.body {
+                    collect_stmt_refs(stmt, types, refs);
+                }
+            }
+            if let Some(default) = default {
+                collect_stmt_refs(default, types, refs);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_expr_refs(cond, refs);
+            collect_stmt_refs(body, types, refs);
+        }
+        Stmt::DoWhile { body, cond } => {
+            collect_stmt_refs(body, types, refs);
+            collect_expr_refs(cond, refs);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init {
+                collect_stmt_refs(stmt, types, refs);
+            }
+            if let Some(cond) = cond {
+                collect_expr_refs(cond, refs);
+            }
+            for stmt in update {
+                collect_stmt_refs(stmt, types, refs);
+            }
+            collect_stmt_refs(body, types, refs);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            collect_expr_refs(iterable, refs);
+            collect_stmt_refs(body, types, refs);
+        }
+        Stmt::Labeled { body, .. } => collect_stmt_refs(body, types, refs),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Empty | Stmt::Return(None) => {}
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_refs(expr, refs),
+        Stmt::Return(Some(expr)) => collect_expr_refs(expr, refs),
+        Stmt::Throw(expr) => collect_expr_refs(expr, refs),
+    }
+}
+
+fn collect_lvalue_refs(target: &LValue, refs: &mut UnitRefs) {
+    match target {
+        LValue::Local(_) => {}
+        LValue::Field {
+            target,
+            owner,
+            name,
+            desc,
+            is_static,
+        } => {
+            refs.types.insert(owner.as_str().to_string());
+            refs.fields.insert(
+                (
+                    owner.as_str().to_string(),
+                    name.to_string(),
+                    desc.to_descriptor(),
+                    *is_static,
+                ),
+                desc.clone(),
+            );
+            if let Some(target) = target {
+                collect_expr_refs(target, refs);
+            }
+        }
+        LValue::Array { array, index } => {
+            collect_expr_refs(array, refs);
+            collect_expr_refs(index, refs);
+        }
+    }
+}
+
+fn collect_expr_refs(expr: &Expr, refs: &mut UnitRefs) {
+    match &expr.kind {
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } | ExprKind::New(_) => {
+        }
+        ExprKind::FieldGet {
+            target,
+            owner,
+            name,
+            desc,
+            is_static,
+        } => {
+            refs.types.insert(owner.as_str().to_string());
+            refs.fields.insert(
+                (
+                    owner.as_str().to_string(),
+                    name.to_string(),
+                    desc.to_descriptor(),
+                    *is_static,
+                ),
+                desc.clone(),
+            );
+            if let Some(target) = target {
+                collect_expr_refs(target, refs);
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            collect_expr_refs(array, refs);
+            collect_expr_refs(index, refs);
+        }
+        ExprKind::Invoke {
+            kind,
+            owner,
+            name,
+            desc,
+            args,
+        } => {
+            refs.types.insert(owner.as_str().to_string());
+            for param in &desc.params {
+                collect_type_ref(param, refs);
+            }
+            collect_type_ref(&desc.ret, refs);
+            if *kind == InvokeKind::Special && &**name == "<init>" {
+                refs.ctors.insert(
+                    (owner.as_str().to_string(), desc.to_string()),
+                    CtorRef {
+                        desc: desc.clone(),
+                        visible: false,
+                    },
+                );
+            } else {
+                refs.methods.insert(
+                    (
+                        owner.as_str().to_string(),
+                        name.to_string(),
+                        desc.to_string(),
+                        *kind == InvokeKind::Static,
+                    ),
+                    desc.clone(),
+                );
+            }
+            for arg in args {
+                collect_expr_refs(arg, refs);
+            }
+        }
+        ExprKind::NewArray { elem, dims } => {
+            collect_type_ref(elem, refs);
+            for dim in dims {
+                collect_expr_refs(dim, refs);
+            }
+        }
+        ExprKind::Cast { value, to } | ExprKind::InstanceOf { value, ty: to } => {
+            collect_type_ref(to, refs);
+            collect_expr_refs(value, refs);
+        }
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            collect_expr_refs(lhs, refs);
+            collect_expr_refs(rhs, refs);
+        }
+        ExprKind::UnOp { value, .. } | ExprKind::Length(value) => {
+            collect_expr_refs(value, refs);
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            collect_expr_refs(cond, refs);
+            collect_expr_refs(then_, refs);
+            collect_expr_refs(else_, refs);
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            collect_type_ref(elem, refs);
+            for value in values {
+                collect_expr_refs(value, refs);
+            }
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                collect_expr_refs(capture, refs);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                collect_expr_refs(receiver, refs);
+            }
+        }
+    }
+}
+
+/// Best-effort argument type for a synthesized `super(...)` stub descriptor.
+/// Bodies carry their own `TypeTable`, which this collector does not need for
+/// member shapes; unknown arguments are declared as `Object`.
+fn expr_static_type(expr: &Expr, types: &TypeTable) -> TypeRef {
+    let resolved = types.resolved(expr.ty);
+    if !resolved.is_unknown() {
+        return resolved;
+    }
+    match &expr.kind {
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } => TypeRef::object(),
+        ExprKind::New(class) => TypeRef::Class(class.clone()),
+        ExprKind::Invoke { desc, .. } => desc.ret.clone(),
+        ExprKind::FieldGet { desc, .. } => desc.clone(),
+        ExprKind::NewArray { elem, .. } | ExprKind::ArrayInit { elem, .. } => elem.clone(),
+        ExprKind::Cast { to, .. } => to.clone(),
+        ExprKind::InstanceOf { .. } => TypeRef::boolean(),
+        ExprKind::ArrayLoad { .. } => TypeRef::object(),
+        ExprKind::Lambda { .. } | ExprKind::MethodRef { .. } => TypeRef::object(),
+        ExprKind::BinOp { .. } | ExprKind::UnOp { .. } | ExprKind::Length(_) => TypeRef::int(),
+        ExprKind::Ternary { then_, .. } => expr_static_type(then_, types),
+    }
+}
+
+fn ensure_member_stub(
+    root: &mut ClassDecl,
+    class: &ClassRef,
+    nest: &NestPlan,
+) -> Result<(), DiagError> {
+    if find_class(root, class.as_str()).is_some() {
+        return Ok(());
+    }
+    let Some(level) = nest.level(class) else {
+        return Ok(());
+    };
+    let Some(outer) = level.outer.clone() else {
+        return Ok(());
+    };
+    if find_class(root, outer.as_str()).is_none() {
+        return Ok(());
+    }
+    ensure_member_stub(root, &outer, nest)?;
+    let Some(parent) = find_class_mut(root, outer.as_str()) else {
+        return Ok(());
+    };
+    if parent
+        .inner
+        .iter()
+        .any(|inner| inner.name.as_str() == class.as_str())
+    {
+        return Ok(());
+    }
+    let mut stub = ClassDecl {
+        name: class.clone(),
+        inner_name: level.inner_name.clone(),
+        flags: level.flags,
+        super_: None,
+        interfaces: Vec::new(),
+        signature: None,
+        fields: Vec::new(),
+        methods: Vec::new(),
+        static_init: None,
+        inner: Vec::new(),
+    };
+    if level.flags.contains(AccessFlags::INTERFACE) {
+        stub.inner.clear();
+    }
+    parent.inner.push(stub);
+    Ok(())
+}
+
+fn apply_unit_refs(
+    root: &mut ClassDecl,
+    class: &ClassFile,
+    nest: &NestPlan,
+    refs: &UnitRefs,
+) -> Result<(), DiagError> {
+    for ((owner, name, desc, is_static), desc_ty) in &refs.fields {
+        let Some(decl) = find_class_mut(root, owner) else {
+            continue;
+        };
+        if decl.name == class.this_class {
+            continue;
+        }
+        if decl.flags.contains(AccessFlags::INTERFACE) {
+            continue;
+        }
+        if decl
+            .fields
+            .iter()
+            .any(|field| &*field.info.name == name && field.info.desc.to_descriptor() == *desc)
+        {
+            continue;
+        }
+        let mut flags = AccessFlags::PRIVATE;
+        if *is_static {
+            flags |= AccessFlags::STATIC;
+        }
+        decl.fields.push(FieldDecl {
+            info: Arc::new(FieldInfo {
+                flags,
+                name: Arc::from(name.as_str()),
+                desc: desc_ty.clone(),
+                signature: None,
+                constant: None,
+            }),
+            init: None,
+        });
+    }
+    for ((owner, name, desc, is_static), method_desc) in &refs.methods {
+        let Some(decl) = find_class_mut(root, owner) else {
+            continue;
+        };
+        if decl.name == class.this_class || decl.flags.contains(AccessFlags::INTERFACE) {
+            continue;
+        }
+        if decl
+            .methods
+            .iter()
+            .any(|method| &*method.info.name == name && method.info.desc.to_string() == *desc)
+        {
+            continue;
+        }
+        let mut flags = AccessFlags::PRIVATE;
+        if *is_static {
+            flags |= AccessFlags::STATIC;
+        }
+        decl.methods.push(MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags,
+                name: Arc::from(name.as_str()),
+                desc: method_desc.clone(),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: None,
+            elided_params: 0,
+            enum_header: false,
+            stub: Some(DiagCode::Unrepresentable),
+        });
+    }
+    for ((owner, _), ctor) in &refs.ctors {
+        let Some(decl) = find_class_mut(root, owner) else {
+            continue;
+        };
+        if decl.name == class.this_class || decl.flags.contains(AccessFlags::INTERFACE) {
+            continue;
+        }
+        let visible_owner = ClassRef::new(owner.as_str());
+        let (desc, elided) = if ctor.visible {
+            let mut desc = ctor.desc.clone();
+            let mut elided = 0;
+            if nest.is_non_static_member(&visible_owner) && !desc.params.is_empty() {
+                desc.params.remove(0);
+                elided = 1;
+            }
+            (desc, elided)
+        } else {
+            visible_ctor_desc(ctor.desc.clone(), &visible_owner, nest)
+        };
+        if decl
+            .methods
+            .iter()
+            .any(|method| &*method.info.name == "<init>" && method.info.desc == desc)
+        {
+            continue;
+        }
+        decl.methods.push(MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::PRIVATE,
+                name: Arc::from("<init>"),
+                desc,
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: None,
+            elided_params: elided,
+            enum_header: false,
+            stub: Some(DiagCode::Unrepresentable),
+        });
+    }
+    Ok(())
+}
+
+fn visible_ctor_desc(
+    mut desc: MethodDescriptor,
+    owner: &ClassRef,
+    nest: &NestPlan,
+) -> (MethodDescriptor, u8) {
+    let mut elided = 0;
+    if nest.is_non_static_member(owner) && !desc.params.is_empty() {
+        desc.params.remove(0);
+        elided = 1;
+    }
+    if desc.params.last().is_some_and(|last| {
+        let TypeRef::Class(marker) = last else {
+            return false;
+        };
+        let expected = format!("{}$", owner.as_str());
+        marker
+            .as_str()
+            .strip_prefix(&expected)
+            .is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    }) {
+        desc.params.pop();
+    }
+    (desc, elided)
+}
+
+fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
+    if root.name.as_str() == name {
+        return Some(root);
+    }
+    root.inner.iter().find_map(|inner| find_class(inner, name))
+}
+
+fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut ClassDecl> {
+    if root.name.as_str() == name {
+        return Some(root);
+    }
+    for inner in &mut root.inner {
+        if let Some(found) = find_class_mut(inner, name) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -398,7 +1089,7 @@ fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
         ExprKind::MethodRef { receiver, .. } => receiver
             .as_ref()
             .is_some_and(|receiver| expr_uses_slot(receiver, slot)),
-        ExprKind::Const(_) | ExprKind::New(_) => false,
+        ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => false,
     }
 }
 
@@ -584,7 +1275,8 @@ fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(
                 collect_expr_field_refs(receiver, class, refs);
             }
         }
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+        }
     }
 }
 

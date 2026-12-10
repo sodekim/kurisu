@@ -182,7 +182,8 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 
     let package = main.rsplit_once('.').map(|(package, _)| package);
-    let root = main.rsplit('.').next().unwrap_or(main);
+    let root = unit_root(main);
+    let root = root.rsplit('.').next().unwrap_or(&root);
     let generated = match package {
         Some(package) => decoded
             .join(package.replace('.', "/"))
@@ -440,7 +441,7 @@ fn verify_jdk8(javac: &Path) {
 }
 
 fn copy_dependencies(classes: &Path, deps: &Path, main: &str, case: &str) {
-    let root = main.replace('.', "/");
+    let root = unit_root(main).replace('.', "/");
     let mut pending = vec![classes.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let entries = fs::read_dir(&dir)
@@ -481,6 +482,18 @@ fn copy_dependencies(classes: &Path, deps: &Path, main: &str, case: &str) {
                 )
             });
         }
+    }
+}
+
+/// The output unit's root class. For a member-class input (`Outer$Inner`) the
+/// emitted file is `Outer.java` and `Outer`/`Outer$*` stay out of the
+/// recompile classpath; a top-level input is its own root.
+fn unit_root(main: &str) -> String {
+    match main.rsplit_once('.') {
+        Some((package, simple)) => {
+            format!("{package}.{}", simple.split('$').next().unwrap_or(simple))
+        }
+        None => main.split('$').next().unwrap_or(main).to_string(),
     }
 }
 

@@ -122,6 +122,9 @@ pub(crate) struct Expr {
 pub(crate) enum ExprKind {
     Const(Constant),
     Local(LocalId),
+    OuterThis {
+        level: u32,
+    },
     FieldGet {
         target: Option<Box<Expr>>,
         owner: ClassRef,

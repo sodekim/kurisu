@@ -230,7 +230,8 @@ fn refine_lvalue(target: &mut LValue, types: &mut TypeTable) {
 
 fn refine_expr(expr: &mut Expr, types: &mut TypeTable) {
     match &mut expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+        }
         ExprKind::FieldGet { target, .. } => {
             if let Some(target) = target {
                 refine_expr(target, types);
@@ -577,7 +578,7 @@ fn lvalue_context(target: &LValue, types: &TypeTable, vars: &VarTable) -> Contex
 
 fn walk_uses_expr(expr: &Expr, expected: Context, uses: &mut BTreeMap<LocalId, UseFlags>) {
     match &expr.kind {
-        ExprKind::Const(_) => {}
+        ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => uses.entry(*local).or_default().record(expected),
         ExprKind::FieldGet { target, .. } => {
             if let Some(target) = target {
@@ -810,7 +811,10 @@ impl<'a> Walker<'a> {
 
     fn retype_children(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
-            ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+            ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::New(_)
+            | ExprKind::OuterThis { .. } => {}
             ExprKind::FieldGet { target, .. } => {
                 if let Some(target) = target {
                     self.expr_any(target);
@@ -1324,7 +1328,8 @@ fn sanitize_lvalue(target: &mut LValue, diags: &mut Vec<DiagError>) {
 
 fn sanitize_expr(expr: &mut Expr, diags: &mut Vec<DiagError>) {
     match &mut expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+        }
         ExprKind::FieldGet { target, desc, .. } => {
             if desc.is_unknown() {
                 *desc = TypeRef::object();

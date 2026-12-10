@@ -45,6 +45,7 @@ pub struct Unit {
 
 pub struct ClassDecl {
     pub name: ClassRef,              // 二进制名，嵌套类含 `$`
+    pub inner_name: Option<Arc<str>>, // 源码简单名；Shell 与顶层为 None
     pub flags: AccessFlags,
     pub super_: Option<ClassRef>,
     pub interfaces: Vec<ClassRef>,
@@ -78,7 +79,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 ```
 
 - `root` 是输入类；输入是成员嵌套类时 `root` 是**宿主壳**、输入类在 `inner` 里（§3.3）。`inner` 只装要输出的嵌套成员类与桩，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
-- `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`），源码名由 `emit` 的名字解析按 `Ctx::enclosing` 展开。
+- `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`）；`inner_name` 是 `InnerClasses.inner_name`，`emit` 由它打印嵌套类与构造器的源码名。宿主壳与顶层类为 `None`。
 - `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。

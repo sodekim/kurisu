@@ -301,7 +301,9 @@ fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
         ExprKind::MethodRef { receiver, .. } => receiver
             .as_ref()
             .map_or(0, |receiver| expr_uses(receiver, local)),
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => 0,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            0
+        }
     };
     own + children
 }

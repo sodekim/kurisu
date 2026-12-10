@@ -361,7 +361,9 @@ fn lvalue_uses(target: &LValue, local: LocalId) -> u32 {
 fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
     let own = u32::from(matches!(expr.kind, ExprKind::Local(used) if used == local));
     let children = match &expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => 0,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            0
+        }
         ExprKind::FieldGet { target, .. } => {
             target.as_ref().map_or(0, |target| expr_uses(target, local))
         }
@@ -509,7 +511,8 @@ fn visit_lvalue_exprs(target: &LValue, visit: &mut impl FnMut(&Expr)) {
 fn visit_exprs(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(expr);
     match &expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => {}
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+        }
         ExprKind::FieldGet { target, .. } => {
             if let Some(target) = target {
                 visit_exprs(target, visit);
@@ -665,7 +668,9 @@ fn replace_tostring_expr(expr: &mut Expr, current: LocalId, replacement: &Expr) 
         }
     }
     match &mut expr.kind {
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => false,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            false
+        }
         ExprKind::FieldGet { target, .. } => target
             .as_mut()
             .is_some_and(|target| replace_tostring_expr(target, current, replacement)),

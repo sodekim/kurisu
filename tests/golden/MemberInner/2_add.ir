@@ -1,0 +1,14 @@
+body add (int) -> int access=-
+  seq
+    assign field virtual demo.MemberInner.seed : int
+      outer-this 0  ty=demo.MemberInner  bci=1
+      binop add  ty=int  bci=12
+        fieldget virtual demo.MemberInner.seed : int  ty=int  bci=8
+          outer-this 0  ty=demo.MemberInner  bci=5
+        local x1.0  ty=int  bci=11
+    return
+      binop add  ty=int  bci=27
+        fieldget virtual demo.MemberInner.seed : int  ty=int  bci=20
+          outer-this 0  ty=demo.MemberInner  bci=17
+        fieldget virtual demo.MemberInner.Inner.total : int  ty=int  bci=24
+          local x0.0  ty=demo.MemberInner.Inner  bci=23

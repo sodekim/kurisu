@@ -1,0 +1,4 @@
+body outer () -> demo.MemberInner access=-
+  seq
+    return
+      outer-this 0  ty=demo.MemberInner  bci=1

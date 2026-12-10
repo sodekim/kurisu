@@ -64,11 +64,12 @@ exit = 0
 code = ""
 
 [[case]]
-name = "MemberInput"
-kind = "classfail"
-src = "java/MemberInput/MemberInput.java"
-main = "MemberInput$Inner"
-exit = 5
+name = "MemberInner"
+kind = "semantic"
+src = "java/MemberInner/MemberInner.java"
+main = "demo.MemberInner$Inner"
+stdout = "java/MemberInner/expected.txt"
+exit = 0
 code = ""
 
 [[case]]
@@ -204,3 +205,51 @@ main = "demo.ArraysVarargs"
 stdout = "java/ArraysVarargs/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "AccessBridge"
+kind = "reject"
+src = "java/AccessBridge/AccessBridge.java"
+main = "demo.AccessBridge"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "LocalAnonRef"
+kind = "reject"
+src = "java/LocalAnonRef/LocalAnonRef.java"
+main = "demo.LocalAnonRef"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "LocalClassInput"
+kind = "classfail"
+src = "java/LocalClassInput/LocalClassInput.java"
+main = "demo.LocalClassInput$1Local"
+exit = 5
+code = "EmitFailed"
+
+[[case]]
+name = "AnonymousInput"
+kind = "classfail"
+src = "java/AnonymousInput/AnonymousInput.java"
+main = "demo.AnonymousInput$1"
+exit = 5
+code = "EmitFailed"
+
+[[case]]
+name = "EnumSwitch"
+kind = "reject"
+src = "java/EnumSwitch/EnumSwitch.java"
+main = "demo.EnumSwitch"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "ParentInner"
+kind = "classfail"
+src = "java/ParentInner/ParentInner.java"
+main = "demo.ParentInner"
+exit = 5
+code = "CtorUnrepresentable"

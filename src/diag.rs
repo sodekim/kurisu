@@ -498,6 +498,7 @@ fn value_op_text(op: &ValueOp) -> String {
         ValueOp::Const(constant) => format!("const {}", constant.dump_literal()),
         ValueOp::LocalGet(local) => format!("local x{}.{}", local.slot, local.version),
         ValueOp::LocalPut(local) => format!("localput x{}.{}", local.slot, local.version),
+        ValueOp::OuterThis { level } => format!("outer-this {level}"),
         ValueOp::FieldGet {
             owner,
             name,
@@ -1030,6 +1031,13 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
                 out,
                 "{indent}local x{}.{}  ty={}  bci={}",
                 local.slot, local.version, ty, expr.bci
+            );
+        }
+        ExprKind::OuterThis { level } => {
+            let _ = writeln!(
+                out,
+                "{indent}outer-this {level}  ty={}  bci={}",
+                ty, expr.bci
             );
         }
         ExprKind::FieldGet {

@@ -513,7 +513,9 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
         ExprKind::MethodRef { receiver, .. } => receiver
             .as_ref()
             .is_some_and(|receiver| expr_calls_enum_api(receiver, class)),
-        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => false,
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            false
+        }
     }
 }
 
@@ -632,7 +634,7 @@ fn param_free(expr: &Expr) -> bool {
         }
         ExprKind::Lambda { captures, .. } => captures.iter().all(param_free),
         ExprKind::MethodRef { receiver, .. } => receiver.as_ref().is_none_or(|r| param_free(r)),
-        ExprKind::Const(_) | ExprKind::New(_) => true,
+        ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => true,
     }
 }
 
@@ -906,6 +908,7 @@ mod tests {
     fn class(fields: Vec<FieldDecl>, methods: Vec<MethodDecl>) -> ClassDecl {
         ClassDecl {
             name: class_ref("demo/T"),
+            inner_name: None,
             flags: AccessFlags::PUBLIC,
             super_: Some(class_ref("demo/Base")),
             interfaces: Vec::new(),
