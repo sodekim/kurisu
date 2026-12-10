@@ -142,7 +142,11 @@ fn merge(
     rename_stmt(&mut body.root, keep, &members);
     let mut seen = false;
     fold_decls(&mut body.root, keep, plan, &mut seen);
-    if plan == DeclPlan::Hoist {
+    let already_declared = body
+        .vars
+        .get(keep)
+        .is_some_and(|info| info.is_param || info.is_this);
+    if plan == DeclPlan::Hoist && !already_declared {
         let id = body
             .vars
             .get(keep)
@@ -178,7 +182,11 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
                 rename_expr(init, keep, members);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => {
             rename_lvalue(target, keep, members);
             rename_expr(value, keep, members);
         }
@@ -273,6 +281,7 @@ fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
                 Some(value) => {
                     *stmt = Stmt::Assign {
                         target: LValue::Local(keep),
+                        op: None,
                         value,
                     };
                 }
@@ -362,7 +371,7 @@ fn rename_expr(expr: &mut Expr, keep: LocalId, members: &BTreeSet<LocalId>) {
             }
         }
         ExprKind::New(_) => {}
-        ExprKind::NewArray { dims, .. } => {
+        ExprKind::NewArray { dims, .. } | ExprKind::ArrayInit { values: dims, .. } => {
             for dim in dims {
                 rename_expr(dim, keep, members);
             }
@@ -379,6 +388,18 @@ fn rename_expr(expr: &mut Expr, keep: LocalId, members: &BTreeSet<LocalId>) {
             rename_expr(cond, keep, members);
             rename_expr(then_, keep, members);
             rename_expr(else_, keep, members);
+        }
+        // Captures live in this body's space and are renamed with it; the
+        // nested lambda body is finished IR-B and is never revisited.
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                rename_expr(capture, keep, members);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                rename_expr(receiver, keep, members);
+            }
         }
     }
 }
@@ -429,7 +450,11 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
                 visit_expr_reads(init, visit);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => {
             visit_lvalue_reads(target, visit);
             visit_expr_reads(value, visit);
         }
@@ -530,7 +555,7 @@ fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId, u32)) {
             }
         }
         ExprKind::New(_) => {}
-        ExprKind::NewArray { dims, .. } => {
+        ExprKind::NewArray { dims, .. } | ExprKind::ArrayInit { values: dims, .. } => {
             for dim in dims {
                 visit_expr_reads(dim, visit);
             }
@@ -547,6 +572,16 @@ fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId, u32)) {
             visit_expr_reads(cond, visit);
             visit_expr_reads(then_, visit);
             visit_expr_reads(else_, visit);
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                visit_expr_reads(capture, visit);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                visit_expr_reads(receiver, visit);
+            }
         }
     }
 }

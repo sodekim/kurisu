@@ -105,6 +105,7 @@ pub(crate) fn type_has_local_like(ty: &TypeRef) -> bool {
     match ty {
         TypeRef::Class(class) => is_local_like(class),
         TypeRef::Array(element, _) => type_has_local_like(element),
+        TypeRef::Intersection(types) => types.iter().any(type_has_local_like),
         TypeRef::Primitive(_) | TypeRef::Unknown => false,
     }
 }

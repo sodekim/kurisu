@@ -27,10 +27,8 @@ body dense (int) -> int access=static
     case 2:
       assign x1.0
         local x4.0  ty=int  bci=37
-      assign x1.0
-        binop add  ty=int  bci=37
-          local x1.0  ty=int  bci=37
-          const 2  ty=int  bci=37
+      assign x1.0 op=add
+        const 2  ty=int  bci=37
       decl x6.0 : int
         local x1.0  ty=int  bci=40
       assign x8.0

@@ -12,14 +12,10 @@ body whileSum (int) -> int access=static
           local x0.0  ty=int  bci=5
     body
       seq
-        assign x1.0
-          binop add  ty=int  bci=11
-            local x1.0  ty=int  bci=9
-            local x2.0  ty=int  bci=10
-        assign x2.0
-          binop add  ty=int  bci=13
-            local x2.0  ty=int  bci=13
-            const 1  ty=int  bci=13
+        assign x1.0 op=add
+          local x2.0  ty=int  bci=10
+        assign x2.0 op=add
+          const 1  ty=int  bci=13
     return
       binop add  ty=int  bci=21
         local x1.0  ty=int  bci=19

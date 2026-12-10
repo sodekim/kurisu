@@ -461,10 +461,20 @@ pub(crate) fn accessor_shape(values: &ValueArena) -> Option<AccessorShape> {
     for value in &values.values {
         match value.op {
             ValueOp::LocalGet(_) => {}
-            ValueOp::FieldGet { .. } | ValueOp::FieldPut { .. } | ValueOp::Invoke { .. } => {
+            ValueOp::FieldGet { .. } | ValueOp::FieldPut { .. } => {
                 if target.is_some() {
                     // The body must be exactly one access; anything else is
                     // not a resolvable accessor.
+                    return None;
+                }
+                target = Some(value);
+            }
+            ValueOp::Invoke {
+                kind: InvokeKind::Dynamic { .. },
+                ..
+            } => return None,
+            ValueOp::Invoke { .. } => {
+                if target.is_some() {
                     return None;
                 }
                 target = Some(value);
@@ -512,7 +522,7 @@ pub(crate) fn accessor_shape(values: &ValueArena) -> Option<AccessorShape> {
             name,
             desc,
         } => Some(AccessorShape::Invoke {
-            kind: *kind,
+            kind: kind.clone(),
             owner: owner.clone(),
             name: name.clone(),
             desc: desc.clone(),
@@ -586,7 +596,7 @@ fn inline_accessor(
             slots,
         } => {
             value.op = ValueOp::Invoke {
-                kind: *kind,
+                kind: kind.clone(),
                 owner: owner.clone(),
                 name: name.clone(),
                 desc: desc.clone(),
@@ -665,7 +675,7 @@ fn reject_unresolved_refs(
             name,
             desc,
         } => {
-            if *kind == InvokeKind::Dynamic {
+            if matches!(kind, InvokeKind::Dynamic { .. }) {
                 return Ok(());
             }
             if name.starts_with("access$") {

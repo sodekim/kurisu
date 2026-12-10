@@ -16,7 +16,7 @@ class MemberInner {
         Inner(int value) {
             super();
             MemberInner.this.seed = value;
-            MemberInner.calls = MemberInner.calls + 1;
+            MemberInner.calls++;
             this.total = MemberInner.this.seed + value;
             return;
         }

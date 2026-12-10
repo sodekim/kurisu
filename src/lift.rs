@@ -422,7 +422,7 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                 }
             }
             Instr::Return | Instr::Throw => {}
-            Instr::Jsr | Instr::Ret | Instr::InvokeDynamic => {}
+            Instr::Jsr | Instr::Ret | Instr::InvokeDynamic { .. } => {}
             Instr::Unrepresentable(_) | Instr::Unsupported(_) => {}
             _ => {
                 if let Some(next) = fallthrough {
@@ -1022,8 +1022,7 @@ impl<'a> Lifter<'a> {
                 let ty = match elem {
                     TypeRef::Unknown => self
                         .value_type(array)
-                        .element()
-                        .cloned()
+                        .element_type()
                         .unwrap_or(TypeRef::object()),
                     other => other.clone(),
                 };
@@ -1106,7 +1105,7 @@ impl<'a> Lifter<'a> {
                 for (arg, param) in args.iter().zip(desc.params.iter()) {
                     self.coerce_value(*arg, param.clone());
                 }
-                if *kind != InvokeKind::Static {
+                if !kind.is_static_like() {
                     let receiver = self.pop(Some(bci))?;
                     if *kind == InvokeKind::Special
                         && &**name == "<init>"
@@ -1147,7 +1146,7 @@ impl<'a> Lifter<'a> {
                     };
                     let invoke = self.create(
                         ValueOp::Invoke {
-                            kind: *kind,
+                            kind: kind.clone(),
                             owner: owner.clone(),
                             name: name.clone(),
                             desc: desc.clone(),
@@ -1176,7 +1175,7 @@ impl<'a> Lifter<'a> {
                     let ty = self.types.add_resolved(desc.ret.clone());
                     let result = self.create(
                         ValueOp::Invoke {
-                            kind: *kind,
+                            kind: kind.clone(),
                             owner: owner.clone(),
                             name: name.clone(),
                             desc: desc.clone(),
@@ -1312,8 +1311,34 @@ impl<'a> Lifter<'a> {
             }
             Instr::Jsr => return Err(self.unsupported(bci, "jsr is not supported")),
             Instr::Ret => return Err(self.unsupported(bci, "ret is not supported")),
-            Instr::InvokeDynamic => {
-                return Err(self.unsupported(bci, "invokedynamic is not supported yet"))
+            Instr::InvokeDynamic {
+                name,
+                desc,
+                bootstrap,
+            } => {
+                let mut args = self.pop_many(desc.params.len(), bci)?;
+                args.reverse();
+                for (arg, param) in args.iter().zip(desc.params.iter()) {
+                    self.coerce_value(*arg, param.clone());
+                }
+                let ty = self.types.add_resolved(desc.ret.clone());
+                let result = self.create(
+                    ValueOp::Invoke {
+                        kind: InvokeKind::Dynamic {
+                            bootstrap: Box::new(bootstrap.clone()),
+                        },
+                        owner: bootstrap.owner.clone(),
+                        name: name.clone(),
+                        desc: desc.clone(),
+                    },
+                    SmallVec::from_vec(args),
+                    ty,
+                    bci,
+                    EffectMask::CALLS,
+                );
+                if !desc.ret.is_void() {
+                    self.stack.push(result);
+                }
             }
             Instr::Unrepresentable(what) => {
                 return Err(LiftError::new(
@@ -1754,6 +1779,12 @@ impl<'a> Lifter<'a> {
             Constant::StringRaw(_) => self.types.add(TypeRef::Unknown, TypeRef::object()),
             Constant::Char(_) => self.types.add_resolved(TypeRef::Primitive(Primitive::Char)),
             Constant::Boolean(_) => self.types.add_resolved(TypeRef::boolean()),
+            Constant::MethodType(_) => self
+                .types
+                .add_resolved(TypeRef::Class(ClassRef::new("java/lang/invoke/MethodType"))),
+            Constant::MethodHandle(_) => self.types.add_resolved(TypeRef::Class(ClassRef::new(
+                "java/lang/invoke/MethodHandle",
+            ))),
         }
     }
 
@@ -2115,7 +2146,7 @@ mod tests {
             lifted.ctor_head.as_ref(),
         )
         .expect("convert");
-        let _ = passes::pipeline(&mut body, class);
+        let _ = passes::pipeline(&mut body, class, None);
         crate::types::coarse(&mut body, &method.desc, &Budget::default());
         crate::types::fine(&mut body, &method.desc, class);
         (lifted, structured, body)
@@ -2256,6 +2287,7 @@ mod tests {
                             LValue::Field {
                                 name, is_static, ..
                             },
+                        op: _,
                         value,
                     } => {
                         assert_eq!(&**name, "f");
@@ -2391,7 +2423,14 @@ mod tests {
         let (_, _, body) = convert_for(&class, &method);
         match &body.root {
             Stmt::Seq(stmts) => {
-                assert!(matches!(stmts.first(), Some(Stmt::VarDecl { .. })));
+                assert!(matches!(
+                    stmts.first(),
+                    Some(Stmt::Assign {
+                        target: LValue::Local(local),
+                        op: Some(BinOpKind::Add),
+                        ..
+                    }) if *local == LocalId::new(0, 0)
+                ));
                 assert!(matches!(stmts.last(), Some(Stmt::Return(None))));
             }
             other => panic!("unexpected root: {other:?}"),
@@ -2680,18 +2719,12 @@ mod tests {
                                 target: None,
                                 ..
                             },
+                        op,
                         value,
                     }) => {
                         assert_eq!(&**name, "counter");
-                        assert!(matches!(
-                            &value.kind,
-                            ExprKind::BinOp {
-                                op: BinOpKind::Add,
-                                lhs,
-                                rhs
-                            } if matches!(lhs.kind, ExprKind::FieldGet { is_static: true, .. })
-                                && matches!(rhs.kind, ExprKind::Const(Constant::Int(1)))
-                        ));
+                        assert_eq!(*op, Some(BinOpKind::Add));
+                        assert!(matches!(value.kind, ExprKind::Const(Constant::Int(1))));
                     }
                     other => panic!("unexpected first statement: {other:?}"),
                 }

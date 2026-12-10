@@ -7,7 +7,10 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt, SwitchCase};
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::region::{LoopKind, Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
-use crate::ir::value::{CtorHead, EffectMask, LocalId, Value, ValueArena, ValueId, ValueOp};
+use crate::ir::value::{
+    CtorHead, EffectMask, LocalId, MethodRefForm, Value, ValueArena, ValueId, ValueOp,
+};
+use crate::model::{ClassRef, TypeRef};
 
 /// One emitted `case` group: keys sharing a case body, ordered by target
 /// `start_pc` (§4.2 #6). `entry` is `None` for a `Break` leaf (empty case that
@@ -163,8 +166,13 @@ struct Converter<'a> {
     /// temporary declared after the head.
     head_values: BTreeSet<ValueId>,
     next_temp_slot: u16,
+    /// Per lambda value: one optional synthetic local per capture value.
+    /// Present only when the capture must be evaluated at the creation point
+    /// (non-trivial expression, or a local that is reassigned later).
+    capture_temps: Vec<Vec<Option<LocalId>>>,
     suppressed_terms: Vec<BlockId>,
     declared: std::collections::BTreeSet<LocalId>,
+    parameter_slots: std::collections::BTreeSet<u16>,
 }
 
 impl<'a> Converter<'a> {
@@ -240,6 +248,12 @@ impl<'a> Converter<'a> {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
+        let parameter_slots = vars
+            .vars
+            .iter()
+            .filter(|info| info.is_param || info.is_this)
+            .map(|info| info.local.slot)
+            .collect();
         Self {
             cfg,
             values,
@@ -253,8 +267,10 @@ impl<'a> Converter<'a> {
             barriers,
             head_values,
             next_temp_slot,
+            capture_temps: vec![Vec::new(); values.values.len()],
             suppressed_terms: Vec::new(),
             declared: std::collections::BTreeSet::new(),
+            parameter_slots,
         }
     }
 
@@ -315,6 +331,75 @@ impl<'a> Converter<'a> {
                 self.materialize(id);
             }
         }
+        self.plan_capture_temps();
+    }
+
+    /// A captured value is evaluated once, at the lambda creation point
+    /// (ADR 0008 §4). Local reads can be substituted as long as the local is
+    /// not written again; anything else must be materialized into a synthetic
+    /// temporary declared right before the lambda's own declaration.
+    fn plan_capture_temps(&mut self) {
+        for id in 0..self.values.values.len() {
+            if !matches!(self.values.values[id].op, ValueOp::Lambda(_)) {
+                continue;
+            }
+            let bci = self.values.values[id].bci;
+            let args = self.values.values[id].args.clone();
+            let mut temps = Vec::with_capacity(args.len());
+            let mut needed = false;
+            for arg in &args {
+                if self.capture_needs_temp(*arg, bci) {
+                    let local = self.new_temp(*arg);
+                    temps.push(Some(local));
+                    needed = true;
+                } else {
+                    temps.push(None);
+                }
+            }
+            if needed {
+                self.capture_temps[id] = temps;
+                if self.plans.get(id) != Some(&Plan::Materialize) {
+                    self.plans[id] = Plan::Materialize;
+                    self.materialize(id);
+                }
+            }
+        }
+    }
+
+    fn capture_needs_temp(&self, arg: ValueId, lambda_bci: u32) -> bool {
+        let Some(value) = self.values.get(arg) else {
+            return true;
+        };
+        match &value.op {
+            ValueOp::Const(_) => false,
+            ValueOp::LocalGet(local) => self
+                .stores
+                .get(&local.slot)
+                .is_some_and(|stores| stores.iter().any(|store| *store > lambda_bci)),
+            _ => true,
+        }
+    }
+
+    fn new_temp(&mut self, value: ValueId) -> LocalId {
+        let local = LocalId::new(self.next_temp_slot, 0);
+        self.next_temp_slot = self.next_temp_slot.saturating_add(1);
+        let ty = self
+            .values
+            .get(value)
+            .map(|value| value.ty)
+            .unwrap_or_else(|| crate::ir::TypeVarId(0));
+        let bci = self.values.get(value).map(|value| value.bci);
+        self.vars.insert(VarInfo {
+            local,
+            name: None,
+            ty,
+            decl_bci: bci,
+            range: None,
+            is_param: false,
+            is_this: false,
+            synthetic: true,
+        });
+        local
     }
 
     fn materialize(&mut self, id: usize) {
@@ -454,10 +539,27 @@ impl<'a> Converter<'a> {
                 let args = value
                     .args
                     .iter()
-                    .map(|arg| self.expr(*arg))
+                    .map(|arg| {
+                        let expr = self.expr(*arg)?;
+                        Ok(match self.arg_cast_target(*arg) {
+                            Some(target) => {
+                                let ty = expr.ty;
+                                let bci = expr.bci;
+                                Expr::new(
+                                    ExprKind::Cast {
+                                        value: Box::new(expr),
+                                        to: target,
+                                    },
+                                    ty,
+                                    bci,
+                                )
+                            }
+                            None => expr,
+                        })
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 ExprKind::Invoke {
-                    kind: *kind,
+                    kind: kind.clone(),
                     owner: owner.clone(),
                     name: name.clone(),
                     desc: desc.clone(),
@@ -465,10 +567,36 @@ impl<'a> Converter<'a> {
                 }
             }
             ValueOp::New(class) => ExprKind::New(class.clone()),
-            ValueOp::Cast(to) => ExprKind::Cast {
-                value: Box::new(arg_expr(0)?),
-                to: to.clone(),
-            },
+            ValueOp::Cast(to) => {
+                let inner = arg_expr(0)?;
+                // The use-site re-cast to the first bound of an intersection
+                // cast is redundant: the intersection type already satisfies it.
+                if let ExprKind::Cast {
+                    to: TypeRef::Intersection(parts),
+                    ..
+                } = &inner.kind
+                {
+                    if parts.first().is_some_and(|first| first == to) {
+                        return Ok(inner);
+                    }
+                }
+                // javac lowers `(Runnable & Serializable) () -> ...` to an
+                // indy typed Runnable plus a `checkcast Serializable`. Printing
+                // that as `(Serializable) lambda` names no functional
+                // interface, so the two casts become one intersection cast.
+                let to = match &inner.kind {
+                    ExprKind::Lambda { .. } | ExprKind::MethodRef { .. }
+                        if self.types.resolved(inner.ty) != *to =>
+                    {
+                        TypeRef::Intersection(vec![self.types.resolved(inner.ty), to.clone()])
+                    }
+                    _ => to.clone(),
+                };
+                ExprKind::Cast {
+                    value: Box::new(inner),
+                    to,
+                }
+            }
             ValueOp::BinOp(op) => ExprKind::BinOp {
                 op: *op,
                 lhs: Box::new(arg_expr(0)?),
@@ -486,6 +614,67 @@ impl<'a> Converter<'a> {
             ValueOp::MonitorEnter | ValueOp::MonitorExit => {
                 return Err(internal("monitor used as an expression"))
             }
+            ValueOp::Lambda(lambda) => {
+                let captures = value
+                    .args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        let temp = self
+                            .capture_temps
+                            .get(id.0 as usize)
+                            .and_then(|temps| temps.get(index))
+                            .copied()
+                            .flatten();
+                        match temp {
+                            Some(local) => {
+                                let ty = self
+                                    .values
+                                    .get(*arg)
+                                    .map(|value| value.ty)
+                                    .unwrap_or(value.ty);
+                                let bci = self
+                                    .values
+                                    .get(*arg)
+                                    .map(|value| value.bci)
+                                    .unwrap_or(value.bci);
+                                Ok(Expr::new(ExprKind::Local(local), ty, bci))
+                            }
+                            None => self.expr(*arg),
+                        }
+                    })
+                    .collect::<Result<Vec<_>, DiagError>>()?;
+                let expr = Expr::new(
+                    ExprKind::Lambda {
+                        params: lambda.params.clone(),
+                        body: Box::new(lambda.body.clone()),
+                        captures,
+                    },
+                    value.ty,
+                    value.bci,
+                );
+                let markers = lambda.markers.clone();
+                return Ok(self.apply_markers(expr, &markers));
+            }
+            ValueOp::MethodRef(info) => {
+                let receiver = if matches!(info.form, MethodRefForm::Bound | MethodRefForm::Super) {
+                    Some(Box::new(arg_expr(0)?))
+                } else {
+                    None
+                };
+                let method_ref = Expr::new(
+                    ExprKind::MethodRef {
+                        form: info.form,
+                        owner: info.owner.clone(),
+                        name: info.name.clone(),
+                        desc: info.desc.clone(),
+                        receiver,
+                    },
+                    value.ty,
+                    value.bci,
+                );
+                return Ok(self.apply_markers(method_ref, &info.markers));
+            }
             ValueOp::Phi(_) => {
                 return Err(DiagError::new(
                     Stage::Convert,
@@ -495,6 +684,42 @@ impl<'a> Converter<'a> {
             }
         };
         Ok(Expr::new(kind, value.ty, value.bci))
+    }
+
+    /// `FLAG_MARKERS` needs the print-only intersection cast even outside
+    /// argument positions; without it the serialization marker is lost.
+    fn apply_markers(&self, expr: Expr, markers: &[ClassRef]) -> Expr {
+        if markers.is_empty() {
+            return expr;
+        }
+        let mut parts = vec![self.types.resolved(expr.ty)];
+        parts.extend(markers.iter().map(|marker| TypeRef::Class(marker.clone())));
+        let ty = expr.ty;
+        let bci = expr.bci;
+        Expr::new(
+            ExprKind::Cast {
+                value: Box::new(expr),
+                to: TypeRef::Intersection(parts),
+            },
+            ty,
+            bci,
+        )
+    }
+
+    /// Argument positions of an `Invoke` need an explicit `(Iface)` cast for
+    /// lambdas and method references (ADR 0008 §8); markers already produced
+    /// an intersection cast and are left alone.
+    fn arg_cast_target(&self, arg: ValueId) -> Option<TypeRef> {
+        let value = self.values.get(arg)?;
+        match &value.op {
+            ValueOp::Lambda(lambda) if lambda.markers.is_empty() => {
+                Some(self.types.resolved(value.ty))
+            }
+            ValueOp::MethodRef(info) if info.markers.is_empty() => {
+                Some(self.types.resolved(value.ty))
+            }
+            _ => None,
+        }
     }
 
     fn emit_region(
@@ -1037,6 +1262,30 @@ impl<'a> Converter<'a> {
                         .copied()
                         .flatten()
                         .ok_or_else(|| internal("materialized value has no local"))?;
+                    if let ValueOp::Lambda(_) = &value.op {
+                        let temps = self
+                            .capture_temps
+                            .get(id.0 as usize)
+                            .cloned()
+                            .unwrap_or_default();
+                        for (index, temp) in temps.iter().enumerate() {
+                            let Some(temp) = temp else { continue };
+                            let arg = value
+                                .args
+                                .get(index)
+                                .copied()
+                                .ok_or_else(|| internal("lambda capture is missing"))?;
+                            let arg_value = self
+                                .values
+                                .get(arg)
+                                .ok_or_else(|| internal("lambda capture has no value"))?;
+                            out.push(Stmt::VarDecl {
+                                local: *temp,
+                                ty: arg_value.ty,
+                                init: Some(self.build_expr(arg)?),
+                            });
+                        }
+                    }
                     out.push(Stmt::VarDecl {
                         local,
                         ty: value.ty,
@@ -1084,6 +1333,7 @@ impl<'a> Converter<'a> {
                     .ok_or_else(|| internal("phi has no target local"))?;
                 out.push(Stmt::Assign {
                     target: LValue::Local(local),
+                    op: None,
                     value: self.expr(incoming)?,
                 });
             }
@@ -1112,11 +1362,13 @@ impl<'a> Converter<'a> {
                 let is_parameter = self
                     .vars
                     .get(*local)
-                    .is_some_and(|info| info.is_param || info.is_this);
+                    .is_some_and(|info| info.is_param || info.is_this)
+                    || self.parameter_slots.contains(&local.slot);
                 let expression = self.expr(stored)?;
                 if is_parameter || !self.declared.insert(*local) {
                     out.push(Stmt::Assign {
                         target: LValue::Local(*local),
+                        op: None,
                         value: expression,
                     });
                 } else {
@@ -1151,6 +1403,7 @@ impl<'a> Converter<'a> {
                 };
                 let stored = value_arg.ok_or_else(|| internal("field write has no value"))?;
                 out.push(Stmt::Assign {
+                    op: None,
                     target: LValue::Field {
                         target,
                         owner: owner.clone(),
@@ -1178,6 +1431,7 @@ impl<'a> Converter<'a> {
                     .copied()
                     .ok_or_else(|| internal("array store has no value"))?;
                 out.push(Stmt::Assign {
+                    op: None,
                     target: LValue::Array {
                         array: Box::new(self.expr(array)?),
                         index: Box::new(self.expr(index)?),

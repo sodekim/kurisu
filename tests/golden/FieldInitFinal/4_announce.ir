@@ -1,7 +1,5 @@
 body announce () -> void access=-
   seq
-    assign field static demo.FieldInitFinal.created : int
-      binop add  ty=int  bci=4
-        fieldget static demo.FieldInitFinal.created : int  ty=int  bci=0
-        const 1  ty=int  bci=3
+    assign field static demo.FieldInitFinal.created : int op=add
+      const 1  ty=int  bci=3
     return

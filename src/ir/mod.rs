@@ -15,5 +15,6 @@ pub(crate) use region::{LabelAllocator, LabelId, Region, RegionArena, RegionId};
 pub(crate) use table::{TypeTable, TypeVar, TypeVarId, VarInfo, VarTable};
 pub(crate) use unit::{ClassDecl, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 pub(crate) use value::{
-    CtorHead, CtorTarget, EffectMask, InvokeKind, LocalId, Value, ValueArena, ValueId, ValueOp,
+    CtorHead, CtorTarget, EffectMask, InvokeKind, LambdaBody, LocalId, MethodRefForm,
+    MethodRefInfo, Value, ValueArena, ValueId, ValueOp,
 };

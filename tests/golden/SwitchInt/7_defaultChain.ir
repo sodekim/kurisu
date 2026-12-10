@@ -20,10 +20,8 @@ body defaultChain (int) -> int access=static
     default:
       assign x1.0
         local x4.0  ty=int  bci=30
-      assign x1.0
-        binop add  ty=int  bci=30
-          local x1.0  ty=int  bci=30
-          const 5  ty=int  bci=30
+      assign x1.0 op=add
+        const 5  ty=int  bci=30
       decl x5.0 : int
         local x1.0  ty=int  bci=33
       assign x7.0

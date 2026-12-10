@@ -1,0 +1,7 @@
+body size () -> int access=public
+  seq
+    return
+      binop add  ty=int  bci=6
+        invoke special java.util.ArrayList.size() -> int  ty=int  bci=1
+          local x0.0  ty=demo.MethodRefs  bci=0
+        const 100  ty=int  bci=4

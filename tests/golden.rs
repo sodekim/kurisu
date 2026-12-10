@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str, &str, &str); 9] = [
+const CASES: [(&str, &str, &str, &str); 12] = [
     (
         "FieldsStatics",
         "FieldsStatics",
@@ -17,12 +17,25 @@ const CASES: [(&str, &str, &str, &str); 9] = [
         "demo.FieldsStatics",
     ),
     (
+        "LambdaCapture",
+        "LambdaCapture",
+        "LambdaCapture",
+        "demo.LambdaCapture",
+    ),
+    ("MethodRefs", "MethodRefs", "MethodRefs", "demo.MethodRefs"),
+    (
         "StringsCesu8",
         "StringsCesu8",
         "StringsCesu8",
         "demo.StringsCesu8",
     ),
     ("TypesCasts", "TypesCasts", "TypesCasts", "demo.TypesCasts"),
+    (
+        "ArraysVarargs",
+        "ArraysVarargs",
+        "ArraysVarargs",
+        "demo.ArraysVarargs",
+    ),
     ("CtorChain", "CtorChain", "CtorChain", "demo.CtorChain"),
     (
         "FieldInitFinal",

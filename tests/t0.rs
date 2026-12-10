@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use kurisu::PassId;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -282,19 +283,32 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         );
     }
 
-    let after = run_dump(bin, &class_file, "body", Some("names"));
-    assert_eq!(
-        after.status.code(),
-        Some(0),
-        "{}: --dump-after=names failed: {}",
-        case.name,
-        String::from_utf8_lossy(&after.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&after.stdout).contains("body "),
-        "{}: --dump-after=names produced no body",
-        case.name
-    );
+    for pass in PassId::ALL {
+        let after = run_dump(bin, &class_file, "body", Some(pass.name()));
+        assert_eq!(
+            after.status.code(),
+            Some(0),
+            "{}: --dump-after={} failed: {}",
+            case.name,
+            pass.name(),
+            String::from_utf8_lossy(&after.stderr)
+        );
+        let first = String::from_utf8_lossy(&after.stdout).into_owned();
+        assert!(
+            first.contains("body "),
+            "{}: --dump-after={} produced no body",
+            case.name,
+            pass.name()
+        );
+        let second = run_dump(bin, &class_file, "body", Some(pass.name()));
+        assert_eq!(
+            first,
+            String::from_utf8_lossy(&second.stdout),
+            "{}: --dump-after={} must be deterministic",
+            case.name,
+            pass.name()
+        );
+    }
 
     let usage = Command::new(bin)
         .arg("--dump=cfg")

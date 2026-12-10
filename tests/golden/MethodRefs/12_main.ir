@@ -1,0 +1,55 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=12
+        local x2.0  ty=java.io.PrintStream  bci=0
+        invoke interface java.util.function.IntUnaryOperator.applyAsInt(int) -> int  ty=int  bci=7
+          invoke static demo.MethodRefs.staticRef() -> java.util.function.IntUnaryOperator  ty=java.util.function.IntUnaryOperator  bci=3
+          const 4  ty=int  bci=6
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=15
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.Object) -> void  ty=void  bci=28
+        local x3.0  ty=java.io.PrintStream  bci=15
+        invoke interface java.util.function.Function.apply(java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=23
+          invoke static demo.MethodRefs.unboundRef() -> java.util.function.Function  ty=java.util.function.Function  bci=18
+          const "abc"  ty=java.lang.String  bci=21
+    decl x1.0 : demo.MethodRefs
+      cast demo.MethodRefs  ty=demo.MethodRefs  bci=41
+        invoke interface java.util.function.Function.apply(java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=36
+          invoke static demo.MethodRefs.ctorRef() -> java.util.function.Function  ty=java.util.function.Function  bci=31
+          const "xyz"  ty=java.lang.String  bci=34
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=45
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=57
+        local x4.0  ty=java.io.PrintStream  bci=45
+        invoke interface java.util.function.IntSupplier.getAsInt() -> int  ty=int  bci=52
+          invoke virtual demo.MethodRefs.boundRef() -> java.util.function.IntSupplier  ty=java.util.function.IntSupplier  bci=49
+            local x1.0  ty=demo.MethodRefs  bci=48
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=60
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.Object) -> void  ty=void  bci=72
+        local x5.0  ty=java.io.PrintStream  bci=60
+        invoke interface java.util.function.Supplier.get() -> java.lang.Object  ty=java.lang.Object  bci=67
+          invoke virtual demo.MethodRefs.superRef() -> java.util.function.Supplier  ty=java.util.function.Supplier  bci=64
+            local x1.0  ty=demo.MethodRefs  bci=63
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=75
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=87
+        local x6.0  ty=java.io.PrintStream  bci=75
+        invoke interface java.util.function.IntSupplier.getAsInt() -> int  ty=int  bci=82
+          invoke virtual demo.MethodRefs.privateRef() -> java.util.function.IntSupplier  ty=java.util.function.IntSupplier  bci=79
+            local x1.0  ty=demo.MethodRefs  bci=78
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=90
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=97
+        local x7.0  ty=java.io.PrintStream  bci=90
+        invoke virtual demo.MethodRefs.size() -> int  ty=int  bci=94
+          local x1.0  ty=demo.MethodRefs  bci=93
+    return

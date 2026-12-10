@@ -9,6 +9,7 @@ pub(crate) use crate::model::{
     BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
 };
 
+use crate::ir::body::Body;
 use crate::ir::cfg::BlockId;
 use crate::ir::table::TypeVarId;
 
@@ -146,7 +147,47 @@ pub(crate) enum ValueOp {
     /// per incoming edge. The same node merges local-variable versions and
     /// operand-stack slots; `convert` lowers it to a synthetic local with one
     /// assignment per predecessor edge.
+    Lambda(Arc<LambdaBody>),
+    MethodRef(Arc<MethodRefInfo>),
     Phi(Vec<(BlockId, ValueId)>),
+}
+
+/// A recognized lambda call site. `params` are the SAM parameters in the
+/// nested body's `VarTable`; `markers` carries the `FLAG_MARKERS` list, which
+/// `convert` turns into the print-only `TypeRef::Intersection` cast.
+#[derive(Clone, Debug)]
+pub(crate) struct LambdaBody {
+    pub params: Vec<LocalId>,
+    pub body: Body,
+    pub markers: Vec<ClassRef>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MethodRefInfo {
+    pub form: MethodRefForm,
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
+    pub markers: Vec<ClassRef>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MethodRefForm {
+    Type,
+    Ctor,
+    Bound,
+    Super,
+}
+
+impl MethodRefForm {
+    pub(crate) fn dump_name(self) -> &'static str {
+        match self {
+            MethodRefForm::Type => "type",
+            MethodRefForm::Ctor => "ctor",
+            MethodRefForm::Bound => "bound",
+            MethodRefForm::Super => "super",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

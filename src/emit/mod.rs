@@ -333,6 +333,11 @@ fn collect_type_ref(ty: &TypeRef, refs: &mut UnitRefs) {
             refs.types.insert(class.as_str().to_string());
         }
         TypeRef::Array(element, _) => collect_type_ref(element, refs),
+        TypeRef::Intersection(types) => {
+            for ty in types {
+                collect_type_ref(ty, refs);
+            }
+        }
         TypeRef::Primitive(_) | TypeRef::Unknown => {}
     }
 }
@@ -349,7 +354,7 @@ fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
                 collect_expr_refs(init, refs);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             collect_lvalue_refs(target, refs);
             collect_expr_refs(value, refs);
         }
@@ -553,6 +558,22 @@ fn collect_expr_refs(expr: &Expr, refs: &mut UnitRefs) {
             collect_expr_refs(then_, refs);
             collect_expr_refs(else_, refs);
         }
+        ExprKind::ArrayInit { elem, values } => {
+            collect_type_ref(elem, refs);
+            for value in values {
+                collect_expr_refs(value, refs);
+            }
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                collect_expr_refs(capture, refs);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                collect_expr_refs(receiver, refs);
+            }
+        }
     }
 }
 
@@ -569,10 +590,11 @@ fn expr_static_type(expr: &Expr, types: &TypeTable) -> TypeRef {
         ExprKind::New(class) => TypeRef::Class(class.clone()),
         ExprKind::Invoke { desc, .. } => desc.ret.clone(),
         ExprKind::FieldGet { desc, .. } => desc.clone(),
-        ExprKind::NewArray { elem, .. } => elem.clone(),
+        ExprKind::NewArray { elem, .. } | ExprKind::ArrayInit { elem, .. } => elem.clone(),
         ExprKind::Cast { to, .. } => to.clone(),
         ExprKind::InstanceOf { .. } => TypeRef::boolean(),
         ExprKind::ArrayLoad { .. } => TypeRef::object(),
+        ExprKind::Lambda { .. } | ExprKind::MethodRef { .. } => TypeRef::object(),
         ExprKind::BinOp { .. } | ExprKind::UnOp { .. } | ExprKind::Length(_) => TypeRef::int(),
         ExprKind::Ternary { then_, .. } => expr_static_type(then_, types),
     }
@@ -863,6 +885,7 @@ fn is_simple_enum(class: &ClassFile, bodies: &[Option<Body>]) -> bool {
                         is_static: true,
                     },
                 value,
+                ..
             } => {
                 if owner != &class.this_class {
                     return false;
@@ -976,7 +999,7 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
     match stmt {
         Stmt::Seq(stmts) => stmts.iter().any(|stmt| stmt_uses_slot(stmt, slot)),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(|expr| expr_uses_slot(expr, slot)),
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             lvalue_uses_slot(target, slot) || expr_uses_slot(value, slot)
         }
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_uses_slot(arg, slot)),
@@ -1049,6 +1072,9 @@ fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
         }
         ExprKind::Invoke { args, .. } => args.iter().any(|arg| expr_uses_slot(arg, slot)),
         ExprKind::NewArray { dims, .. } => dims.iter().any(|dim| expr_uses_slot(dim, slot)),
+        ExprKind::ArrayInit { values, .. } => {
+            values.iter().any(|value| expr_uses_slot(value, slot))
+        }
         ExprKind::Cast { value, .. } => expr_uses_slot(value, slot),
         ExprKind::BinOp { lhs, rhs, .. } => expr_uses_slot(lhs, slot) || expr_uses_slot(rhs, slot),
         ExprKind::UnOp { value, .. } => expr_uses_slot(value, slot),
@@ -1057,6 +1083,12 @@ fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_uses_slot(cond, slot) || expr_uses_slot(then_, slot) || expr_uses_slot(else_, slot)
         }
+        ExprKind::Lambda { captures, .. } => {
+            captures.iter().any(|capture| expr_uses_slot(capture, slot))
+        }
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .is_some_and(|receiver| expr_uses_slot(receiver, slot)),
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => false,
     }
 }
@@ -1102,7 +1134,7 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
                 collect_expr_field_refs(init, class, refs);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             if let LValue::Field {
                 owner, name, desc, ..
             } = target
@@ -1215,6 +1247,11 @@ fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(
                 collect_expr_field_refs(dim, class, refs);
             }
         }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                collect_expr_field_refs(value, class, refs);
+            }
+        }
         ExprKind::Cast { value, .. } => collect_expr_field_refs(value, class, refs),
         ExprKind::BinOp { lhs, rhs, .. } => {
             collect_expr_field_refs(lhs, class, refs);
@@ -1227,6 +1264,16 @@ fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(
             collect_expr_field_refs(cond, class, refs);
             collect_expr_field_refs(then_, class, refs);
             collect_expr_field_refs(else_, class, refs);
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                collect_expr_field_refs(capture, class, refs);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                collect_expr_field_refs(receiver, class, refs);
+            }
         }
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
         }
@@ -1317,7 +1364,9 @@ fn zero_value(desc: &TypeRef) -> Constant {
         TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
         TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
         TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Unknown => Constant::Null,
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
     }
 }
 
@@ -1459,6 +1508,7 @@ mod tests {
         Body {
             root: Stmt::Seq(vec![
                 Stmt::Assign {
+                    op: None,
                     target: LValue::Field {
                         target: None,
                         owner: ClassRef::new("demo/T"),

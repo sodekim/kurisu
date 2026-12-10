@@ -121,7 +121,7 @@ public class SwitchString {
                 t14 = t13;
             case 3:
                 n = t14;
-                n = n + 4;
+                n += 4;
                 int t15 = n;
                 t17 = t15;
                 break;
@@ -183,23 +183,11 @@ public class SwitchString {
 
     public static void main(String[] args) {
         java.io.PrintStream t0 = System.out;
-        StringBuilder t1 = new StringBuilder();
-        StringBuilder t2 = t1.append(SwitchString.code("alpha")).append(" ");
-        StringBuilder t3 = t2.append(SwitchString.code("beta")).append(" ");
-        StringBuilder t4 = t3.append(SwitchString.code("gamma")).append(" ");
-        t0.println(t4.append(SwitchString.code("delta")).toString());
+        t0.println(SwitchString.code("alpha") + " " + SwitchString.code("beta") + " " + SwitchString.code("gamma") + " " + SwitchString.code("delta"));
         java.io.PrintStream t5 = System.out;
-        StringBuilder t6 = new StringBuilder();
-        StringBuilder t7 = t6.append(SwitchString.nameLength("")).append(" ");
-        StringBuilder t8 = t7.append(SwitchString.nameLength("ab")).append(" ");
-        StringBuilder t9 = t8.append(SwitchString.nameLength("abc")).append(" ");
-        StringBuilder t10 = t9.append(SwitchString.nameLength("abcd")).append(" ");
-        t5.println(t10.append(SwitchString.nameLength("zz")).toString());
+        t5.println(SwitchString.nameLength("") + " " + SwitchString.nameLength("ab") + " " + SwitchString.nameLength("abc") + " " + SwitchString.nameLength("abcd") + " " + SwitchString.nameLength("zz"));
         java.io.PrintStream t11 = System.out;
-        StringBuilder t12 = new StringBuilder();
-        StringBuilder t13 = t12.append(SwitchString.pick("x")).append(" ");
-        StringBuilder t14 = t13.append(SwitchString.pick("y")).append(" ");
-        t11.println(t14.append(SwitchString.pick("z")).toString());
+        t11.println(SwitchString.pick("x") + " " + SwitchString.pick("y") + " " + SwitchString.pick("z"));
         return;
     }
 }
