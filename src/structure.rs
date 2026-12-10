@@ -1,15 +1,18 @@
 //! CFG -> Region. This module builds `If`, `Switch`, natural loops
 //! (`While`/`DoWhile`/`Infinite`), structured escapes E (labeled
-//! `break`/`continue`) and the `Try` boundary of a handler group. Copying D and
-//! dispatcher S own later tickets; a shape this pass cannot close is rejected
-//! explicitly instead of being lowered to wrong code.
+//! `break`/`continue`) and the `Try` boundary of a handler group. When a shape
+//! cannot close, bounded copy D retries first; if that fails, a whole-method
+//! dispatcher S is the last compilable fallback (handler methods reject it).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::{self, NaturalLoop};
-use crate::diag::{DiagCode, DiagError, FallbackLevel, Stage, StructureStats};
+use crate::diag::{
+    Budget, BudgetCursor, DiagCode, DiagError, FallbackLevel, Stage, StructureStats,
+};
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::region::{CatchClause, CatchKinds, LoopKind};
+use crate::ir::value::{ValueArena, ValueId};
 use crate::ir::{LabelId, Region, RegionArena, RegionId};
 use crate::model::ClassRef;
 
@@ -17,9 +20,198 @@ use crate::model::ClassRef;
 pub(crate) struct StructureOutput {
     pub arena: RegionArena,
     pub stats: StructureStats,
+    /// The graph after any bounded-copy (D) rounds.
+    pub cfg: Cfg,
+    pub values: ValueArena,
+    /// Warnings produced by a fallback (budget, copy rejection).
+    pub diags: Vec<DiagError>,
 }
 
+/// Structure failure plus the fallback warnings that explain it. A method-level
+/// placeholder keeps the reason code alongside the consequence code
+/// (`StructDispatchUnsound`), as ADR 0005 requires.
+#[derive(Clone, Debug)]
+pub(crate) struct StructureFailure {
+    pub error: DiagError,
+    pub diags: Vec<DiagError>,
+    pub stats: StructureStats,
+}
+
+impl StructureFailure {
+    fn new(error: DiagError) -> Self {
+        Self {
+            error,
+            diags: Vec::new(),
+            stats: StructureStats::default(),
+        }
+    }
+}
+
+/// Test/helper entry point: no fallback budgets beyond the defaults.
+#[allow(dead_code)]
 pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
+    structure_with(cfg, &ValueArena::default(), &Budget::default(), &[])
+        .map_err(|failure| failure.error)
+}
+
+/// Structure with the full E/D/S ladder:
+///
+/// 1. outside-in structuring (E is part of it);
+/// 2. on failure, bounded copy rounds (`analysis::split`) up to
+///    `max_split_rounds` / `max_copy_blocks`;
+/// 3. whole-method dispatcher, guarded by `handlers.is_empty()`;
+/// 4. otherwise the caller emits a placeholder with `StructDispatchUnsound`.
+pub(crate) fn structure_with(
+    cfg: &Cfg,
+    values: &ValueArena,
+    budget: &Budget,
+    extra_uses: &[ValueId],
+) -> Result<StructureOutput, Box<StructureFailure>> {
+    if cfg.blocks.len() > budget.max_blocks_per_method {
+        return Err(Box::new(StructureFailure::new(DiagError::new(
+            Stage::Structure,
+            DiagCode::MethodTooLarge,
+            format!(
+                "{} blocks exceeds max_blocks_per_method {}",
+                cfg.blocks.len(),
+                budget.max_blocks_per_method
+            ),
+        ))));
+    }
+
+    // Budget n is frozen at the method entry: D clones only consume work,
+    // they never raise the visit/work ceiling.
+    let entry_blocks = cfg.blocks.len();
+    let mut working_cfg = cfg.clone();
+    let mut working_values = values.clone();
+    let mut reasons: BTreeMap<DiagCode, u32> = BTreeMap::new();
+    let mut copied_blocks = 0u32;
+    let mut split_work = 0usize;
+    let mut cloned_pcs: BTreeSet<u32> = BTreeSet::new();
+    let rejected_pcs: BTreeSet<u32> = BTreeSet::new();
+    let mut rounds = 0u32;
+
+    loop {
+        match structure_once(&working_cfg, budget, entry_blocks, split_work) {
+            Ok(mut once) => {
+                let level = if copied_blocks > 0 {
+                    FallbackLevel::Duplication
+                } else {
+                    FallbackLevel::None
+                };
+                once.stats.copied_blocks = copied_blocks;
+                once.stats.fallback_level = level;
+                once.stats.reasons = sorted_reasons(&reasons);
+                return Ok(StructureOutput {
+                    arena: once.arena,
+                    stats: once.stats,
+                    cfg: working_cfg,
+                    values: working_values,
+                    diags: reason_diags(&reasons),
+                });
+            }
+            Err(error) => {
+                if error.code == DiagCode::TryOverlap {
+                    return Err(Box::new(StructureFailure {
+                        error,
+                        diags: reason_diags(&reasons),
+                        stats: StructureStats::default(),
+                    }));
+                }
+                if is_budget_code(error.code) {
+                    add_reason(&mut reasons, error.code);
+                    break;
+                }
+                if rounds >= budget.max_split_rounds
+                    || copied_blocks as usize >= budget.max_copy_blocks
+                {
+                    add_reason(&mut reasons, DiagCode::CopyBudgetExceeded);
+                    break;
+                }
+                match split_round(
+                    &working_cfg,
+                    &working_values,
+                    budget,
+                    extra_uses,
+                    &cloned_pcs,
+                    &rejected_pcs,
+                    copied_blocks,
+                    entry_blocks,
+                    split_work,
+                ) {
+                    SplitRound::Applied { outcome, start_pc } => {
+                        working_cfg = outcome.cfg;
+                        working_values = outcome.values;
+                        cloned_pcs.insert(start_pc);
+                        copied_blocks = copied_blocks.saturating_add(1);
+                        split_work = split_work.saturating_add(2);
+                        rounds = rounds.saturating_add(1);
+                    }
+                    SplitRound::Rejected => {
+                        add_reason(&mut reasons, DiagCode::CopyRejected);
+                        break;
+                    }
+                    SplitRound::Budget => {
+                        add_reason(&mut reasons, DiagCode::CopyBudgetExceeded);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !working_cfg.handlers.is_empty() {
+        let mut failure = StructureFailure::new(DiagError::new(
+            Stage::Structure,
+            DiagCode::StructDispatchUnsound,
+            "method needs a whole-method dispatcher but has exception handlers",
+        ));
+        failure.diags = reason_diags(&reasons);
+        failure.stats.copied_blocks = copied_blocks;
+        failure.stats.fallback_level = FallbackLevel::Dispatcher;
+        failure.stats.reasons = sorted_reasons(&reasons);
+        return Err(Box::new(failure));
+    }
+
+    match build_dispatcher(&working_cfg) {
+        Ok(arena) => {
+            let sorted = sorted_reasons(&reasons);
+            Ok(StructureOutput {
+                stats: StructureStats {
+                    blocks: working_cfg.blocks.len().saturating_sub(2) as u32,
+                    regions: arena.regions.len() as u32,
+                    labels: arena.labels.next,
+                    escape_edges: 0,
+                    copied_blocks,
+                    dispatchers: 1,
+                    fallback_level: FallbackLevel::Dispatcher,
+                    reasons: sorted,
+                },
+                arena,
+                cfg: working_cfg,
+                values: working_values,
+                diags: reason_diags(&reasons),
+            })
+        }
+        Err(error) => Err(Box::new(StructureFailure {
+            error,
+            diags: reason_diags(&reasons),
+            stats: StructureStats {
+                copied_blocks,
+                fallback_level: FallbackLevel::Dispatcher,
+                reasons: sorted_reasons(&reasons),
+                ..StructureStats::default()
+            },
+        })),
+    }
+}
+
+fn structure_once(
+    cfg: &Cfg,
+    budget: &Budget,
+    entry_blocks: usize,
+    charged_work: usize,
+) -> Result<StructureOutput, DiagError> {
     let first = match cfg.block(cfg.entry).map(|block| &block.term) {
         Some(Term::Goto(target)) => *target,
         _ => {
@@ -51,6 +243,8 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
             .push(index);
     }
     let group_count = groups.len();
+    let mut cursor = budget.cursor(entry_blocks);
+    cursor.work_left = cursor.work_left.saturating_sub(charged_work);
     let mut structurer = Structurer {
         cfg,
         postdom: &postdom,
@@ -65,6 +259,9 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
         groups,
         groups_by_pc,
         group_built: vec![false; group_count],
+        max_depth: budget.max_struct_depth,
+        depth: 0,
+        cursor,
     };
     let ctx = Ctx::root(root_scope);
     structurer.region(first, &ctx)?;
@@ -81,7 +278,197 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
     Ok(StructureOutput {
         arena: structurer.arena,
         stats,
+        cfg: cfg.clone(),
+        values: ValueArena::default(),
+        diags: Vec::new(),
     })
+}
+
+enum SplitRound {
+    Applied {
+        outcome: analysis::SplitOutcome,
+        start_pc: u32,
+    },
+    Rejected,
+    Budget,
+}
+
+/// One D round: collect deterministic candidates from the current graph, try
+/// each split on a copy once, and keep the first that lets `structure_once`
+/// close. If none close, keep the first legal split so the next round can
+/// combine copies. The same block (`start_pc`) is never cloned twice.
+#[allow(clippy::too_many_arguments)]
+fn split_round(
+    cfg: &Cfg,
+    values: &ValueArena,
+    budget: &Budget,
+    extra_uses: &[ValueId],
+    cloned_pcs: &BTreeSet<u32>,
+    rejected_pcs: &BTreeSet<u32>,
+    copied_blocks: u32,
+    entry_blocks: usize,
+    split_work: usize,
+) -> SplitRound {
+    if copied_blocks as usize >= budget.max_copy_blocks {
+        return SplitRound::Budget;
+    }
+    if budget.max_split_rounds == 0 {
+        return SplitRound::Budget;
+    }
+    let mut targets: Vec<BlockId> = cfg
+        .blocks
+        .iter()
+        .filter(|block| {
+            block.id != cfg.entry
+                && block.id != cfg.exit
+                && !block.pred.is_empty()
+                && !cloned_pcs.contains(&block.start_pc)
+                && !rejected_pcs.contains(&block.start_pc)
+        })
+        .map(|block| block.id)
+        .collect();
+    targets.sort_by_key(|block| {
+        (
+            cfg.block(*block)
+                .map(|block| block.start_pc)
+                .unwrap_or(u32::MAX),
+            block.0,
+        )
+    });
+    let mut requests = Vec::new();
+    for target in targets {
+        let mut preds: Vec<BlockId> = cfg
+            .block(target)
+            .map(|block| block.pred.iter().copied().collect())
+            .unwrap_or_default();
+        preds.sort_by_key(|block| {
+            (
+                cfg.block(*block)
+                    .map(|block| block.start_pc)
+                    .unwrap_or(u32::MAX),
+                block.0,
+            )
+        });
+        for from in preds {
+            requests.push(analysis::SplitRequest { target, from });
+        }
+    }
+    if requests.is_empty() {
+        return SplitRound::Rejected;
+    }
+    let mut fallback: Option<(analysis::SplitOutcome, u32)> = None;
+    let mut tested = 0usize;
+    for request in requests {
+        if tested >= 64 || copied_blocks as usize + tested >= budget.max_copy_blocks {
+            break;
+        }
+        let start_pc = cfg
+            .block(request.target)
+            .map(|block| block.start_pc)
+            .unwrap_or(0);
+        match analysis::split(cfg, values, request, extra_uses) {
+            Ok(outcome) => {
+                tested = tested.saturating_add(1);
+                if structure_once(
+                    &outcome.cfg,
+                    budget,
+                    entry_blocks,
+                    split_work.saturating_add(2),
+                )
+                .is_ok()
+                {
+                    return SplitRound::Applied { outcome, start_pc };
+                }
+                if fallback.is_none() {
+                    fallback = Some((outcome, start_pc));
+                }
+            }
+            Err(analysis::SplitReject::NonPhiSlot) => return SplitRound::Rejected,
+            Err(analysis::SplitReject::MissingEdge | analysis::SplitReject::Filtered) => {}
+        }
+    }
+    match fallback {
+        Some((outcome, start_pc)) => SplitRound::Applied { outcome, start_pc },
+        None => SplitRound::Rejected,
+    }
+}
+
+fn build_dispatcher(cfg: &Cfg) -> Result<RegionArena, DiagError> {
+    if !cfg.handlers.is_empty() {
+        return Err(DiagError::new(
+            Stage::Structure,
+            DiagCode::StructDispatchUnsound,
+            "a whole-method dispatcher would drop the exception table",
+        ));
+    }
+    let first = match cfg.block(cfg.entry).map(|block| &block.term) {
+        Some(Term::Goto(target)) => *target,
+        _ => {
+            return Err(DiagError::new(
+                Stage::Structure,
+                DiagCode::UnsupportedBytecode,
+                "entry block does not jump to the method body",
+            ))
+        }
+    };
+    let mut blocks: Vec<BlockId> = analysis::reachable(cfg, first)
+        .into_iter()
+        .filter(|block| *block != cfg.entry && *block != cfg.exit)
+        .collect();
+    blocks.sort_by_key(|block| {
+        (
+            cfg.block(*block)
+                .map(|block| block.start_pc)
+                .unwrap_or(u32::MAX),
+            block.0,
+        )
+    });
+    let mut arena = RegionArena::default();
+    let mut leaves = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        leaves.push(arena.push(Region::Block(block)));
+    }
+    arena.push(Region::Dispatch {
+        entry: first,
+        blocks: leaves,
+    });
+    Ok(arena)
+}
+
+fn is_budget_code(code: DiagCode) -> bool {
+    matches!(
+        code,
+        DiagCode::StructDepthExceeded
+            | DiagCode::StructVisitExceeded
+            | DiagCode::StructWorkExceeded
+    )
+}
+
+fn add_reason(reasons: &mut BTreeMap<DiagCode, u32>, code: DiagCode) {
+    let count = reasons.entry(code).or_insert(0);
+    *count = count.saturating_add(1);
+}
+
+fn sorted_reasons(reasons: &BTreeMap<DiagCode, u32>) -> Vec<(DiagCode, u32)> {
+    let mut out: Vec<(DiagCode, u32)> = reasons
+        .iter()
+        .map(|(code, count)| (*code, *count))
+        .collect();
+    out.sort_by_key(|(code, _)| code.as_str());
+    out
+}
+
+fn reason_diags(reasons: &BTreeMap<DiagCode, u32>) -> Vec<DiagError> {
+    sorted_reasons(reasons)
+        .into_iter()
+        .map(|(code, count)| {
+            DiagError::new(
+                Stage::Structure,
+                code,
+                format!("structure fallback triggered {count} time(s)"),
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,9 +546,37 @@ struct Structurer<'a> {
     groups: Vec<HandlerGroup>,
     groups_by_pc: BTreeMap<u32, Vec<usize>>,
     group_built: Vec<bool>,
+    max_depth: usize,
+    depth: usize,
+    cursor: BudgetCursor,
 }
 
 impl<'a> Structurer<'a> {
+    fn charge_visit(&mut self) -> Result<(), DiagError> {
+        if self.cursor.visits_left == 0 {
+            return Err(DiagError::new(
+                Stage::Structure,
+                DiagCode::StructVisitExceeded,
+                "region visit budget exhausted",
+            ));
+        }
+        self.cursor.visits_left -= 1;
+        Ok(())
+    }
+
+    fn charge_work(&mut self, amount: usize) -> Result<(), DiagError> {
+        if self.cursor.work_left < amount {
+            self.cursor.work_left = 0;
+            return Err(DiagError::new(
+                Stage::Structure,
+                DiagCode::StructWorkExceeded,
+                "structure work budget exhausted",
+            ));
+        }
+        self.cursor.work_left -= amount;
+        Ok(())
+    }
+
     fn new_key(&mut self) -> usize {
         let key = self.next_key;
         self.next_key = self.next_key.saturating_add(1);
@@ -186,9 +601,25 @@ impl<'a> Structurer<'a> {
     }
 
     fn region(&mut self, entry: BlockId, ctx: &Ctx) -> Result<RegionId, DiagError> {
+        self.charge_visit()?;
+        if self.depth >= self.max_depth {
+            return Err(DiagError::new(
+                Stage::Structure,
+                DiagCode::StructDepthExceeded,
+                format!("region depth exceeds max_struct_depth {}", self.max_depth),
+            ));
+        }
+        self.depth = self.depth.saturating_add(1);
+        let result = self.region_inner(entry, ctx);
+        self.depth = self.depth.saturating_sub(1);
+        result
+    }
+
+    fn region_inner(&mut self, entry: BlockId, ctx: &Ctx) -> Result<RegionId, DiagError> {
         let mut elems = Vec::new();
         let mut current = entry;
         loop {
+            self.charge_work(1)?;
             if Some(current) == ctx.stop || current == self.cfg.exit {
                 break;
             }
@@ -2008,10 +2439,9 @@ mod tests {
     }
 
     #[test]
-    fn switch_target_beyond_follow_is_rejected_not_rewritten_as_if_chain() {
-        // The case body jumps past the enclosing if's follow: only D/S can
-        // express that edge (#37), so `structure` must reject it instead of
-        // inventing an if-chain.
+    fn switch_target_beyond_follow_is_repaired_by_bounded_copy() {
+        // The case body jumps past the enclosing if's follow. D clones the
+        // join that caused the double entry instead of inventing an if-chain.
         let blocks = vec![
             block(0, Term::Goto(BlockId(1))),
             block(1, branch(2, 4)),
@@ -2022,14 +2452,174 @@ mod tests {
             block(6, Term::Goto(BlockId(5))),
         ];
         let cfg = Cfg::new(blocks, Vec::new(), BlockId(0), BlockId(3));
-        let error = structure(&cfg).expect_err("unclosable switch target");
-        assert_eq!(error.code, DiagCode::UnsupportedBytecode);
-        assert_eq!(error.stage, Stage::Structure);
-        assert!(
-            error.message.contains("D/S boundary"),
-            "the rejection must name the D/S boundary it hands off to: {}",
-            error.message
+        let output = structure(&cfg).expect("D repairs the switch boundary");
+        assert_eq!(output.stats.fallback_level, FallbackLevel::Duplication);
+        assert_eq!(output.stats.copied_blocks, 1);
+        assert_eq!(output.stats.dispatchers, 0);
+    }
+
+    #[test]
+    fn zero_struct_depth_falls_back_to_a_dispatcher() {
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1))),
+                block(1, branch(2, 3)),
+                block(2, Term::Return(None)),
+                block(3, Term::Return(None)),
+                block(4, Term::Return(None)),
+            ],
+            Vec::new(),
+            BlockId(0),
+            BlockId(4),
         );
+        let budget = Budget {
+            max_struct_depth: 0,
+            ..Budget::default()
+        };
+        let output = structure_with(&cfg, &ValueArena::default(), &budget, &[])
+            .expect("handler-free dispatcher");
+        assert_eq!(output.stats.fallback_level, FallbackLevel::Dispatcher);
+        assert_eq!(output.stats.dispatchers, 1);
+        assert_eq!(
+            output.stats.reasons,
+            vec![(DiagCode::StructDepthExceeded, 1)]
+        );
+        assert!(matches!(
+            output.arena.regions.last(),
+            Some(Region::Dispatch { .. })
+        ));
+        let codes: Vec<DiagCode> = output.diags.iter().map(|diag| diag.code).collect();
+        assert_eq!(codes, vec![DiagCode::StructDepthExceeded]);
+    }
+
+    #[test]
+    fn zero_struct_depth_with_handlers_is_unsound() {
+        use crate::ir::cfg::{CatchKind, ExceptionRange};
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1))),
+                block(1, Term::Return(None)),
+                block(2, Term::Return(None)),
+                block(3, Term::Return(None)),
+            ],
+            vec![ExceptionRange {
+                start_pc: 1,
+                end_pc: 2,
+                handler: BlockId(2),
+                catch: CatchKind {
+                    class: Some(ClassRef::new("java/lang/RuntimeException")),
+                },
+            }],
+            BlockId(0),
+            BlockId(3),
+        );
+        let budget = Budget {
+            max_struct_depth: 0,
+            ..Budget::default()
+        };
+        let failure = structure_with(&cfg, &ValueArena::default(), &budget, &[])
+            .expect_err("dispatcher must not drop handlers");
+        assert_eq!(failure.error.code, DiagCode::StructDispatchUnsound);
+        assert_eq!(failure.error.stage, Stage::Structure);
+        let codes: Vec<DiagCode> = failure.diags.iter().map(|diag| diag.code).collect();
+        assert_eq!(codes, vec![DiagCode::StructDepthExceeded]);
+    }
+
+    #[test]
+    fn block_hard_limit_is_method_too_large() {
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1))),
+                block(1, branch(2, 3)),
+                block(2, Term::Return(None)),
+                block(3, Term::Return(None)),
+                block(4, Term::Return(None)),
+            ],
+            Vec::new(),
+            BlockId(0),
+            BlockId(4),
+        );
+        let budget = Budget {
+            max_blocks_per_method: 4,
+            ..Budget::default()
+        };
+        let failure =
+            structure_with(&cfg, &ValueArena::default(), &budget, &[]).expect_err("hard limit");
+        assert_eq!(failure.error.code, DiagCode::MethodTooLarge);
+    }
+
+    #[test]
+    fn visit_and_work_exhaustion_fall_back_with_their_reason() {
+        let cfg = Cfg::new(
+            vec![
+                block(0, Term::Goto(BlockId(1))),
+                block(1, Term::Return(None)),
+                block(2, Term::Return(None)),
+            ],
+            Vec::new(),
+            BlockId(0),
+            BlockId(2),
+        );
+        let no_visits = Budget {
+            visit_base: 0,
+            visit_per_block: 0,
+            ..Budget::default()
+        };
+        let output = structure_with(&cfg, &ValueArena::default(), &no_visits, &[])
+            .expect("dispatcher after visit exhaustion");
+        assert_eq!(
+            output.stats.reasons,
+            vec![(DiagCode::StructVisitExceeded, 1)]
+        );
+
+        let no_work = Budget {
+            work_base: 0,
+            work_per_block: 0,
+            ..Budget::default()
+        };
+        let output = structure_with(&cfg, &ValueArena::default(), &no_work, &[])
+            .expect("dispatcher after work exhaustion");
+        assert_eq!(
+            output.stats.reasons,
+            vec![(DiagCode::StructWorkExceeded, 1)]
+        );
+    }
+
+    #[test]
+    fn non_phi_slot_rejects_copy_and_falls_back_to_dispatcher() {
+        use crate::ir::table::TypeTable;
+        use crate::ir::value::{EffectMask, Value, ValueOp};
+        let mut blocks = vec![
+            block(0, Term::Goto(BlockId(1))),
+            block(1, branch(2, 4)),
+            block(2, switch(0, &[(0, 6)], 4)),
+            block(3, Term::Return(None)),
+            block(4, Term::Goto(BlockId(5))),
+            block(5, Term::Return(None)),
+            block(6, Term::Goto(BlockId(5))),
+        ];
+        let mut types = TypeTable::default();
+        let ty = types.add_resolved(crate::model::TypeRef::int());
+        let mut values = ValueArena::default();
+        let condition = values.push(Value {
+            op: ValueOp::Const(crate::model::Constant::Int(0)),
+            args: smallvec::SmallVec::new(),
+            ty,
+            bci: 1,
+            def_block: BlockId(1),
+            effects: EffectMask::PURE,
+        });
+        blocks[2].stack_in = vec![condition];
+        let cfg = Cfg::new(blocks, Vec::new(), BlockId(0), BlockId(3));
+        let output = structure_with(&cfg, &values, &Budget::default(), &[])
+            .expect("dispatcher after rejected copy");
+        assert_eq!(output.stats.fallback_level, FallbackLevel::Dispatcher);
+        assert_eq!(output.stats.reasons, vec![(DiagCode::CopyRejected, 1)]);
+        assert_eq!(output.stats.copied_blocks, 0);
+        assert!(output
+            .diags
+            .iter()
+            .any(|diag| diag.code == DiagCode::CopyRejected));
     }
 
     #[test]

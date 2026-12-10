@@ -53,6 +53,7 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         }
     }
 
+    hoist_constructor_dispatchers(class);
     recover_instance_inits(class);
     repair_final_fields(class, diags);
     if simple_enum {
@@ -72,6 +73,172 @@ fn has_ctor_call(root: &Stmt) -> bool {
     match root {
         Stmt::Seq(stmts) => matches!(stmts.first(), Some(Stmt::CtorCall { .. })),
         Stmt::CtorCall { .. } => true,
+        _ => false,
+    }
+}
+
+/// A whole-method dispatcher in a constructor hides the entry block's field
+/// stores inside `switch (state)`. When the entry state is never re-entered,
+/// those leading stores execute exactly once, so lift them in front of the
+/// state machine where `recover_instance_inits`/`repair_final_fields` can see
+/// them. This only affects forced fallbacks (`--struct-limit`), never normal
+/// constructor output.
+fn hoist_constructor_dispatchers(class: &mut ClassDecl) {
+    for method in &mut class.methods {
+        if !is_ctor(method) || method.stub.is_some() {
+            continue;
+        }
+        let Some(body) = method.body.as_mut() else {
+            continue;
+        };
+        hoist_constructor_dispatcher(body);
+    }
+}
+
+fn hoist_constructor_dispatcher(body: &mut crate::ir::body::Body) {
+    let vars = body.vars.clone();
+    let Stmt::Seq(stmts) = &mut body.root else {
+        return;
+    };
+    let Some(while_index) = stmts.iter().position(|stmt| {
+        matches!(
+            stmt,
+            Stmt::While { body, .. } if matches!(&**body, Stmt::Switch { .. })
+        )
+    }) else {
+        return;
+    };
+    let state = {
+        let Stmt::While { body, .. } = &stmts[while_index] else {
+            return;
+        };
+        let Stmt::Switch {
+            selector:
+                Expr {
+                    kind: ExprKind::Local(state),
+                    ..
+                },
+            ..
+        } = &**body
+        else {
+            return;
+        };
+        *state
+    };
+    if !vars.get(state).is_some_and(|info| info.synthetic) {
+        return;
+    }
+    let Some(initial) = stmts[..while_index].iter().find_map(|stmt| match stmt {
+        Stmt::VarDecl {
+            local,
+            init:
+                Some(Expr {
+                    kind: ExprKind::Const(Constant::Int(value)),
+                    ..
+                }),
+            ..
+        } if *local == state => Some(*value),
+        _ => None,
+    }) else {
+        return;
+    };
+    let hoisted = {
+        let Stmt::While { body, .. } = &mut stmts[while_index] else {
+            return;
+        };
+        let Stmt::Switch { cases, .. } = &mut **body else {
+            return;
+        };
+        if cases.iter().any(|case| {
+            case.body
+                .iter()
+                .any(|stmt| assigns_state(stmt, state, initial))
+        }) {
+            return;
+        }
+        let Some(case) = cases.iter_mut().find(|case| case.keys.contains(&initial)) else {
+            return;
+        };
+        let split = case
+            .body
+            .iter()
+            .enumerate()
+            .position(|(index, _)| dispatch_terminator(&case.body[index..], state))
+            .unwrap_or(case.body.len());
+        case.body.drain(..split).collect::<Vec<_>>()
+    };
+    if !hoisted.is_empty() {
+        stmts.splice(while_index..while_index, hoisted);
+    }
+}
+
+/// The trailing part of an entry case is its state transition or terminator;
+/// everything before it is the original entry block's ordinary work.
+fn dispatch_terminator(body: &[Stmt], state: LocalId) -> bool {
+    match body.first() {
+        Some(Stmt::If { .. } | Stmt::Switch { .. } | Stmt::Return(_) | Stmt::Throw(_)) => true,
+        Some(Stmt::Assign {
+            target: LValue::Local(local),
+            ..
+        }) => *local == state && matches!(body.get(1), Some(Stmt::Continue(_))),
+        Some(Stmt::Continue(_)) => true,
+        _ => false,
+    }
+}
+
+fn assigns_state(stmt: &Stmt, state: LocalId, initial: i32) -> bool {
+    match stmt {
+        Stmt::Assign {
+            target: LValue::Local(local),
+            value:
+                Expr {
+                    kind: ExprKind::Const(Constant::Int(value)),
+                    ..
+                },
+            ..
+        } => *local == state && *value == initial,
+        Stmt::Seq(stmts) => stmts.iter().any(|stmt| assigns_state(stmt, state, initial)),
+        Stmt::If { then_, else_, .. } => {
+            assigns_state(then_, state, initial)
+                || else_
+                    .as_ref()
+                    .is_some_and(|else_| assigns_state(else_, state, initial))
+        }
+        Stmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| {
+                case.body
+                    .iter()
+                    .any(|stmt| assigns_state(stmt, state, initial))
+            }) || default
+                .as_ref()
+                .is_some_and(|default| assigns_state(default, state, initial))
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. } => assigns_state(body, state, initial),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            init.iter()
+                .chain(update.iter())
+                .any(|stmt| assigns_state(stmt, state, initial))
+                || assigns_state(body, state, initial)
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            assigns_state(body, state, initial)
+                || catches
+                    .iter()
+                    .any(|clause| assigns_state(&clause.body, state, initial))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|finally_| assigns_state(finally_, state, initial))
+        }
         _ => false,
     }
 }

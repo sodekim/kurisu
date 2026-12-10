@@ -72,6 +72,14 @@ pub(crate) enum Region {
         catches: Vec<CatchClause>,
         finally_: Option<RegionId>,
     },
+    /// Whole-region fallback (ADR 0003): a state machine over blocks that
+    /// outside-in structuring could not close. `blocks` are `Region::Block`
+    /// leaves in state order; `entry` is one of them. `convert` lowers this to
+    /// `while (true) { switch (state) { ... } }` with existing `Stmt`s.
+    Dispatch {
+        entry: BlockId,
+        blocks: Vec<RegionId>,
+    },
     Labeled {
         label: LabelId,
         body: RegionId,
@@ -127,6 +135,7 @@ impl RegionArena {
             Region::Switch { header, .. } => Some(*header),
             Region::Loop { header, .. } => Some(*header),
             Region::Try { body, .. } => self.entry(*body),
+            Region::Dispatch { entry, .. } => Some(*entry),
             Region::Labeled { body, .. } => self.entry(*body),
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => None,
         }
@@ -256,6 +265,9 @@ impl RegionArena {
                 }
             }
             Region::Labeled { body, .. } => self.collect_exits(cfg, *body, exits)?,
+            // A dispatcher's state graph is internal; it never falls out into
+            // the surrounding region.
+            Region::Dispatch { .. } => {}
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {}
         }
         Ok(())

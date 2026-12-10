@@ -789,6 +789,15 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
                 }
             }
         }
+        Region::Dispatch { entry, blocks } => {
+            let _ = writeln!(out, "{indent}dispatch entry=b{}", entry.0);
+            for (index, region) in blocks.iter().enumerate() {
+                let _ = writeln!(out, "{indent} state {index}:");
+                if let Some(region) = arena.get(*region) {
+                    dump_region_node(out, arena, region, depth + 1);
+                }
+            }
+        }
         Region::Break(label) => {
             let _ = match label {
                 Some(label) => writeln!(out, "{indent}break lbl{}", label.0),

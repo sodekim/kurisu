@@ -307,3 +307,50 @@ main = "demo.SyncLoopReturn"
 stdout = "java/SyncLoopReturn/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "StructLimitFree"
+kind = "semantic"
+src = "java/IfElse/IfElse.java"
+main = "demo.IfElse"
+stdout = "java/IfElse/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "DispatchUnsound"
+kind = "reject"
+src = "java/TryCatch/TryCatch.java"
+main = "demo.TryCatch"
+exit = 4
+code = "StructDispatchUnsound"
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "MethodTooLarge"
+kind = "reject"
+src = "java/MethodTooLarge/MethodTooLarge.java"
+main = "demo.MethodTooLarge"
+exit = 4
+code = "MethodTooLarge"
+
+[[case]]
+name = "StructLimitSwitch"
+kind = "semantic"
+src = "java/SwitchInt/SwitchInt.java"
+main = "demo.SwitchInt"
+stdout = "java/SwitchInt/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "StructLimitFields"
+kind = "semantic"
+src = "java/FieldInitFinal/FieldInitFinal.java"
+main = "demo.FieldInitFinal"
+stdout = "java/FieldInitFinal/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]
