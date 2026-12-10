@@ -12,7 +12,8 @@ use crate::ir::value::{CtorTarget, LocalId, MethodRefForm};
 use crate::model::signature;
 use crate::model::Ctx;
 use crate::model::{
-    format_constant, AccessFlags, BinOpKind, ClassRef, MethodDescriptor, TypeRef, UnOpKind,
+    format_constant, AccessFlags, BinOpKind, ClassRef, Constant, MethodDescriptor, TypeRef,
+    UnOpKind,
 };
 
 pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {
@@ -655,7 +656,8 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
             if method.info.flags.contains(AccessFlags::VARARGS)
                 && index + 1 == method.info.desc.params.len()
             {
-                text = format!("{}... {name}", table.type_name(param));
+                let element = param.element_type().unwrap_or_else(|| param.clone());
+                text = format!("{}... {name}", table.type_name(&element));
             }
             params.push(text);
         }
@@ -844,7 +846,7 @@ fn render_stmt(
             out.push(line);
             Ok(())
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, op, value } => {
             let target = lvalue_text(
                 target,
                 body,
@@ -865,7 +867,8 @@ fn render_stmt(
                 diags,
                 method_index,
             )?;
-            out.push(format!("{pad}{target} = {};", init_expr(&value, &pad)));
+            let value = init_expr(&value, &pad);
+            out.push(format!("{pad}{};", assign_text(&target, *op, &value)));
             Ok(())
         }
         Stmt::CtorCall { target, args } => {
@@ -1291,6 +1294,30 @@ fn label_name(label: crate::ir::region::LabelId) -> String {
     format!("L{}", label.0)
 }
 
+fn array_base_rank(ty: &TypeRef) -> (&TypeRef, u8) {
+    let mut base = ty;
+    let mut rank = 0u8;
+    while let TypeRef::Array(inner, dimensions) = base {
+        rank = rank.saturating_add(*dimensions);
+        base = inner;
+    }
+    (base, rank)
+}
+
+fn assign_text(target: &str, op: Option<BinOpKind>, value: &str) -> String {
+    let Some(op) = op else {
+        return format!("{target} = {value}");
+    };
+    if matches!(value, "1" | "1L") {
+        match op {
+            BinOpKind::Add => return format!("{target}++"),
+            BinOpKind::Sub => return format!("{target}--"),
+            _ => {}
+        }
+    }
+    format!("{target} {}= {value}", op.symbol())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn for_clause_text(
     stmt: &Stmt,
@@ -1322,7 +1349,7 @@ fn for_clause_text(
             }
             Ok(text)
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, op, value } => {
             let target = lvalue_text(
                 target,
                 body,
@@ -1343,7 +1370,7 @@ fn for_clause_text(
                 diags,
                 method_index,
             )?;
-            Ok(format!("{target} = {value}"))
+            Ok(assign_text(&target, *op, &value))
         }
         Stmt::Expr(expr) => expr_text(
             expr,
@@ -1492,11 +1519,21 @@ fn expr_text(
     vars: Option<&VarTable>,
     captures: Option<&CaptureMap<'_>>,
     table: &NameTable,
-    _expected: &TypeRef,
+    expected: &TypeRef,
     min_precedence: u8,
     diags: &mut Vec<DiagError>,
     method_index: Option<usize>,
 ) -> Result<String, DiagError> {
+    if matches!(expected, TypeRef::Primitive(crate::model::Primitive::Char)) {
+        if let ExprKind::Const(Constant::Int(value)) = &expr.kind {
+            if (0..=0xffff).contains(value) {
+                let text = char::from_u32(*value as u32)
+                    .and_then(|value| format_constant(&Constant::Char(value)))
+                    .unwrap_or_else(|| format!("'\\u{value:04x}'"));
+                return Ok(text);
+            }
+        }
+    }
     let (text, precedence) =
         expr_text_inner(expr, types, vars, captures, table, diags, method_index)?;
     if precedence < min_precedence {
@@ -1621,6 +1658,11 @@ fn expr_text_inner(
                         ));
                     }
                 }
+                return Err(DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "constructor invocation is not attached to a new expression",
+                ));
             }
             if *kind == crate::ir::InvokeKind::Special && !table.is_root(owner) {
                 let rest = args[1..]
@@ -1654,12 +1696,7 @@ fn expr_text_inner(
         }
         ExprKind::New(class) => Ok((format!("new {}()", table.class_name(class)), PREC_POSTFIX)),
         ExprKind::NewArray { elem, dims } => {
-            let mut base = elem;
-            let mut rank = 0u8;
-            while let TypeRef::Array(inner, _) = base {
-                base = inner;
-                rank = rank.saturating_add(1);
-            }
+            let (base, rank) = array_base_rank(elem);
             let mut text = format!("new {}", table.type_name(base));
             for dim in dims {
                 text.push('[');
@@ -1670,6 +1707,21 @@ fn expr_text_inner(
                 text.push_str("[]");
             }
             Ok((text, PREC_POSTFIX))
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            let (base, _) = array_base_rank(elem);
+            let values = values
+                .iter()
+                .map(|value| child(value, PREC_TERNARY, diags))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((
+                format!(
+                    "new {}[] {{ {} }}",
+                    table.type_name(base),
+                    values.join(", ")
+                ),
+                PREC_POSTFIX,
+            ))
         }
         ExprKind::Cast { value, to } => {
             let value = child(value, PREC_UNARY, diags)?;

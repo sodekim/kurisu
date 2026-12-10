@@ -147,6 +147,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
             .map(|pass| (pass.name(), PassStats::default()))
             .collect(),
     };
+    let dump_after = opts.dump.and_then(|request| request.after);
 
     for (index, method) in class.methods.iter().enumerate() {
         if &*method.name == "$deserializeLambda$" {
@@ -257,7 +258,8 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             types::coarse(&mut body, &method.desc, &opts.budget),
                             &mut collected,
                         );
-                        let (report, pass_diags) = passes::pipeline(&mut body, &class);
+                        let (report, pass_diags, after_body) =
+                            passes::pipeline(&mut body, &class, dump_after);
                         merge_passes(&mut pass_report, &report);
                         collect_stage_diags(index, pass_diags, &mut collected);
                         collect_stage_diags(
@@ -272,7 +274,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                             values: Some(lifted.values),
                             types: Some(lifted.types),
                             region: Some(structured.arena),
-                            body: Some(body),
+                            body: Some(after_body.unwrap_or(body)),
                         };
                     }
                     Err(error) => {
@@ -523,7 +525,7 @@ fn decompile_lambda_body(
         lifted.ctor_head.as_ref(),
     )?;
     let _ = types::coarse(&mut body, &method.desc, budget);
-    let _ = passes::pipeline(&mut body, class);
+    let _ = passes::pipeline(&mut body, class, None);
     let _ = types::fine(&mut body, &method.desc, class);
     Ok(body)
 }

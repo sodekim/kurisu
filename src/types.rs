@@ -144,7 +144,11 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
                 refine_expr(init, types);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => {
             refine_lvalue(target, types);
             refine_expr(value, types);
         }
@@ -244,6 +248,11 @@ fn refine_expr(expr: &mut Expr, types: &mut TypeTable) {
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 refine_expr(dim, types);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                refine_expr(value, types);
             }
         }
         ExprKind::Cast { value, .. } => refine_expr(value, types),
@@ -442,10 +451,14 @@ fn walk_uses_stmt(
                 walk_uses_expr(init, target, uses);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, op, value } => {
             let expected = lvalue_context(target, types, vars);
             walk_uses_expr(value, expected, uses);
-            walk_uses_lvalue(target, uses);
+            if op.is_some() {
+                walk_uses_lvalue_read(target, types, vars, uses);
+            } else {
+                walk_uses_lvalue(target, uses);
+            }
         }
         Stmt::CtorCall { args, .. } => {
             for arg in args {
@@ -513,6 +526,23 @@ fn walk_uses_stmt(
     }
 }
 
+fn walk_uses_lvalue_read(
+    target: &LValue,
+    types: &TypeTable,
+    vars: &VarTable,
+    uses: &mut BTreeMap<LocalId, UseFlags>,
+) {
+    if let LValue::Local(local) = target {
+        if let Some(info) = vars.get(*local) {
+            uses.entry(*local)
+                .or_default()
+                .record(Context::of(&types.resolved(info.ty)));
+        }
+        return;
+    }
+    walk_uses_lvalue(target, uses);
+}
+
 fn walk_uses_lvalue(target: &LValue, uses: &mut BTreeMap<LocalId, UseFlags>) {
     match target {
         // A write target is not a read; it stays in the map only so a later
@@ -539,8 +569,8 @@ fn lvalue_context(target: &LValue, types: &TypeTable, vars: &VarTable) -> Contex
         LValue::Field { desc, .. } => Context::of(desc),
         LValue::Array { array, .. } => types
             .resolved(array.ty)
-            .element()
-            .map(Context::of)
+            .element_type()
+            .map(|element| Context::of(&element))
             .unwrap_or(Context::Any),
     }
 }
@@ -581,6 +611,15 @@ fn walk_uses_expr(expr: &Expr, expected: Context, uses: &mut BTreeMap<LocalId, U
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 walk_uses_expr(dim, Context::Numeric, uses);
+            }
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            let element = elem
+                .element_type()
+                .map(|element| Context::of(&element))
+                .unwrap_or(Context::Any);
+            for value in values {
+                walk_uses_expr(value, element, uses);
             }
         }
         ExprKind::Cast { value, .. } => {
@@ -648,7 +687,11 @@ impl<'a> Walker<'a> {
                     self.expr(init, &target);
                 }
             }
-            Stmt::Assign { target, value } => {
+            Stmt::Assign {
+                target,
+                op: _,
+                value,
+            } => {
                 let expected = self.lvalue_type(target);
                 self.expr(value, &expected);
                 self.lvalue(target);
@@ -734,8 +777,7 @@ impl<'a> Walker<'a> {
             LValue::Array { array, .. } => self
                 .types
                 .resolved(array.ty)
-                .element()
-                .cloned()
+                .element_type()
                 .unwrap_or(TypeRef::Unknown),
         }
     }
@@ -803,6 +845,12 @@ impl<'a> Walker<'a> {
                 let int = TypeRef::int();
                 for dim in dims {
                     self.expr(dim, &int);
+                }
+            }
+            ExprKind::ArrayInit { elem, values } => {
+                let element = elem.element_type().unwrap_or(TypeRef::Unknown);
+                for value in values {
+                    self.expr(value, &element);
                 }
             }
             ExprKind::Cast { value, .. } => {
@@ -1184,7 +1232,11 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
                 sanitize_expr(init, diags);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => {
             sanitize_lvalue(target, diags);
             sanitize_expr(value, diags);
         }
@@ -1299,6 +1351,16 @@ fn sanitize_expr(expr: &mut Expr, diags: &mut Vec<DiagError>) {
             }
             for dim in dims {
                 sanitize_expr(dim, diags);
+            }
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            let replacement = sanitize_type(elem.clone());
+            if replacement != *elem {
+                *elem = replacement;
+                push_unknown(diags);
+            }
+            for value in values {
+                sanitize_expr(value, diags);
             }
         }
         ExprKind::Cast { value, to } => {

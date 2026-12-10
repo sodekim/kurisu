@@ -2,97 +2,65 @@ body main (java.lang.String[]) -> void access=public static
   seq
     decl x1.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
-    decl x2.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
-    decl x3.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=20
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=15
-          local x2.0  ty=java.lang.StringBuilder  bci=7
-          invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=12
-            const 1  ty=int  bci=10
-            const 1  ty=int  bci=11
-        const " "  ty=java.lang.String  bci=18
-    decl x4.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=33
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=28
-          local x3.0  ty=java.lang.StringBuilder  bci=20
-          invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=25
-            const 1  ty=int  bci=23
-            const 0  ty=int  bci=24
-        const " "  ty=java.lang.String  bci=31
-    decl x5.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=46
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=41
-          local x4.0  ty=java.lang.StringBuilder  bci=33
-          invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=38
-            const 0  ty=int  bci=36
-            const 5  ty=int  bci=37
-        const " "  ty=java.lang.String  bci=44
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=60
         local x1.0  ty=java.io.PrintStream  bci=0
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=57
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=54
-            local x5.0  ty=java.lang.StringBuilder  bci=46
-            invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=51
-              const -1  ty=int  bci=49
-              const 0  ty=int  bci=50
+        binop add  ty=java.lang.String  bci=12
+          binop add  ty=java.lang.String  bci=12
+            binop add  ty=java.lang.String  bci=12
+              binop add  ty=java.lang.String  bci=12
+                binop add  ty=java.lang.String  bci=12
+                  binop add  ty=java.lang.String  bci=12
+                    invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=12
+                      const 1  ty=int  bci=10
+                      const 1  ty=int  bci=11
+                    const " "  ty=java.lang.String  bci=18
+                  invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=25
+                    const 1  ty=int  bci=23
+                    const 0  ty=int  bci=24
+                const " "  ty=java.lang.String  bci=31
+              invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=38
+                const 0  ty=int  bci=36
+                const 5  ty=int  bci=37
+            const " "  ty=java.lang.String  bci=44
+          invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=51
+            const -1  ty=int  bci=49
+            const 0  ty=int  bci=50
     decl x6.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=63
-    decl x7.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=70
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=66
-    decl x8.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=83
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=78
-          local x7.0  ty=java.lang.StringBuilder  bci=70
-          invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=75
-            const 1  ty=int  bci=73
-            const 1  ty=int  bci=74
-        const " "  ty=java.lang.String  bci=81
-    decl x9.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=96
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=91
-          local x8.0  ty=java.lang.StringBuilder  bci=83
-          invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=88
-            const 1  ty=int  bci=86
-            const 0  ty=int  bci=87
-        const " "  ty=java.lang.String  bci=94
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=110
         local x6.0  ty=java.io.PrintStream  bci=63
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=107
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=104
-            local x9.0  ty=java.lang.StringBuilder  bci=96
-            invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=101
-              const 0  ty=int  bci=99
-              const 1  ty=int  bci=100
+        binop add  ty=java.lang.String  bci=75
+          binop add  ty=java.lang.String  bci=75
+            binop add  ty=java.lang.String  bci=75
+              binop add  ty=java.lang.String  bci=75
+                invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=75
+                  const 1  ty=int  bci=73
+                  const 1  ty=int  bci=74
+                const " "  ty=java.lang.String  bci=81
+              invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=88
+                const 1  ty=int  bci=86
+                const 0  ty=int  bci=87
+            const " "  ty=java.lang.String  bci=94
+          invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=101
+            const 0  ty=int  bci=99
+            const 1  ty=int  bci=100
     decl x10.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=113
-    decl x11.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=120
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=116
-    decl x12.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=133
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=128
-          local x11.0  ty=java.lang.StringBuilder  bci=120
-          invoke static demo.NestedIf.early(int) -> int  ty=int  bci=125
-            const 20  ty=int  bci=123
-        const " "  ty=java.lang.String  bci=131
-    decl x13.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=145
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=140
-          local x12.0  ty=java.lang.StringBuilder  bci=133
-          invoke static demo.NestedIf.early(int) -> int  ty=int  bci=137
-            const 5  ty=int  bci=136
-        const " "  ty=java.lang.String  bci=143
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=158
         local x10.0  ty=java.io.PrintStream  bci=113
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=155
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=152
-            local x13.0  ty=java.lang.StringBuilder  bci=145
-            invoke static demo.NestedIf.early(int) -> int  ty=int  bci=149
-              const -1  ty=int  bci=148
+        binop add  ty=java.lang.String  bci=125
+          binop add  ty=java.lang.String  bci=125
+            binop add  ty=java.lang.String  bci=125
+              binop add  ty=java.lang.String  bci=125
+                invoke static demo.NestedIf.early(int) -> int  ty=int  bci=125
+                  const 20  ty=int  bci=123
+                const " "  ty=java.lang.String  bci=131
+              invoke static demo.NestedIf.early(int) -> int  ty=int  bci=137
+                const 5  ty=int  bci=136
+            const " "  ty=java.lang.String  bci=143
+          invoke static demo.NestedIf.early(int) -> int  ty=int  bci=149
+            const -1  ty=int  bci=148
     return

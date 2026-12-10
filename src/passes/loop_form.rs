@@ -371,6 +371,7 @@ fn array_load(expr: &Expr) -> Option<(LocalId, LocalId)> {
 fn is_increment(stmt: &Stmt, local: LocalId) -> bool {
     let Stmt::Assign {
         target: LValue::Local(target),
+        op: _,
         value,
     } = stmt
     else {
@@ -530,6 +531,27 @@ fn replace_next(expr: &Expr, iterator: LocalId) -> Option<(crate::ir::table::Typ
                 },
             )
         }
+        ExprKind::ArrayInit { elem, values } => {
+            let mut changed = None;
+            let mut new_values = Vec::with_capacity(values.len());
+            for value in values {
+                match replace_next(value, iterator) {
+                    Some((ty, value)) => {
+                        changed = Some(ty);
+                        new_values.push(value);
+                    }
+                    None => new_values.push(value.clone()),
+                }
+            }
+            let changed = changed?;
+            (
+                changed,
+                ExprKind::ArrayInit {
+                    elem: elem.clone(),
+                    values: new_values,
+                },
+            )
+        }
         ExprKind::BinOp { op, lhs, rhs } => {
             if let Some((changed, lhs)) = replace_next(lhs, iterator) {
                 (
@@ -636,6 +658,7 @@ fn is_simple_update(stmt: &Stmt, local: LocalId) -> bool {
     match stmt {
         Stmt::Assign {
             target: LValue::Local(target),
+            op: _,
             value,
         } if *target == local => matches!(
             value.kind,
@@ -659,7 +682,11 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
     match stmt {
         Stmt::Seq(items) => items.iter().any(|stmt| reads_local(stmt, local)),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(|init| expr_reads(init, local)),
-        Stmt::Assign { target, value } => lvalue_reads(target, local) || expr_reads(value, local),
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => lvalue_reads(target, local) || expr_reads(value, local),
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_reads(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_reads(expr, local),
@@ -725,7 +752,9 @@ fn expr_reads(expr: &Expr, local: LocalId) -> bool {
             expr_reads(array, local) || expr_reads(index, local)
         }
         ExprKind::Invoke { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
-        ExprKind::NewArray { dims, .. } => dims.iter().any(|dim| expr_reads(dim, local)),
+        ExprKind::NewArray { dims, .. } | ExprKind::ArrayInit { values: dims, .. } => {
+            dims.iter().any(|dim| expr_reads(dim, local))
+        }
         ExprKind::Cast { value, .. }
         | ExprKind::UnOp { value, .. }
         | ExprKind::InstanceOf { value, .. }
@@ -824,6 +853,7 @@ mod tests {
     fn assign(target: LocalId, value: Expr) -> Stmt {
         Stmt::Assign {
             target: LValue::Local(target),
+            op: None,
             value,
         }
     }

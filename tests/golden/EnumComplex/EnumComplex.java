@@ -14,9 +14,7 @@ final class EnumComplex {
     static {
         ALPHA = new EnumComplex("ALPHA", 0, 1);
         BETA = new EnumComplex("BETA", 1, 2);
-        EnumComplex[] t0 = new EnumComplex[2];
-        t0[0] = EnumComplex.ALPHA;
-        t0[1] = EnumComplex.BETA;
+        EnumComplex[] t0 = new EnumComplex[] { EnumComplex.ALPHA, EnumComplex.BETA };
         $VALUES = t0;
     }
 
@@ -28,7 +26,7 @@ final class EnumComplex {
     }
 
     static void bump() {
-        EnumComplex.touched = EnumComplex.touched + 1;
+        EnumComplex.touched++;
         return;
     }
 

@@ -599,6 +599,8 @@ pub enum ExprKind {
     },
     New(ClassRef),
     NewArray { elem: TypeRef, dims: Vec<Expr> },
+    /// `new T[] { v0, v1, ... }` restored by the `array_init` pass.
+    ArrayInit { elem: TypeRef, values: Vec<Expr> },
     Cast { value: Box<Expr>, to: TypeRef },
     BinOp { op: BinOpKind, lhs: Box<Expr>, rhs: Box<Expr> },
     UnOp { op: UnOpKind, value: Box<Expr> },
@@ -622,7 +624,7 @@ pub enum ExprKind {
 
 `Expr` 是嵌套树，不是 arena。`convert` 负责从 `ValueArena` 内联或物化临时变量；物化后的临时变量是 `ExprKind::Local(LocalId)`，由 `VarDecl`/`Assign` 定义。
 
-`NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
+`NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`ArrayInit.elem` 同样是完整数组类型，`values` 是 `new T[] { ... }` 的元素；它只由 `array_init` 从常量长度分配加连续 `0..n-1` store 提升，`emit` 不自行构造。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
 
 `Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`、`MethodType(MethodDescriptor)`、`MethodHandle(MethodHandleRef)`。后两种只作为 bootstrap 实参被消费；它们出现在源码位置（`LDC`）时输出侧无法表达 → 方法级 `Unrepresentable`（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
 

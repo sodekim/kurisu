@@ -194,6 +194,7 @@ fn is_simple_enum(class: &ClassFile, bodies: &[Option<Body>]) -> bool {
                         is_static: true,
                     },
                 value,
+                ..
             } => {
                 if owner != &class.this_class {
                     return false;
@@ -307,7 +308,7 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
     match stmt {
         Stmt::Seq(stmts) => stmts.iter().any(|stmt| stmt_uses_slot(stmt, slot)),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(|expr| expr_uses_slot(expr, slot)),
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             lvalue_uses_slot(target, slot) || expr_uses_slot(value, slot)
         }
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_uses_slot(arg, slot)),
@@ -380,6 +381,9 @@ fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
         }
         ExprKind::Invoke { args, .. } => args.iter().any(|arg| expr_uses_slot(arg, slot)),
         ExprKind::NewArray { dims, .. } => dims.iter().any(|dim| expr_uses_slot(dim, slot)),
+        ExprKind::ArrayInit { values, .. } => {
+            values.iter().any(|value| expr_uses_slot(value, slot))
+        }
         ExprKind::Cast { value, .. } => expr_uses_slot(value, slot),
         ExprKind::BinOp { lhs, rhs, .. } => expr_uses_slot(lhs, slot) || expr_uses_slot(rhs, slot),
         ExprKind::UnOp { value, .. } => expr_uses_slot(value, slot),
@@ -439,7 +443,7 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
                 collect_expr_field_refs(init, class, refs);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             if let LValue::Field {
                 owner, name, desc, ..
             } = target
@@ -550,6 +554,11 @@ fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 collect_expr_field_refs(dim, class, refs);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                collect_expr_field_refs(value, class, refs);
             }
         }
         ExprKind::Cast { value, .. } => collect_expr_field_refs(value, class, refs),
@@ -807,6 +816,7 @@ mod tests {
         Body {
             root: Stmt::Seq(vec![
                 Stmt::Assign {
+                    op: None,
                     target: LValue::Field {
                         target: None,
                         owner: ClassRef::new("demo/T"),

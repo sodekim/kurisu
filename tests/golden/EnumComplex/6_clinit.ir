@@ -13,16 +13,9 @@ body <clinit> () -> void access=static
         const 1  ty=int  bci=20
         const 2  ty=int  bci=21
     decl x1.0 : demo.EnumComplex[]
-      newarray demo.EnumComplex[]  ty=demo.EnumComplex[]  bci=29
-        const 2  ty=int  bci=28
-    assign array
-      local x1.0  ty=demo.EnumComplex[]  bci=29
-      const 0  ty=int  bci=33
-      fieldget static demo.EnumComplex.ALPHA : demo.EnumComplex  ty=demo.EnumComplex  bci=34
-    assign array
-      local x1.0  ty=demo.EnumComplex[]  bci=29
-      const 1  ty=int  bci=39
-      fieldget static demo.EnumComplex.BETA : demo.EnumComplex  ty=demo.EnumComplex  bci=40
+      arrayinit demo.EnumComplex[]  ty=demo.EnumComplex[]  bci=29
+        fieldget static demo.EnumComplex.ALPHA : demo.EnumComplex  ty=demo.EnumComplex  bci=34
+        fieldget static demo.EnumComplex.BETA : demo.EnumComplex  ty=demo.EnumComplex  bci=40
     assign field static demo.EnumComplex.$VALUES : demo.EnumComplex[]
       local x1.0  ty=demo.EnumComplex[]  bci=29
     return

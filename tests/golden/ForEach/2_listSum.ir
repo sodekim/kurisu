@@ -10,9 +10,7 @@ body listSum (java.util.List) -> int access=static
         decl x3.0 : int
           cast java.lang.Integer  ty=int  bci=24
             local x2.0  ty=java.lang.Object  bci=19
-        assign x1.0
-          binop add  ty=int  bci=33
-            local x1.0  ty=int  bci=31
-            local x3.0  ty=int  bci=32
+        assign x1.0 op=add
+          local x3.0  ty=int  bci=32
     return
       local x1.0  ty=int  bci=38

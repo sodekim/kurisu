@@ -177,10 +177,16 @@ impl TypeRef {
         }
     }
 
-    /// Element type of an array type; `None` for non-arrays.
-    pub(crate) fn element(&self) -> Option<&TypeRef> {
+    /// Type of one array element: drops exactly one dimension.
+    ///
+    /// `Array(Int, 2)` is `int[][]`, so its element type is `Array(Int, 1)`
+    /// (`int[]`), not the base `int`.
+    pub(crate) fn element_type(&self) -> Option<TypeRef> {
         match self {
-            TypeRef::Array(elem, _) => Some(elem),
+            TypeRef::Array(base, 1) => Some((**base).clone()),
+            TypeRef::Array(base, rank) => {
+                Some(TypeRef::Array(base.clone(), rank.saturating_sub(1)))
+            }
             _ => None,
         }
     }

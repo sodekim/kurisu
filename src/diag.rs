@@ -817,10 +817,13 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                 dump_expr(out, body, expr, depth + 1);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, op, value } => {
+            let op = op
+                .map(|op| format!(" op={}", op.dump_name()))
+                .unwrap_or_default();
             match target {
                 LValue::Local(local) => {
-                    let _ = writeln!(out, "{indent}assign x{}.{}", local.slot, local.version);
+                    let _ = writeln!(out, "{indent}assign x{}.{}{op}", local.slot, local.version);
                 }
                 LValue::Field {
                     target,
@@ -831,7 +834,7 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                 } => {
                     let _ = writeln!(
                         out,
-                        "{indent}assign field {} {}.{} : {}",
+                        "{indent}assign field {} {}.{} : {}{op}",
                         if *is_static { "static" } else { "virtual" },
                         owner.source_name(),
                         name,
@@ -842,7 +845,7 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                     }
                 }
                 LValue::Array { array, index } => {
-                    let _ = writeln!(out, "{indent}assign array");
+                    let _ = writeln!(out, "{indent}assign array{op}");
                     dump_expr(out, body, array, depth + 1);
                     dump_expr(out, body, index, depth + 1);
                 }
@@ -1100,6 +1103,18 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
             );
             for dim in dims {
                 dump_expr(out, body, dim, depth + 1);
+            }
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            let _ = writeln!(
+                out,
+                "{indent}arrayinit {}  ty={}  bci={}",
+                elem.source_name(),
+                ty,
+                expr.bci
+            );
+            for value in values {
+                dump_expr(out, body, value, depth + 1);
             }
         }
         ExprKind::Cast { value, to } => {

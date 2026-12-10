@@ -9,9 +9,7 @@ body infinite (int) -> int access=static
         local x0.0  ty=int  bci=3
     body
       seq
-        assign x1.0
-          binop add  ty=int  bci=10
-            local x1.0  ty=int  bci=10
-            const 1  ty=int  bci=10
+        assign x1.0 op=add
+          const 1  ty=int  bci=10
     return
       local x1.0  ty=int  bci=16

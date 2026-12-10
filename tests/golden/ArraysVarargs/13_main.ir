@@ -1,0 +1,130 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x6.0 : int[]
+      arrayinit int[]  ty=int[]  bci=4
+        const 1  ty=int  bci=8
+        const 2  ty=int  bci=12
+        const 3  ty=int  bci=16
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x5.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.ArraysVarargs.sumVarargs(int[]) -> int  ty=int  bci=18
+          local x6.0  ty=int[]  bci=4
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    decl x8.0 : int[]
+      arrayinit int[]  ty=int[]  bci=28
+        const 4  ty=int  bci=32
+        const 5  ty=int  bci=36
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=41
+        local x7.0  ty=java.io.PrintStream  bci=24
+        invoke static demo.ArraysVarargs.sumVarargs(int[]) -> int  ty=int  bci=38
+          local x8.0  ty=int[]  bci=28
+    decl x9.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=44
+    decl x10.0 : java.lang.String[]
+      arrayinit java.lang.String[]  ty=java.lang.String[]  bci=50
+        const "a"  ty=java.lang.String  bci=55
+        const "b"  ty=java.lang.String  bci=60
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=66
+        local x9.0  ty=java.io.PrintStream  bci=44
+        invoke static demo.ArraysVarargs.joinVarargs(java.lang.String, java.lang.String[]) -> java.lang.String  ty=java.lang.String  bci=63
+          const "v"  ty=java.lang.String  bci=47
+          local x10.0  ty=java.lang.String[]  bci=50
+    decl x11.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=69
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=78
+        local x11.0  ty=java.io.PrintStream  bci=69
+        invoke static java.util.Arrays.toString(int[]) -> java.lang.String  ty=java.lang.String  bci=75
+          invoke static demo.ArraysVarargs.literal() -> int[]  ty=int[]  bci=72
+    decl x1.0 : int[][]
+      invoke static demo.ArraysVarargs.grid(int, int) -> int[][]  ty=int[][]  bci=83
+        const 2  ty=int  bci=81
+        const 3  ty=int  bci=82
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=98
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=87
+        binop add  ty=int  bci=97
+          arrayload  ty=int  bci=94
+            arrayload  ty=int[]  bci=92
+              local x1.0  ty=int[][]  bci=90
+              const 1  ty=int  bci=91
+            const 2  ty=int  bci=93
+          length  ty=int  bci=96
+            local x1.0  ty=int[][]  bci=95
+    decl x2.0 : int[][]
+      invoke static demo.ArraysVarargs.jagged(int) -> int[][]  ty=int[][]  bci=102
+        const 3  ty=int  bci=101
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=118
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=106
+        binop add  ty=int  bci=117
+          length  ty=int  bci=112
+            arrayload  ty=int[]  bci=111
+              local x2.0  ty=int[][]  bci=109
+              const 2  ty=int  bci=110
+          length  ty=int  bci=116
+            arrayload  ty=int[]  bci=115
+              local x2.0  ty=int[][]  bci=113
+              const 0  ty=int  bci=114
+    decl x12.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=121
+    decl x13.0 : int
+      invoke static demo.ArraysVarargs.cube(int, int, int) -> int  ty=int  bci=127
+        const 2  ty=int  bci=124
+        const 3  ty=int  bci=125
+        const 4  ty=int  bci=126
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=134
+        local x12.0  ty=java.io.PrintStream  bci=121
+        binop add  ty=int  bci=133
+          local x13.0  ty=int  bci=127
+          invoke static demo.ArraysVarargs.spread() -> int  ty=int  bci=130
+    decl x14.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=137
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=144
+        local x14.0  ty=java.io.PrintStream  bci=137
+        invoke static demo.ArraysVarargs.nonContiguous(int) -> int  ty=int  bci=141
+          const 2  ty=int  bci=140
+    decl x15.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=147
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=154
+        local x15.0  ty=java.io.PrintStream  bci=147
+        invoke static demo.ArraysVarargs.postIncrement(int) -> int  ty=int  bci=151
+          const 5  ty=int  bci=150
+    decl x16.0 : int[]
+      arrayinit int[]  ty=int[]  bci=158
+        const 9  ty=int  bci=162
+    decl x3.0 : int[]
+      local x16.0  ty=int[]  bci=158
+    decl x17.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=166
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=173
+        local x17.0  ty=java.io.PrintStream  bci=166
+        invoke static demo.ArraysVarargs.arrayPostIncrement(int[]) -> int  ty=int  bci=170
+          local x3.0  ty=int[]  bci=169
+    decl x4.0 : demo.ArraysVarargs
+      invoke special demo.ArraysVarargs.<init>() -> void  ty=demo.ArraysVarargs  bci=180
+        new demo.ArraysVarargs  ty=demo.ArraysVarargs  bci=176
+    assign field virtual demo.ArraysVarargs.value : int
+      local x4.0  ty=demo.ArraysVarargs  bci=185
+      const 7  ty=int  bci=187
+    decl x18.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=192
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=200
+        local x18.0  ty=java.io.PrintStream  bci=192
+        invoke virtual demo.ArraysVarargs.fieldPostIncrement() -> int  ty=int  bci=197
+          local x4.0  ty=demo.ArraysVarargs  bci=195
+    expr
+      invoke static demo.ArraysVarargs.requirePositive(int) -> void  ty=void  bci=204
+        const 1  ty=int  bci=203
+    return

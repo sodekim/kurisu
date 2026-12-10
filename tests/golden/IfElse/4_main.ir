@@ -23,42 +23,26 @@ body main (java.lang.String[]) -> void access=public static
           const 0  ty=int  bci=24
     decl x4.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=31
-    decl x5.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=38
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=34
-    decl x6.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=51
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=46
-          local x5.0  ty=java.lang.StringBuilder  bci=38
-          invoke static demo.IfElse.classify(int) -> int  ty=int  bci=43
-            const 10  ty=int  bci=41
-        const " "  ty=java.lang.String  bci=49
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=65
         local x4.0  ty=java.io.PrintStream  bci=31
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=62
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=59
-            local x6.0  ty=java.lang.StringBuilder  bci=51
-            invoke static demo.IfElse.classify(int) -> int  ty=int  bci=56
-              const 9  ty=int  bci=54
+        binop add  ty=java.lang.String  bci=43
+          binop add  ty=java.lang.String  bci=43
+            invoke static demo.IfElse.classify(int) -> int  ty=int  bci=43
+              const 10  ty=int  bci=41
+            const " "  ty=java.lang.String  bci=49
+          invoke static demo.IfElse.classify(int) -> int  ty=int  bci=56
+            const 9  ty=int  bci=54
     decl x7.0 : java.io.PrintStream
       fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=68
-    decl x8.0 : java.lang.StringBuilder
-      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=75
-        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=71
-    decl x9.0 : java.lang.StringBuilder
-      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=89
-        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=84
-          local x8.0  ty=java.lang.StringBuilder  bci=75
-          invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=81
-            const 200  ty=int  bci=78
-        const " "  ty=java.lang.String  bci=87
     expr
       invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=103
         local x7.0  ty=java.io.PrintStream  bci=68
-        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=100
-          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=97
-            local x9.0  ty=java.lang.StringBuilder  bci=89
-            invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=94
-              const 50  ty=int  bci=92
+        binop add  ty=java.lang.String  bci=81
+          binop add  ty=java.lang.String  bci=81
+            invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=81
+              const 200  ty=int  bci=78
+            const " "  ty=java.lang.String  bci=87
+          invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=94
+            const 50  ty=int  bci=92
     return

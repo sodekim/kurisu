@@ -271,7 +271,11 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
                 walk_expr(init, names);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign {
+            target,
+            op: _,
+            value,
+        } => {
             walk_lvalue(target, names);
             walk_expr(value, names);
         }
@@ -398,6 +402,12 @@ fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
             add_type_names(elem, names);
             for dim in dims {
                 walk_expr(dim, names);
+            }
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            add_type_names(elem, names);
+            for value in values {
+                walk_expr(value, names);
             }
         }
         ExprKind::Cast { value, to } => {

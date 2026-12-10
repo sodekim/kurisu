@@ -41,7 +41,7 @@ public class FieldInitFinal {
     }
 
     void announce() {
-        FieldInitFinal.created = FieldInitFinal.created + 1;
+        FieldInitFinal.created++;
         return;
     }
 

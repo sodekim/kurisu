@@ -275,6 +275,7 @@ fn zero_assignment(
     let owner_ty = types.add_resolved(TypeRef::Class(owner.clone()));
     let value_ty = types.add_resolved(desc.clone());
     Stmt::Assign {
+        op: None,
         target: LValue::Field {
             target: Some(Expr::new(ExprKind::Local(LocalId::new(0, 0)), owner_ty, 0)),
             owner: owner.clone(),
@@ -402,7 +403,7 @@ fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
         Stmt::VarDecl { init, .. } => init
             .as_ref()
             .is_some_and(|expr| expr_calls_enum_api(expr, class)),
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             lvalue_calls_enum_api(target, class) || expr_calls_enum_api(value, class)
         }
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
@@ -491,6 +492,9 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
         }
         ExprKind::Invoke { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
         ExprKind::NewArray { dims, .. } => dims.iter().any(|dim| expr_calls_enum_api(dim, class)),
+        ExprKind::ArrayInit { values, .. } => {
+            values.iter().any(|value| expr_calls_enum_api(value, class))
+        }
         ExprKind::Cast { value, .. } => expr_calls_enum_api(value, class),
         ExprKind::BinOp { lhs, rhs, .. } => {
             expr_calls_enum_api(lhs, class) || expr_calls_enum_api(rhs, class)
@@ -578,6 +582,7 @@ fn this_field_store<'a>(
     class: &ClassDecl,
 ) -> Option<(Arc<str>, TypeRef, &'a Expr)> {
     let Stmt::Assign {
+        op: None,
         target:
             LValue::Field {
                 target: Some(receiver),
@@ -616,6 +621,7 @@ fn param_free(expr: &Expr) -> bool {
         ExprKind::ArrayLoad { array, index } => param_free(array) && param_free(index),
         ExprKind::Invoke { args, .. } => args.iter().all(param_free),
         ExprKind::NewArray { dims, .. } => dims.iter().all(param_free),
+        ExprKind::ArrayInit { values, .. } => values.iter().all(param_free),
         ExprKind::Cast { value, .. } => param_free(value),
         ExprKind::BinOp { lhs, rhs, .. } => param_free(lhs) && param_free(rhs),
         ExprKind::UnOp { value, .. } => param_free(value),
@@ -635,10 +641,12 @@ fn stmt_equivalent(left: &Stmt, right: &Stmt) -> bool {
         (
             Stmt::Assign {
                 target: left_target,
+                op: None,
                 value: left_value,
             },
             Stmt::Assign {
                 target: right_target,
+                op: None,
                 value: right_value,
             },
         ) => {
@@ -943,6 +951,7 @@ mod tests {
 
     fn this_store(name: &str, value: Expr) -> Stmt {
         Stmt::Assign {
+            op: None,
             target: LValue::Field {
                 target: Some(local(0)),
                 owner: class_ref("demo/T"),

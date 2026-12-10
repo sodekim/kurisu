@@ -7,9 +7,7 @@ body arraySum (int[]) -> int access=static
       local x0.0  ty=int[]  bci=2
     body
       seq
-        assign x1.0
-          binop add  ty=int  bci=25
-            local x1.0  ty=int  bci=22
-            local x5.0  ty=int  bci=23
+        assign x1.0 op=add
+          local x5.0  ty=int  bci=23
     return
       local x1.0  ty=int  bci=33

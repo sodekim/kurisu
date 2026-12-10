@@ -11,16 +11,9 @@ body <clinit> () -> void access=static
         const "GREEN"  ty=java.lang.String  bci=17
         const 1  ty=int  bci=19
     decl x1.0 : demo.Enum[]
-      newarray demo.Enum[]  ty=demo.Enum[]  bci=27
-        const 2  ty=int  bci=26
-    assign array
-      local x1.0  ty=demo.Enum[]  bci=27
-      const 0  ty=int  bci=31
-      fieldget static demo.Enum.RED : demo.Enum  ty=demo.Enum  bci=32
-    assign array
-      local x1.0  ty=demo.Enum[]  bci=27
-      const 1  ty=int  bci=37
-      fieldget static demo.Enum.GREEN : demo.Enum  ty=demo.Enum  bci=38
+      arrayinit demo.Enum[]  ty=demo.Enum[]  bci=27
+        fieldget static demo.Enum.RED : demo.Enum  ty=demo.Enum  bci=32
+        fieldget static demo.Enum.GREEN : demo.Enum  ty=demo.Enum  bci=38
     assign field static demo.Enum.$VALUES : demo.Enum[]
       local x1.0  ty=demo.Enum[]  bci=27
     return
