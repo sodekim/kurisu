@@ -469,6 +469,10 @@ pub enum DiagCode {
     StructDepthExceeded,
     CopyBudgetExceeded,
     TypeSolveDiverged,
+    DropFrame,
+    CoalesceFailed,
+    TypeWidened,
+    SugarDiverged,
     Unrepresentable,
     EmitFailed,
 }
@@ -533,6 +537,25 @@ warn[CopyBudgetExceeded] structure foo()V bci=12 block=b3: max_copy_blocks=64 ex
 - **4 与 5 的分界是「谁错」**：输入超出支持面是 4（可预期，有占位体）；kurisu 自己 emit 出非法 Java 或 panic 是 5（bug）。
 - `TypeSolveDiverged` 默认 `warn`（保留上界渲染，让 javac 判），只有真导致该方法 `EmitFailed` 才计 4。
 - 退出码只增不改：已分配的码不得改含义。
+
+码到严重度与退出码的归属：
+
+| `DiagCode` | 默认严重度 | 退出码 |
+| --- | --- | --- |
+| `InvalidClassfile` | error | 3 |
+| `UnsupportedBytecode` | error | 4 |
+| `Unrepresentable` | error | 4 |
+| `EmitFailed` | error | 4（单方法）/ 5（类级） |
+| `StructIrreducible` | warn | 0 |
+| `StructDepthExceeded` | warn | 0 |
+| `CopyBudgetExceeded` | warn | 0 |
+| `TypeSolveDiverged` | warn | 0，只有连带 `EmitFailed` 才 4 |
+| `DropFrame` | warn | 0 |
+| `CoalesceFailed` | warn | 0 |
+| `TypeWidened` | warn | 0 |
+| `SugarDiverged` | warn | 0 |
+
+新增码必须同时进本节枚举与本表，否则算契约缺口。
 
 ## 8. dump 与 golden
 
