@@ -1,15 +1,17 @@
-//! CFG -> Region. This milestone adds natural loops (`While`/`DoWhile`/
-//! `Infinite`) and structured escapes E (labeled `break`/`continue`). `Switch`,
-//! `Try`, copying D and dispatcher S own later tickets; a shape this pass cannot
-//! close is rejected explicitly instead of being lowered to wrong code.
+//! CFG -> Region. This module builds `If`, `Switch`, natural loops
+//! (`While`/`DoWhile`/`Infinite`), structured escapes E (labeled
+//! `break`/`continue`) and the `Try` boundary of a handler group. Copying D and
+//! dispatcher S own later tickets; a shape this pass cannot close is rejected
+//! explicitly instead of being lowered to wrong code.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::{self, NaturalLoop};
 use crate::diag::{DiagCode, DiagError, FallbackLevel, Stage, StructureStats};
 use crate::ir::cfg::{BlockId, Cfg, Term};
-use crate::ir::region::LoopKind;
+use crate::ir::region::{CatchClause, CatchKinds, LoopKind};
 use crate::ir::{LabelId, Region, RegionArena, RegionId};
+use crate::model::ClassRef;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StructureOutput {
@@ -36,6 +38,15 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
     let mut root_scope = analysis::reachable(cfg, first);
     root_scope.remove(&cfg.exit);
     let postdom = analysis::ipdom(cfg);
+    let groups = handler_groups(cfg, &root_scope, first)?;
+    let mut groups_by_pc: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (index, group) in groups.iter().enumerate() {
+        groups_by_pc
+            .entry(group.min_start_pc)
+            .or_default()
+            .push(index);
+    }
+    let group_count = groups.len();
     let mut structurer = Structurer {
         cfg,
         postdom: &postdom,
@@ -47,6 +58,9 @@ pub(crate) fn structure(cfg: &Cfg) -> Result<StructureOutput, DiagError> {
         labels: BTreeMap::new(),
         next_key: 1,
         escape_edges: 0,
+        groups,
+        groups_by_pc,
+        group_built: vec![false; group_count],
     };
     let ctx = Ctx::root(root_scope);
     structurer.region(first, &ctx)?;
@@ -116,6 +130,17 @@ struct Enclosing {
     is_loop: bool,
 }
 
+/// One handler group: the exception table entries that share a handler block,
+/// as the recognition unit (ADR 0009). `covered` is the set of normally
+/// reachable blocks inside the entries' ranges; it decides where the `Try`
+/// starts and which clauses belong to it, never what the body contains.
+struct HandlerGroup {
+    handler: BlockId,
+    kinds: CatchKinds,
+    covered: BTreeSet<BlockId>,
+    min_start_pc: u32,
+}
+
 struct Structurer<'a> {
     cfg: &'a Cfg,
     postdom: &'a [Option<BlockId>],
@@ -127,6 +152,9 @@ struct Structurer<'a> {
     labels: BTreeMap<RegionId, LabelId>,
     next_key: usize,
     escape_edges: u32,
+    groups: Vec<HandlerGroup>,
+    groups_by_pc: BTreeMap<u32, Vec<usize>>,
+    group_built: Vec<bool>,
 }
 
 impl<'a> Structurer<'a> {
@@ -182,6 +210,14 @@ impl<'a> Structurer<'a> {
                 break;
             }
             if Some(current) != ctx.own_header {
+                if let Some((node, follow)) = self.build_try(current, ctx)? {
+                    elems.push(node);
+                    if let Some(next) = self.after_construct(follow, ctx, &mut elems)? {
+                        current = next;
+                        continue;
+                    }
+                    break;
+                }
                 if self.is_enclosing_header(current) {
                     let jump = self.resolve_jump(current, ctx)?;
                     elems.push(jump);
@@ -366,8 +402,306 @@ impl<'a> Structurer<'a> {
                     && *candidate != self.cfg.exit
                     && ctx.scope.contains(candidate)
                     && !self.boundary(*candidate, ctx)
+                    && self.before_stop(*candidate, ctx)
             });
         candidate
+    }
+
+    /// A follow must lie before the region's end. `ipdom` of a branch inside a
+    /// try body can point past the try (a break/return target); adopting it
+    /// would make the walk skip the region boundary.
+    fn before_stop(&self, candidate: BlockId, ctx: &Ctx) -> bool {
+        if ctx.stop_kind != StopKind::RegionEnd {
+            return true;
+        }
+        let (Some(stop), Some(candidate_block)) = (ctx.stop, self.cfg.block(candidate)) else {
+            return true;
+        };
+        let Some(stop_block) = self.cfg.block(stop) else {
+            return true;
+        };
+        candidate_block.start_pc < stop_block.start_pc
+    }
+
+    /// Build the `Try` boundary when `block` is the entry of an unbuilt
+    /// handler group. The body is the ordinary outside-in region, not clipped
+    /// to the covered ranges: javac's `finally` copies, close stubs and
+    /// `monitorexit` tails sit outside them but are part of the region, and
+    /// only `covered` decides the entry and the handler ownership.
+    ///
+    /// Groups that share an entry block nest (a `try` directly inside a `try`
+    /// has the same first instruction). They are built innermost first and the
+    /// outer `Try` wraps the inner one plus the tail region from its follow.
+    fn build_try(
+        &mut self,
+        block: BlockId,
+        ctx: &Ctx,
+    ) -> Result<Option<(RegionId, Option<BlockId>)>, DiagError> {
+        let Some(block_info) = self.cfg.block(block) else {
+            return Ok(None);
+        };
+        let start_pc = block_info.start_pc;
+        let Some(candidates) = self.groups_by_pc.get(&start_pc).cloned() else {
+            return Ok(None);
+        };
+        let mut members: Vec<usize> = candidates
+            .into_iter()
+            .filter(|index| {
+                !self.group_built.get(*index).copied().unwrap_or(true)
+                    && self
+                        .groups
+                        .get(*index)
+                        .is_some_and(|group| group.covered.contains(&block))
+            })
+            .collect();
+        if members.is_empty() {
+            return Ok(None);
+        }
+        // Equal covered sets are clauses of one `Try` (siblings); different
+        // sets nest, innermost (smallest scope) first.
+        let mut clusters: Vec<Vec<usize>> = Vec::new();
+        for index in members.drain(..) {
+            match clusters.iter_mut().find(|cluster| {
+                cluster.first().is_some_and(|first| {
+                    self.groups.get(*first).map(|group| &group.covered)
+                        == self.groups.get(index).map(|group| &group.covered)
+                })
+            }) {
+                Some(cluster) => cluster.push(index),
+                None => clusters.push(vec![index]),
+            }
+        }
+        clusters.sort_by_key(|cluster| {
+            cluster.first().map_or(0, |index| {
+                self.groups
+                    .get(*index)
+                    .map_or(0, |group| group.covered.len())
+            })
+        });
+        for cluster in &clusters {
+            for index in cluster {
+                if let Some(slot) = self.group_built.get_mut(*index) {
+                    *slot = true;
+                }
+            }
+        }
+        let mut inner: Option<RegionId> = None;
+        let mut follow: Option<BlockId> = None;
+        for (position, cluster) in clusters.iter().enumerate() {
+            let Some(first) = cluster.first().copied() else {
+                continue;
+            };
+            let covered = self
+                .groups
+                .get(first)
+                .map(|group| group.covered.clone())
+                .unwrap_or_default();
+            let entry = if position == 0 { Some(block) } else { follow };
+            follow = match entry {
+                Some(entry) => self.try_follow(entry, &covered, ctx),
+                None => None,
+            };
+            let (stop, stop_kind) = match follow {
+                Some(follow) => (Some(follow), StopKind::RegionEnd),
+                None => (ctx.stop, ctx.stop_kind),
+            };
+            let body = match entry {
+                Some(entry) => {
+                    let body_scope = self.unowned_reachable(entry);
+                    let body_ctx = Ctx {
+                        scope: body_scope,
+                        stop,
+                        stop_kind,
+                        stops: ctx.stops.clone(),
+                        own_header: None,
+                        do_latch: None,
+                        stop_on_owned: false,
+                        key: self.new_key(),
+                    };
+                    let walked = self.region(entry, &body_ctx)?;
+                    match inner.take() {
+                        Some(inner) => self.seq(vec![inner, walked]),
+                        None => walked,
+                    }
+                }
+                None => match inner.take() {
+                    Some(inner) => inner,
+                    None => self.seq(Vec::new()),
+                },
+            };
+            let mut catches = Vec::with_capacity(cluster.len());
+            for index in cluster {
+                let group = self
+                    .groups
+                    .get(*index)
+                    .ok_or_else(|| unsupported("missing handler group"))?;
+                let handler = group.handler;
+                let kinds = group.kinds.clone();
+                let scope = self.handler_scope(handler);
+                let clause_ctx = Ctx {
+                    scope,
+                    stop,
+                    stop_kind,
+                    stops: ctx.stops.clone(),
+                    own_header: None,
+                    do_latch: None,
+                    stop_on_owned: false,
+                    key: self.new_key(),
+                };
+                let clause = self.region(handler, &clause_ctx)?;
+                catches.push(CatchClause {
+                    kinds,
+                    body: clause,
+                });
+            }
+            let node = self.arena.push(Region::Try {
+                body,
+                catches,
+                finally_: None,
+            });
+            inner = Some(node);
+        }
+        Ok(inner.map(|node| (node, follow)))
+    }
+
+    /// Normal exit of the covered blocks: the block the try body stops at.
+    ///
+    /// javac appends statement-only tails after the protected ranges: the
+    /// `finally` copies, the close stubs and the `monitorexit` blocks. A tail
+    /// that only covered blocks reach belongs to the try body (IR contract
+    /// §4.2 invariant 11), so the follow lies past it. A terminal epilogue
+    /// (`return`/`throw`) that only the try body reaches is folded into the
+    /// body as well: javac hoists the return value into a local before the
+    /// copies, so the body has to own that epilogue or the local's declaration
+    /// would fall outside the Java block that uses it.
+    ///
+    /// An exit that leaves the enclosing region is a `break`/`continue` path:
+    /// the walk resolves it as an escape leaf, so only in-region landings can
+    /// become the follow. Anything ambiguous falls back to the local
+    /// post-dominator and then to the enclosing cap.
+    fn try_follow(
+        &self,
+        entry: BlockId,
+        covered: &BTreeSet<BlockId>,
+        ctx: &Ctx,
+    ) -> Option<BlockId> {
+        let mut body = covered.clone();
+        let mut tails: Vec<BlockId> = Vec::new();
+        let mut candidates: BTreeSet<BlockId> = BTreeSet::new();
+        for block in covered {
+            let Some(block) = self.cfg.block(*block) else {
+                continue;
+            };
+            for successor in block.term.successors() {
+                if covered.contains(&successor) || successor == self.cfg.exit {
+                    continue;
+                }
+                let successor = self.effective_target(successor);
+                if successor == self.cfg.exit || successor == entry {
+                    continue;
+                }
+                if self.preds_within(successor, covered) {
+                    body.insert(successor);
+                    tails.push(successor);
+                } else {
+                    candidates.insert(successor);
+                }
+            }
+        }
+        for tail in tails {
+            let Some(tail_block) = self.cfg.block(tail) else {
+                continue;
+            };
+            if tail_block.term.successors().is_empty() {
+                continue;
+            }
+            for successor in tail_block.term.successors() {
+                let successor = self.effective_target(successor);
+                if successor == self.cfg.exit || successor == entry {
+                    continue;
+                }
+                let terminal = matches!(
+                    self.cfg.block(successor).map(|block| &block.term),
+                    Some(Term::Return(_)) | Some(Term::Throw(_))
+                );
+                if terminal && self.preds_within(successor, &body) {
+                    // Part of the body; nothing follows it.
+                    continue;
+                }
+                candidates.insert(successor);
+            }
+        }
+        let in_region: Vec<BlockId> = candidates
+            .iter()
+            .copied()
+            .filter(|exit| ctx.scope.contains(exit) || Some(*exit) == ctx.stop)
+            .collect();
+        match in_region.len() {
+            1 => return Some(in_region[0]),
+            0 if !candidates.is_empty() => return None,
+            _ => {}
+        }
+        let candidate = self
+            .postdom
+            .get(entry.0 as usize)
+            .copied()
+            .flatten()
+            .filter(|candidate| {
+                *candidate != self.cfg.exit
+                    && *candidate != entry
+                    && !body.contains(candidate)
+                    && self.before_stop(*candidate, ctx)
+            })
+            .or(ctx.stop);
+        candidate.filter(|follow| *follow != self.cfg.exit && *follow != entry)
+    }
+
+    /// Every predecessor of `block` is in `allowed`: the block can only be
+    /// entered from inside the construct.
+    fn preds_within(&self, block: BlockId, allowed: &BTreeSet<BlockId>) -> bool {
+        let Some(info) = self.cfg.block(block) else {
+            return false;
+        };
+        !info.pred.is_empty() && info.pred.iter().all(|pred| allowed.contains(pred))
+    }
+
+    /// Blocks a region walk from `entry` may claim: everything normally
+    /// reachable that no earlier construct already owns. The try body and the
+    /// handler bodies are not clipped to the enclosing region's block set —
+    /// javac's break/continue copies of an enclosing loop are not in the
+    /// natural loop and still belong to the try body.
+    fn unowned_reachable(&self, entry: BlockId) -> BTreeSet<BlockId> {
+        let mut out = BTreeSet::new();
+        let mut pending = vec![entry];
+        while let Some(block) = pending.pop() {
+            if block == self.cfg.exit || out.contains(&block) {
+                continue;
+            }
+            if block != entry && self.owned.get(block.0 as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            if block != entry
+                && self
+                    .enclosing
+                    .iter()
+                    .any(|enclosing| enclosing.break_follow == Some(block))
+            {
+                continue;
+            }
+            out.insert(block);
+            if let Some(block) = self.cfg.block(block) {
+                pending.extend(block.term.successors());
+            }
+        }
+        out
+    }
+
+    /// Blocks a handler body may still claim: everything normally reachable
+    /// from the handler that no earlier construct already owns. The handler
+    /// entry itself is never part of a normal region, so this is the only
+    /// place handler bodies enter the walk.
+    fn handler_scope(&self, handler: BlockId) -> BTreeSet<BlockId> {
+        self.unowned_reachable(handler)
     }
 
     fn build_if(
@@ -1124,6 +1458,129 @@ impl<'a> Structurer<'a> {
             None => content,
         }
     }
+}
+
+/// Group the exception table into handler groups and validate the relations
+/// ADR 0009 allows. Self-covering entries are dropped before grouping; a
+/// handler whose entries disagree on the covered set or mix `Any` with typed
+/// entries, and any pair whose covered sets partially overlap, is the one
+/// construct no Java source can express (`TryOverlap`, exit 4).
+fn handler_groups(
+    cfg: &Cfg,
+    normal: &BTreeSet<BlockId>,
+    first: BlockId,
+) -> Result<Vec<HandlerGroup>, DiagError> {
+    let reachable = analysis::reachable(cfg, first);
+    let normal: BTreeSet<BlockId> = normal.intersection(&reachable).copied().collect();
+    let mut by_handler: Vec<(BlockId, Vec<usize>)> = Vec::new();
+    for (index, range) in cfg.handlers.iter().enumerate() {
+        let Some(handler_block) = cfg.block(range.handler) else {
+            continue;
+        };
+        if range.start_pc <= handler_block.start_pc && handler_block.start_pc < range.end_pc {
+            continue;
+        }
+        match by_handler
+            .iter_mut()
+            .find(|(handler, _)| *handler == range.handler)
+        {
+            Some((_, entries)) => entries.push(index),
+            None => by_handler.push((range.handler, vec![index])),
+        }
+    }
+    let mut groups: Vec<HandlerGroup> = Vec::with_capacity(by_handler.len());
+    for (handler, entries) in by_handler {
+        let mut any = false;
+        // One union per catch kind: a multi-catch clause can only be one Java
+        // clause when every type protects the same blocks.
+        let mut by_kind: Vec<(Option<ClassRef>, BTreeSet<BlockId>)> = Vec::new();
+        let mut min_start_pc = u32::MAX;
+        for index in entries {
+            let Some(range) = cfg.handlers.get(index) else {
+                continue;
+            };
+            min_start_pc = min_start_pc.min(range.start_pc);
+            match &range.catch.class {
+                Some(_) => {}
+                None => any = true,
+            }
+            let set: BTreeSet<BlockId> = normal
+                .iter()
+                .copied()
+                .filter(|block| {
+                    cfg.block(*block).is_some_and(|block| {
+                        range.start_pc <= block.start_pc && block.start_pc < range.end_pc
+                    })
+                })
+                .collect();
+            match by_kind
+                .iter_mut()
+                .find(|(class, _)| *class == range.catch.class)
+            {
+                Some((_, covered)) => covered.extend(set),
+                None => by_kind.push((range.catch.class.clone(), set)),
+            }
+        }
+        if any && by_kind.iter().any(|(class, _)| class.is_some()) {
+            return Err(try_overlap(format!(
+                "handler b{} mixes catch_all and typed entries",
+                handler.0
+            )));
+        }
+        if by_kind.len() > 1 {
+            let first = by_kind.first().map(|(_, covered)| covered.clone());
+            if by_kind
+                .iter()
+                .any(|(_, covered)| Some(covered.clone()) != first)
+            {
+                return Err(try_overlap(format!(
+                    "handler b{} protects different blocks per catch type",
+                    handler.0
+                )));
+            }
+        }
+        let types: Vec<ClassRef> = if any {
+            Vec::new()
+        } else {
+            by_kind
+                .iter()
+                .filter_map(|(class, _)| class.clone())
+                .collect()
+        };
+        let mut covered = BTreeSet::new();
+        for (_, set) in &by_kind {
+            covered.extend(set.iter().copied());
+        }
+        let kinds = if any {
+            CatchKinds::Any
+        } else {
+            CatchKinds::Types(types)
+        };
+        groups.push(HandlerGroup {
+            handler,
+            kinds,
+            covered,
+            min_start_pc,
+        });
+    }
+    for left in 0..groups.len() {
+        for right in left + 1..groups.len() {
+            let a = &groups[left].covered;
+            let b = &groups[right].covered;
+            if a.is_disjoint(b) || a.is_subset(b) || b.is_subset(a) {
+                continue;
+            }
+            return Err(try_overlap(format!(
+                "handlers b{} and b{} partially overlap",
+                groups[left].handler.0, groups[right].handler.0
+            )));
+        }
+    }
+    Ok(groups)
+}
+
+fn try_overlap(message: impl Into<String>) -> DiagError {
+    DiagError::new(Stage::Structure, DiagCode::TryOverlap, message)
 }
 
 fn unique_external(external: &BTreeSet<BlockId>) -> Option<BlockId> {

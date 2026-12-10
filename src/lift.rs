@@ -3,7 +3,7 @@
 use smallvec::SmallVec;
 
 use crate::diag::{Budget, DiagCode};
-use crate::ir::cfg::{Block, BlockId, Cfg, Term};
+use crate::ir::cfg::{Block, BlockId, CatchKind, Cfg, ExceptionRange, Term};
 use crate::ir::table::{TypeTable, TypeVarId, VarInfo, VarTable};
 use crate::ir::value::{
     CtorHead, CtorTarget, EffectMask, InvokeKind, LocalId, Value, ValueArena, ValueId, ValueOp,
@@ -121,6 +121,12 @@ pub(crate) fn lift(
         let block_id = BlockId(index as u32 + 1);
         let (entry_stack, entry_locals) = if index == 0 {
             (Vec::new(), initial_local.clone())
+        } else if plan.handler_entry.get(index).is_some_and(Option::is_some) {
+            let catch = plan.handler_entry.get(index).cloned().flatten().flatten();
+            match lifter.handler_entry(block_id, planned.start_pc, &incoming[index], catch) {
+                Ok(entry) => entry,
+                Err(error) => return Err(error.with_head(&ctor_head)),
+            }
         } else {
             match lifter.build_entry(block_id, planned.start_pc, &incoming[index]) {
                 Ok(entry) => entry,
@@ -162,15 +168,19 @@ pub(crate) fn lift(
                 });
             }
         }
-    }
-
-    if !code.handlers.is_empty() {
-        return Err(LiftError::new(
-            DiagCode::UnsupportedBytecode,
-            code.handlers.first().map(|handler| handler.start_pc),
-            "exception tables are not supported yet",
-        )
-        .with_head(&ctor_head));
+        // Exception edges: every covered block contributes its outgoing local
+        // state to the handler entry. The stack is replaced by the caught
+        // exception in `handler_entry`.
+        for handler in plan.covered_by.get(index).map(Vec::as_slice).unwrap_or(&[]) {
+            let slot = (handler.0 as usize).saturating_sub(1);
+            if let Some(entry) = incoming.get_mut(slot) {
+                entry.push(Incoming {
+                    pred: block_id,
+                    stack: Vec::new(),
+                    locals: outgoing.locals.clone(),
+                });
+            }
+        }
     }
 
     let blocks = blocks
@@ -187,7 +197,7 @@ pub(crate) fn lift(
         .collect::<Result<Vec<_>, _>>()?;
     let cfg = Cfg::new(
         blocks,
-        Vec::new(),
+        plan.handlers.clone(),
         BlockId(0),
         BlockId(block_count as u32 - 1),
     );
@@ -228,6 +238,13 @@ struct BlockPlan {
     /// Innermost natural-loop header for each planned block, indexed like
     /// `blocks` (planned block `i` is `BlockId(i + 1)`).
     loop_headers: Vec<Option<BlockId>>,
+    /// `Some(catch_type)` marks an exception handler entry block; the inner
+    /// `None` is a `catch_all` handler. Indexed like `blocks`.
+    handler_entry: Vec<Option<Option<ClassRef>>>,
+    /// Handler blocks whose protected range covers each planned block.
+    covered_by: Vec<Vec<BlockId>>,
+    /// The exception table, in table order, with handler pcs mapped to blocks.
+    handlers: Vec<ExceptionRange>,
 }
 
 fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
@@ -294,6 +311,18 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
     }
     let mut leader_list: Vec<u32> = leaders.into_iter().collect();
     leader_list.sort_unstable();
+    // Exception table boundaries must land on block starts (IR contract §3.4
+    // invariant 5); the handler entry is a block entry that is only reachable
+    // through an exception edge and is therefore seeded into reachability.
+    for handler in &code.handlers {
+        for pc in [handler.start_pc, handler.end_pc, handler.handler_pc] {
+            if pc < code.code_len {
+                leader_list.push(pc);
+            }
+        }
+    }
+    leader_list.sort_unstable();
+    leader_list.dedup();
     for pc in &leader_list {
         if !instr_index.contains_key(pc) {
             return Err(LiftError::new(
@@ -479,6 +508,11 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
 
     let mut reachable = std::collections::BTreeSet::new();
     let mut pending = vec![0usize];
+    for handler in &code.handlers {
+        if let Some(index) = raw_pc_to_index.get(&handler.handler_pc) {
+            pending.push(*index);
+        }
+    }
     while let Some(index) = pending.pop() {
         if !reachable.insert(index) {
             continue;
@@ -524,11 +558,68 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
         );
     }
     instr_ranges[kept.len() + 1] = code.instrs.len()..code.instrs.len();
+    let mut handler_entry: Vec<Option<Option<ClassRef>>> = vec![None; kept.len()];
+    for (position, old) in kept.iter().enumerate() {
+        let start_pc = raw[*old].start_pc;
+        let first = code
+            .handlers
+            .iter()
+            .find(|handler| handler.handler_pc == start_pc);
+        if let Some(first) = first {
+            let same = code
+                .handlers
+                .iter()
+                .filter(|handler| handler.handler_pc == start_pc)
+                .all(|handler| handler.catch_type == first.catch_type);
+            // A multi-catch handler has one entry per type; the exception's
+            // static type is their least upper bound, which we cannot compute
+            // without a class hierarchy, so `Throwable` is the safe spelling.
+            let catch = if same { first.catch_type.clone() } else { None };
+            handler_entry[position] = Some(catch);
+        }
+    }
+    let mut covered_by: Vec<Vec<BlockId>> = vec![Vec::new(); kept.len()];
+    let mut handlers = Vec::with_capacity(code.handlers.len());
+    for handler in &code.handlers {
+        let Some(index) = raw_pc_to_index.get(&handler.handler_pc) else {
+            continue;
+        };
+        let Some(position) = new_index.get(index) else {
+            continue;
+        };
+        let block = BlockId(*position as u32 + 1);
+        handlers.push(ExceptionRange {
+            start_pc: handler.start_pc,
+            end_pc: handler.end_pc,
+            handler: block,
+            catch: CatchKind {
+                class: handler.catch_type.clone(),
+            },
+        });
+        for (slot, old) in kept.iter().enumerate() {
+            // A handler entry is entered by the JVM, never by falling into it:
+            // its local state is not evidence for another handler's frame.
+            if handler_entry.get(slot).is_some_and(Option::is_some) {
+                continue;
+            }
+            let start_pc = raw[*old].start_pc;
+            if handler.start_pc <= start_pc && start_pc < handler.end_pc {
+                covered_by[slot].push(block);
+            }
+        }
+    }
+    for covered in &mut covered_by {
+        covered.sort_unstable();
+        covered.dedup();
+    }
     Ok(BlockPlan {
         blocks,
         pc_to_block,
         instr_ranges,
         loop_headers,
+        handler_entry,
+        covered_by,
+        handlers,
     })
 }
 
@@ -1489,6 +1580,11 @@ impl<'a> Lifter<'a> {
                         .flatten()
                         .map(|local| (entry.pred, local))
                 })
+                // An LVT range bounds the local's source scope. A version
+                // whose range ends before this block (a catch parameter, for
+                // instance) cannot be carried across the join: Java has no
+                // variable for it there, and emitting the phi would reference
+                // a local that is out of scope.
                 .collect();
             let Some((_, first)) = per_pred.first().copied() else {
                 continue;
@@ -1544,6 +1640,68 @@ impl<'a> Lifter<'a> {
             *entry = Some(local);
         }
         Ok((stack, locals))
+    }
+
+    /// Entry state of an exception handler: the operand stack holds exactly
+    /// the caught exception and locals are the state shared by the covered
+    /// blocks. javac's handler entry frames require that state to agree, so a
+    /// slot with several versions takes the earliest one — the value the
+    /// `try` started with, which `coalesce` unifies when the LVT range covers
+    /// the whole construct.
+    fn handler_entry(
+        &mut self,
+        block: BlockId,
+        start_pc: u32,
+        incoming: &[Incoming],
+        catch: Option<ClassRef>,
+    ) -> Result<(Vec<ValueId>, Vec<Option<LocalId>>), LiftError> {
+        let class = catch.unwrap_or_else(|| ClassRef::new("java/lang/Throwable"));
+        let ty = self.types.add_resolved(TypeRef::Class(class.clone()));
+        let caught = self.values.push(Value {
+            op: ValueOp::Caught,
+            args: SmallVec::new(),
+            ty,
+            bci: start_pc,
+            def_block: block,
+            effects: EffectMask::PURE,
+        });
+        let slots = incoming
+            .iter()
+            .map(|entry| entry.locals.len())
+            .max()
+            .unwrap_or(0)
+            .max(self.initial_local.len());
+        let mut locals = vec![None; slots];
+        for (slot, entry) in locals.iter_mut().enumerate() {
+            // A handler is entered from every throw point in its range, so a
+            // slot is only defined when *all* covered blocks name the same
+            // version. Merging otherwise would let a local that only exists on
+            // one path (a nested handler's parameter, for instance) leak into
+            // the handler body, where it is out of scope. Java's definite
+            // assignment gives the same answer for source-level variables.
+            let mut versions = incoming
+                .iter()
+                .map(|incoming| incoming.locals.get(slot).copied().flatten());
+            let Some(Some(first)) = versions.next() else {
+                continue;
+            };
+            if versions.any(|version| version != Some(first)) {
+                continue;
+            }
+            if let Some(ty) = self
+                .find_frame(start_pc)
+                .and_then(|frame| {
+                    frame
+                        .local(u16::try_from(slot).unwrap_or(u16::MAX))
+                        .cloned()
+                })
+                .and_then(|ty| frame_type_ref(&ty))
+            {
+                self.refine_var(first, ty);
+            }
+            *entry = Some(first);
+        }
+        Ok((vec![caught], locals))
     }
 
     fn local_value(&mut self, pred: BlockId, local: LocalId) -> ValueId {

@@ -201,6 +201,23 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
             refine_expr(iterable, types);
             refine_stmt(body, types);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                refine_expr(&mut resource.init, types);
+            }
+            refine_stmt(body, types);
+            for clause in catches {
+                refine_stmt(&mut clause.body, types);
+            }
+            if let Some(finally_) = finally_ {
+                refine_stmt(finally_, types);
+            }
+        }
         Stmt::Labeled { body, .. } => refine_stmt(body, types),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => refine_expr(expr, types),
@@ -491,6 +508,27 @@ fn walk_uses_stmt(
             walk_uses_expr(iterable, Context::Reference, uses);
             walk_uses_stmt(body, expected, types, vars, uses);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                let target = Context::of(&types.resolved(resource.ty));
+                walk_uses_expr(&resource.init, target, uses);
+                if let Some(flags) = uses.get_mut(&resource.local) {
+                    let _ = flags;
+                }
+            }
+            walk_uses_stmt(body, expected, types, vars, uses);
+            for clause in catches {
+                walk_uses_stmt(&clause.body, expected, types, vars, uses);
+            }
+            if let Some(finally_) = finally_ {
+                walk_uses_stmt(finally_, expected, types, vars, uses);
+            }
+        }
         Stmt::Labeled { body, .. } => walk_uses_stmt(body, expected, types, vars, uses),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
@@ -687,6 +725,24 @@ impl<'a> Walker<'a> {
             Stmt::ForEach { iterable, body, .. } => {
                 self.expr_any(iterable);
                 self.stmt(body, ret);
+            }
+            Stmt::Try {
+                resources,
+                body,
+                catches,
+                finally_,
+            } => {
+                for resource in resources {
+                    let target = self.types.resolved(resource.ty);
+                    self.expr(&mut resource.init, &target);
+                }
+                self.stmt(body, ret);
+                for clause in catches {
+                    self.stmt(&mut clause.body, ret);
+                }
+                if let Some(finally_) = finally_ {
+                    self.stmt(finally_, ret);
+                }
             }
             Stmt::Labeled { body, .. } => self.stmt(body, ret),
             Stmt::Break(_) | Stmt::Continue(_) => {}
@@ -1200,6 +1256,23 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
         Stmt::ForEach { iterable, body, .. } => {
             sanitize_expr(iterable, diags);
             sanitize_stmt(body, diags);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                sanitize_expr(&mut resource.init, diags);
+            }
+            sanitize_stmt(body, diags);
+            for clause in catches {
+                sanitize_stmt(&mut clause.body, diags);
+            }
+            if let Some(finally_) = finally_ {
+                sanitize_stmt(finally_, diags);
+            }
         }
         Stmt::Labeled { body, .. } => sanitize_stmt(body, diags),
         Stmt::Break(_) | Stmt::Continue(_) => {}

@@ -1,0 +1,87 @@
+body withCatch (byte[]) -> int access=static
+  seq
+    decl x3.0 : int
+    try
+     body
+      seq
+        decl x1.0 : java.io.InputStream
+          cast java.io.InputStream  ty=java.io.InputStream  bci=5
+            invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=5
+              new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=0
+              local x0.0  ty=byte[]  bci=4
+        decl x2.0 : java.lang.Object
+          const null  ty=java.lang.Object  bci=9
+        empty
+        try
+         body
+          seq
+            assign x3.0
+              invoke virtual java.io.InputStream.read() -> int  ty=int  bci=12
+                local x1.0  ty=java.io.InputStream  bci=11
+            if
+              unop not  ty=boolean  bci=17
+                binop eq  ty=boolean  bci=17
+                  local x1.0  ty=java.io.InputStream  bci=16
+                  const null  ty=java.lang.Object  bci=17
+            then
+              seq
+                if
+                  binop eq  ty=boolean  bci=21
+                    local x2.0  ty=java.lang.Object  bci=20
+                    const null  ty=java.lang.Object  bci=21
+                then
+                  seq
+                    expr
+                      invoke virtual java.io.InputStream.close() -> void  ty=void  bci=43
+                        local x1.0  ty=java.io.InputStream  bci=42
+                else
+                  seq
+                    try
+                     body
+                      seq
+                        expr
+                          invoke virtual java.io.InputStream.close() -> void  ty=void  bci=25
+                            local x1.0  ty=java.io.InputStream  bci=24
+                     catch [java.lang.Throwable] (x4.0):
+                      seq
+                        expr
+                          invoke virtual java.lang.Throwable.addSuppressed(java.lang.Throwable) -> void  ty=void  bci=36
+                            cast java.lang.Throwable  ty=java.lang.Throwable  bci=33
+                              local x2.0  ty=java.lang.Object  bci=33
+                            local x4.0  ty=java.lang.Throwable  bci=34
+         catch [any] (x3.1):
+          seq
+            decl x2.1 : java.lang.Throwable
+              local x3.1  ty=java.lang.Throwable  bci=49
+            if
+              binop eq  ty=boolean  bci=56
+                local x1.0  ty=java.io.InputStream  bci=55
+                const null  ty=java.lang.Object  bci=56
+            then
+              seq
+            else
+              seq
+                if
+                  binop eq  ty=boolean  bci=60
+                    local x2.0  ty=java.lang.Object  bci=59
+                    const null  ty=java.lang.Object  bci=60
+                then
+                  seq
+                    expr
+                      invoke virtual java.io.InputStream.close() -> void  ty=void  bci=82
+                        local x1.0  ty=java.io.InputStream  bci=81
+                else
+                  seq
+                    expr
+                      invoke virtual java.io.InputStream.close() -> void  ty=void  bci=64
+                        local x1.0  ty=java.io.InputStream  bci=63
+            throw
+              local x3.1  ty=demo.TryResources  bci=0
+     catch [java.io.IOException] (x1.1):
+      seq
+        return
+          const -1  ty=int  bci=89
+    decl x7.0 : int
+      local x3.0  ty=int  bci=46
+    return
+      local x7.0  ty=int  bci=46

@@ -1,0 +1,25 @@
+region nested (int) -> int access=static  regions=18 labels=0
+  seq
+    try entry=b1
+     body
+      seq
+        if b1 follow=-
+         then
+          seq
+            block b4
+            block b5
+         else
+          seq
+            block b2
+            block b3
+     catch [java.lang.IllegalStateException]:
+      seq
+        block b6
+        block b7
+     catch [java.lang.RuntimeException]:
+      seq
+        block b8
+        block b9
+     catch [any]:
+      seq
+        block b10

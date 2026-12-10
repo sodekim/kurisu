@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::diag::{DiagCode, DiagError, Stage};
-use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt, SwitchCase};
+use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt, SwitchCase};
 use crate::ir::cfg::{BlockId, Cfg, Term};
-use crate::ir::region::{LoopKind, Region, RegionArena, RegionId};
+use crate::ir::region::{CatchClause, LoopKind, Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
 use crate::ir::value::{CtorHead, EffectMask, LocalId, Value, ValueArena, ValueId, ValueOp};
 
@@ -73,11 +73,462 @@ pub(crate) fn convert(
         let root = crate::ir::RegionId(arena.regions.len() as u32 - 1);
         converter.emit_region(root, arena, &mut stmts)?;
     }
+    let mut root = Stmt::Seq(stmts);
+    hoist_escaping_locals(&mut root);
     Ok(Body {
-        root: Stmt::Seq(stmts),
+        root,
         types: converter.types,
         vars: converter.vars,
     })
+}
+
+/// `structure` may place a `return` (or its materialized value) just outside
+/// the `try` region, while the value's `VarDecl` stays inside it. Java scoping
+/// then rejects the output. Any local declared inside a `try` and read outside
+/// it is declared before the `try` instead; the inner declaration becomes an
+/// assignment. This keeps the region tree's statement placement intact and
+/// stays local to the one construct that introduced the block scope.
+fn hoist_escaping_locals(stmt: &mut Stmt) {
+    let mut reads = std::collections::BTreeSet::new();
+    collect_reads(stmt, &mut reads);
+    hoist_in_stmt(stmt, &reads);
+}
+
+fn hoist_in_stmt(stmt: &mut Stmt, reads: &std::collections::BTreeSet<LocalId>) {
+    match stmt {
+        Stmt::Seq(stmts) => hoist_in_list(stmts, reads),
+        Stmt::If { then_, else_, .. } => {
+            hoist_in_stmt(then_, reads);
+            if let Some(else_) = else_ {
+                hoist_in_stmt(else_, reads);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                hoist_in_list(&mut case.body, reads);
+            }
+            if let Some(default) = default {
+                hoist_in_stmt(default, reads);
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. } => hoist_in_stmt(body, reads),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for item in init.iter_mut().chain(update.iter_mut()) {
+                hoist_in_stmt(item, reads);
+            }
+            hoist_in_stmt(body, reads);
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            hoist_in_stmt(body, reads);
+            for clause in catches.iter_mut() {
+                hoist_in_stmt(&mut clause.body, reads);
+            }
+            if let Some(finally_) = finally_ {
+                hoist_in_stmt(finally_, reads);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hoist_in_list(stmts: &mut Vec<Stmt>, reads: &std::collections::BTreeSet<LocalId>) {
+    for index in 0..stmts.len() {
+        hoist_in_stmt(&mut stmts[index], reads);
+        let declarations = {
+            let Stmt::Try {
+                resources,
+                body,
+                catches,
+                finally_,
+            } = &stmts[index]
+            else {
+                continue;
+            };
+            if !resources.is_empty() || finally_.is_some() {
+                continue;
+            }
+            let mut inside = std::collections::BTreeSet::new();
+            collect_decls(body, &mut inside);
+            for clause in catches.iter() {
+                collect_decls(&clause.body, &mut inside);
+            }
+            let mut inside_reads = std::collections::BTreeSet::new();
+            collect_try_reads(body, catches, &mut inside_reads);
+            inside
+                .iter()
+                .filter(|local| reads.contains(local) && !inside_reads.contains(local))
+                .filter_map(|local| decl_info(body, *local).map(|ty| (*local, ty)))
+                .collect::<Vec<_>>()
+        };
+        if declarations.is_empty() {
+            continue;
+        }
+        {
+            let Stmt::Try { body, catches, .. } = &mut stmts[index] else {
+                continue;
+            };
+            for (local, _) in &declarations {
+                demote_decl(body, *local);
+                for clause in catches.iter_mut() {
+                    demote_decl(&mut clause.body, *local);
+                }
+            }
+        }
+        for (offset, (local, ty)) in declarations.into_iter().enumerate() {
+            stmts.insert(
+                index + offset,
+                Stmt::VarDecl {
+                    local,
+                    ty,
+                    init: None,
+                },
+            );
+        }
+    }
+}
+
+fn decl_info(stmt: &Stmt, local: LocalId) -> Option<crate::ir::table::TypeVarId> {
+    match stmt {
+        Stmt::VarDecl {
+            local: declared,
+            ty,
+            ..
+        } if *declared == local => Some(*ty),
+        Stmt::Seq(stmts) => stmts.iter().find_map(|stmt| decl_info(stmt, local)),
+        Stmt::If { then_, else_, .. } => decl_info(then_, local)
+            .or_else(|| else_.as_ref().and_then(|else_| decl_info(else_, local))),
+        Stmt::Switch { cases, default, .. } => cases
+            .iter()
+            .find_map(|case| case.body.iter().find_map(|stmt| decl_info(stmt, local)))
+            .or_else(|| {
+                default
+                    .as_ref()
+                    .and_then(|default| decl_info(default, local))
+            }),
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. } => decl_info(body, local),
+        Stmt::For {
+            init, update, body, ..
+        } => init
+            .iter()
+            .chain(update.iter())
+            .find_map(|stmt| decl_info(stmt, local))
+            .or_else(|| decl_info(body, local)),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => decl_info(body, local)
+            .or_else(|| {
+                catches
+                    .iter()
+                    .find_map(|clause| decl_info(&clause.body, local))
+            })
+            .or_else(|| {
+                finally_
+                    .as_ref()
+                    .and_then(|finally_| decl_info(finally_, local))
+            }),
+        _ => None,
+    }
+}
+
+fn demote_decl(stmt: &mut Stmt, local: LocalId) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                demote_decl(stmt, local);
+            }
+        }
+        Stmt::VarDecl {
+            local: declared,
+            init,
+            ..
+        } if *declared == local => {
+            if let Some(value) = init.take() {
+                *stmt = Stmt::Assign {
+                    target: LValue::Local(local),
+                    value,
+                };
+            } else {
+                *stmt = Stmt::Empty;
+            }
+        }
+        Stmt::If { then_, else_, .. } => {
+            demote_decl(then_, local);
+            if let Some(else_) = else_ {
+                demote_decl(else_, local);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &mut case.body {
+                    demote_decl(stmt, local);
+                }
+            }
+            if let Some(default) = default {
+                demote_decl(default, local);
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. } => demote_decl(body, local),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for item in init.iter_mut().chain(update.iter_mut()) {
+                demote_decl(item, local);
+            }
+            demote_decl(body, local);
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            demote_decl(body, local);
+            for clause in catches.iter_mut() {
+                demote_decl(&mut clause.body, local);
+            }
+            if let Some(finally_) = finally_ {
+                demote_decl(finally_, local);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_decls(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_decls(stmt, out);
+            }
+        }
+        Stmt::VarDecl { local, .. } => {
+            out.insert(*local);
+        }
+        Stmt::ForEach { local, body, .. } => {
+            out.insert(*local);
+            collect_decls(body, out);
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_decls(then_, out);
+            if let Some(else_) = else_ {
+                collect_decls(else_, out);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &case.body {
+                    collect_decls(stmt, out);
+                }
+            }
+            if let Some(default) = default {
+                collect_decls(default, out);
+            }
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } => {
+            collect_decls(body, out)
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for item in init.iter().chain(update.iter()) {
+                collect_decls(item, out);
+            }
+            collect_decls(body, out);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                out.insert(resource.local);
+            }
+            collect_decls(body, out);
+            for clause in catches {
+                out.insert(clause.param);
+                collect_decls(&clause.body, out);
+            }
+            if let Some(finally_) = finally_ {
+                collect_decls(finally_, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_try_reads(
+    body: &Stmt,
+    catches: &[crate::ir::body::Catch],
+    out: &mut std::collections::BTreeSet<LocalId>,
+) {
+    collect_reads(body, out);
+    for clause in catches {
+        collect_reads(&clause.body, out);
+    }
+}
+
+fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_reads(stmt, out);
+            }
+        }
+        Stmt::VarDecl { init, .. } => {
+            if let Some(init) = init {
+                collect_expr_reads(init, out);
+            }
+        }
+        Stmt::Assign { target, value } => {
+            match target {
+                LValue::Local(_) => {}
+                LValue::Field { target, .. } => {
+                    if let Some(target) = target {
+                        collect_expr_reads(target, out);
+                    }
+                }
+                LValue::Array { array, index } => {
+                    collect_expr_reads(array, out);
+                    collect_expr_reads(index, out);
+                }
+            }
+            collect_expr_reads(value, out);
+        }
+        Stmt::CtorCall { args, .. } => {
+            for arg in args {
+                collect_expr_reads(arg, out);
+            }
+        }
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
+            collect_expr_reads(expr, out)
+        }
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_reads(expr, out),
+        Stmt::If { cond, then_, else_ } => {
+            collect_expr_reads(cond, out);
+            collect_reads(then_, out);
+            if let Some(else_) = else_ {
+                collect_reads(else_, out);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            collect_expr_reads(selector, out);
+            for case in cases {
+                for stmt in &case.body {
+                    collect_reads(stmt, out);
+                }
+            }
+            if let Some(default) = default {
+                collect_reads(default, out);
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_expr_reads(cond, out);
+            collect_reads(body, out);
+        }
+        Stmt::DoWhile { body, cond } => {
+            collect_reads(body, out);
+            collect_expr_reads(cond, out);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for item in init.iter().chain(update.iter()) {
+                collect_reads(item, out);
+            }
+            if let Some(cond) = cond {
+                collect_expr_reads(cond, out);
+            }
+            collect_reads(body, out);
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            collect_expr_reads(iterable, out);
+            collect_reads(body, out);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                collect_expr_reads(&resource.init, out);
+            }
+            collect_try_reads(body, catches, out);
+            if let Some(finally_) = finally_ {
+                collect_reads(finally_, out);
+            }
+        }
+        Stmt::Labeled { body, .. } => collect_reads(body, out),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => {}
+    }
+}
+
+fn collect_expr_reads(expr: &Expr, out: &mut std::collections::BTreeSet<LocalId>) {
+    match &expr.kind {
+        ExprKind::Const(_) | ExprKind::New(_) => {}
+        ExprKind::Local(local) => {
+            out.insert(*local);
+        }
+        ExprKind::FieldGet { target, .. } => {
+            if let Some(target) = target {
+                collect_expr_reads(target, out);
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            collect_expr_reads(array, out);
+            collect_expr_reads(index, out);
+        }
+        ExprKind::Invoke { args, .. } => {
+            for arg in args {
+                collect_expr_reads(arg, out);
+            }
+        }
+        ExprKind::NewArray { dims, .. } => {
+            for dim in dims {
+                collect_expr_reads(dim, out);
+            }
+        }
+        ExprKind::Cast { value, .. }
+        | ExprKind::UnOp { value, .. }
+        | ExprKind::InstanceOf { value, .. }
+        | ExprKind::Length(value) => collect_expr_reads(value, out),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            collect_expr_reads(lhs, out);
+            collect_expr_reads(rhs, out);
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            collect_expr_reads(cond, out);
+            collect_expr_reads(then_, out);
+            collect_expr_reads(else_, out);
+        }
+    }
 }
 
 /// Placeholder constructor body: `super()/this()` plus a driver-appended
@@ -114,6 +565,9 @@ struct Converter<'a> {
     barriers: Vec<(u32, u32)>,
     next_temp_slot: u16,
     suppressed_terms: Vec<BlockId>,
+    /// Handler-block `LocalPut`s that declare a catch parameter; the clause
+    /// declares the local itself, so the store is not emitted as a statement.
+    suppressed_values: std::collections::BTreeSet<u32>,
     declared: std::collections::BTreeSet<LocalId>,
 }
 
@@ -187,12 +641,90 @@ impl<'a> Converter<'a> {
             barriers,
             next_temp_slot,
             suppressed_terms: Vec::new(),
+            suppressed_values: std::collections::BTreeSet::new(),
             declared: std::collections::BTreeSet::new(),
         }
     }
 
+    /// Values that no emitted statement can observe. A local write whose local
+    /// is never read is dead when its value is pure; the chain then makes a
+    /// phi that only fed that write dead as well. This is what keeps a join's
+    /// leftover `carry the catch parameter into a local` phi out of the
+    /// output: the parameter's Java scope ends with its clause, so the
+    /// assignment would not compile.
+    fn dead_values(&self) -> std::collections::BTreeSet<u32> {
+        let mut read_slots: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+        for value in &self.values.values {
+            if let ValueOp::LocalGet(local) = &value.op {
+                read_slots.insert(local.slot);
+            }
+        }
+        let mut dead: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for (index, value) in self.values.values.iter().enumerate() {
+            if let ValueOp::LocalPut(local) = &value.op {
+                if !read_slots.contains(&local.slot) && self.arg_is_pure(value) {
+                    dead.insert(index as u32);
+                }
+            }
+        }
+        loop {
+            let mut live_uses = vec![0u32; self.values.values.len()];
+            let mut add = |id: ValueId| {
+                if !dead.contains(&id.0) {
+                    if let Some(slot) = live_uses.get_mut(id.0 as usize) {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
+            };
+            for (index, value) in self.values.values.iter().enumerate() {
+                if dead.contains(&(index as u32)) {
+                    continue;
+                }
+                for arg in &value.args {
+                    add(*arg);
+                }
+                if let ValueOp::Phi(args) = &value.op {
+                    for (_, arg) in args {
+                        add(*arg);
+                    }
+                }
+            }
+            for block in &self.cfg.blocks {
+                match &block.term {
+                    Term::Return(Some(value))
+                    | Term::Throw(value)
+                    | Term::Branch { cond: value, .. }
+                    | Term::Switch { key: value, .. } => add(*value),
+                    _ => {}
+                }
+                for value in &block.stack_in {
+                    add(*value);
+                }
+            }
+            let mut changed = false;
+            for (index, value) in self.values.values.iter().enumerate() {
+                if dead.contains(&(index as u32)) || value.effects != EffectMask::PURE {
+                    continue;
+                }
+                if live_uses.get(index).copied().unwrap_or(0) == 0 {
+                    dead.insert(index as u32);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        dead
+    }
+
     fn plan_values(&mut self) {
+        let dead = self.dead_values();
         for id in 0..self.values.values.len() {
+            if dead.contains(&(id as u32)) {
+                self.plans[id] = Plan::Drop;
+                continue;
+            }
             let value = &self.values.values[id];
             let uses = self.uses.get(id).copied().unwrap_or(0);
             let plan = match &value.op {
@@ -203,11 +735,24 @@ impl<'a> Converter<'a> {
                         Plan::Phi
                     }
                 }
+                ValueOp::LocalPut(local)
+                    if !self.local_is_read(*local) && self.arg_is_pure(value) =>
+                {
+                    // A store nobody reads is dead. Its value may be a phi that
+                    // only exists because two blocks disagreed on a slot; that
+                    // disagreement can name a local whose Java scope already
+                    // ended (a catch parameter), so emitting it would not even
+                    // compile.
+                    Plan::Drop
+                }
                 ValueOp::LocalPut(_)
                 | ValueOp::FieldPut { .. }
                 | ValueOp::ArrayStore
                 | ValueOp::MonitorEnter
                 | ValueOp::MonitorExit => Plan::Emit,
+                // The catch parameter store is dropped by the `try` emitter and
+                // the value itself never has an expression form.
+                ValueOp::Caught => Plan::Drop,
                 ValueOp::Invoke { .. } if value.effects == EffectMask::PURE => Plan::Drop,
                 ValueOp::Invoke { .. } if self.is_void(value.ty) => {
                     if uses == 0 {
@@ -242,6 +787,30 @@ impl<'a> Converter<'a> {
                 self.materialize(id);
             }
         }
+    }
+
+    /// Whether any value reads the slot `local` lives in. The check is by
+    /// slot, not by version: versions of one slot share the emitted variable
+    /// whenever `coalesce` merges them, and a store to one version still
+    /// defines what another version's read observes at run time.
+    fn local_is_read(&self, local: LocalId) -> bool {
+        self.values.values.iter().any(|value| match &value.op {
+            ValueOp::LocalGet(used) => used.slot == local.slot,
+            ValueOp::Phi(args) => args.iter().any(|(_, arg)| {
+                self.values.get(*arg).is_some_and(
+                    |arg| matches!(&arg.op, ValueOp::LocalGet(used) if used.slot == local.slot),
+                )
+            }),
+            _ => false,
+        })
+    }
+
+    fn arg_is_pure(&self, value: &Value) -> bool {
+        value.args.iter().all(|arg| {
+            self.values
+                .get(*arg)
+                .is_some_and(|arg| arg.effects == EffectMask::PURE)
+        })
     }
 
     fn materialize(&mut self, id: usize) {
@@ -412,6 +981,7 @@ impl<'a> Converter<'a> {
             ValueOp::MonitorEnter | ValueOp::MonitorExit => {
                 return Err(internal("monitor used as an expression"))
             }
+            ValueOp::Caught => return Err(internal("caught exception used as an expression")),
             ValueOp::Phi(_) => {
                 return Err(DiagError::new(
                     Stage::Convert,
@@ -458,6 +1028,11 @@ impl<'a> Converter<'a> {
                 body,
                 follow,
             } => self.emit_loop(*kind, *header, *body, *follow, arena, out),
+            Region::Try {
+                body,
+                catches,
+                finally_,
+            } => self.emit_try(*body, catches, finally_, arena, out),
             Region::Labeled { label, body } => {
                 let saved = self.declared.clone();
                 let mut stmts = Vec::new();
@@ -495,6 +1070,94 @@ impl<'a> Converter<'a> {
                 out.push(Stmt::Throw(self.expr(*value)?));
                 Ok(())
             }
+        }
+    }
+
+    /// `Region::Try` -> `Stmt::Try`. `structure` only builds the boundary, so
+    /// this is a straight lowering: the body region, one clause per handler
+    /// group (the leading `astore` of each handler block declares the catch
+    /// parameter instead of producing a statement), and a `finally_` only if
+    /// an earlier stage already folded it.
+    fn emit_try(
+        &mut self,
+        body: RegionId,
+        catches: &[CatchClause],
+        finally_: &Option<RegionId>,
+        arena: &RegionArena,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        let saved = self.declared.clone();
+        let mut body_stmts = Vec::new();
+        let result = self.emit_region(body, arena, &mut body_stmts);
+        self.declared = saved;
+        result?;
+        let mut clauses = Vec::with_capacity(catches.len());
+        for clause in catches {
+            let handler = self.region_entry(clause.body, arena)?;
+            let (param, store) = self.catch_param(handler)?;
+            let saved = self.declared.clone();
+            self.suppressed_values.insert(store);
+            let mut clause_stmts = Vec::new();
+            let result = self.emit_region(clause.body, arena, &mut clause_stmts);
+            self.suppressed_values.remove(&store);
+            self.declared = saved;
+            result?;
+            clauses.push(Catch {
+                kinds: clause.kinds.clone(),
+                param,
+                body: Box::new(Stmt::Seq(clause_stmts)),
+            });
+        }
+        let finally_body = match finally_ {
+            Some(region) => {
+                let saved = self.declared.clone();
+                let mut stmts = Vec::new();
+                let result = self.emit_region(*region, arena, &mut stmts);
+                self.declared = saved;
+                result?;
+                Some(Box::new(Stmt::Seq(stmts)))
+            }
+            None => None,
+        };
+        out.push(Stmt::Try {
+            resources: Vec::<Resource>::new(),
+            body: Box::new(Stmt::Seq(body_stmts)),
+            catches: clauses,
+            finally_: finally_body,
+        });
+        Ok(())
+    }
+
+    /// The catch parameter of a handler block is the local its leading
+    /// `astore` writes; `lift` lowered that `astore` to `LocalPut(param)` with
+    /// the `ValueOp::Caught` entry value as its operand.
+    fn catch_param(&self, handler: BlockId) -> Result<(LocalId, u32), DiagError> {
+        let caught = self
+            .cfg
+            .block(handler)
+            .and_then(|block| block.stack_in.first().copied())
+            .ok_or_else(|| internal("catch handler has no caught exception on its stack"))?;
+        let mut best: Option<(u32, u32, LocalId)> = None;
+        for (index, value) in self.values.values.iter().enumerate() {
+            if value.def_block != handler {
+                continue;
+            }
+            let ValueOp::LocalPut(local) = &value.op else {
+                continue;
+            };
+            if value.args.first().copied() != Some(caught) {
+                continue;
+            }
+            let key = (value.bci, index as u32);
+            if best.is_none_or(|(bci, id, _)| key < (bci, id)) {
+                best = Some((key.0, key.1, *local));
+            }
+        }
+        match best {
+            Some((_, id, local)) => Ok((local, id)),
+            None => Err(internal(
+                "catch handler does not store the caught exception into a local",
+            )),
         }
     }
 
@@ -703,9 +1366,10 @@ impl<'a> Converter<'a> {
             Region::If { branch, .. } => Ok(*branch),
             Region::Switch { header, .. } => Ok(*header),
             Region::Loop { header, .. } => Ok(*header),
+            Region::Try { body, .. } => self.region_entry(*body, arena),
             Region::Labeled { body, .. } => self.region_entry(*body, arena),
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {
-                Err(internal("terminal region cannot be an if arm"))
+                Err(internal("terminal region cannot be an arm"))
             }
         }
     }
@@ -877,6 +1541,24 @@ impl<'a> Converter<'a> {
                 }
             }
             Region::Loop { body, .. } => self.find_latch(*body, arena, header),
+            Region::Try {
+                body,
+                catches,
+                finally_,
+            } => {
+                if let Some(found) = self.find_latch(*body, arena, header)? {
+                    return Ok(Some(found));
+                }
+                for clause in catches {
+                    if let Some(found) = self.find_latch(clause.body, arena, header)? {
+                        return Ok(Some(found));
+                    }
+                }
+                match finally_ {
+                    Some(finally_) => self.find_latch(*finally_, arena, header),
+                    None => Ok(None),
+                }
+            }
             Region::Labeled { body, .. } => self.find_latch(*body, arena, header),
             Region::Switch { cases, default, .. } => {
                 let mut seen = Vec::new();
@@ -949,6 +1631,9 @@ impl<'a> Converter<'a> {
             .collect();
         ids.sort_unstable();
         for (_, id) in ids {
+            if self.suppressed_values.contains(&id) {
+                continue;
+            }
             let id = ValueId(id);
             let value = self
                 .values

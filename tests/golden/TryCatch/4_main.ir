@@ -1,0 +1,59 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.TryCatch.typed(int) -> int  ty=int  bci=4
+          const 3  ty=int  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=10
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=18
+        local x2.0  ty=java.io.PrintStream  bci=10
+        invoke static demo.TryCatch.typed(int) -> int  ty=int  bci=15
+          const -3  ty=int  bci=13
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=21
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=28
+        local x3.0  ty=java.io.PrintStream  bci=21
+        invoke static demo.TryCatch.multi(int) -> java.lang.String  ty=java.lang.String  bci=25
+          const 1  ty=int  bci=24
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=31
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=38
+        local x4.0  ty=java.io.PrintStream  bci=31
+        invoke static demo.TryCatch.multi(int) -> java.lang.String  ty=java.lang.String  bci=35
+          const 0  ty=int  bci=34
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=41
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=48
+        local x5.0  ty=java.io.PrintStream  bci=41
+        invoke static demo.TryCatch.multi(int) -> java.lang.String  ty=java.lang.String  bci=45
+          const -1  ty=int  bci=44
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=51
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=58
+        local x6.0  ty=java.io.PrintStream  bci=51
+        invoke static demo.TryCatch.ordered(int) -> int  ty=int  bci=55
+          const 1  ty=int  bci=54
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=61
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=68
+        local x7.0  ty=java.io.PrintStream  bci=61
+        invoke static demo.TryCatch.ordered(int) -> int  ty=int  bci=65
+          const 2  ty=int  bci=64
+    decl x8.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=71
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=78
+        local x8.0  ty=java.io.PrintStream  bci=71
+        invoke static demo.TryCatch.ordered(int) -> int  ty=int  bci=75
+          const 5  ty=int  bci=74
+    return

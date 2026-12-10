@@ -133,3 +133,12 @@ if (r != null) { if (primary != null) { try { r.close(); } catch (Throwable s) {
 - `#19`：资源局部与脱糖形态里合成局部的命名/作用域。
 - `#12`：T1 断言点必须覆盖 typed/multi-catch/顺序、finally 的四类出口与嵌套、TWR 的 A 形态（单/多/空 body/带 catch/带 finally）与至少一条 B 形态、synchronized 的块/嵌套/循环出口/`return`/各类锁/空 body/双向嵌套，以及 `TryOverlap`/`SyncUnpaired` 两条拒绝路径；形态 B 与畸形 class 的生产方式归 `#12`。
 - `#13`：本 ADR 与 `src/ir/CONTRACT.md` 的改动一起收敛进 v0.1 规格。
+
+## 施工记录（#30）
+
+实现 `structure`/`finally`/`try_resources` 时确认了两条本 ADR 隐含、但值得写下来的后果：
+
+- **一个处理器组只在最早的 `start_pc` 处开一个 `Try`。** 同一 handler 保护多段代码时（TWR 的 suppression handler 在正常路径与异常路径各有一份 close），后续段不会另开 `Try`。因此 TWR 判据 3 按「抑制段存在」判，而不是要求每份拷贝都带抑制；`try_resources` 的粘合语句匹配也允许两种 if 极性（javac 依块序把 `r == null` 或 `r != null` 放在 then 侧，rethrow 可能落在任一支）。
+- **handler 入口的局部状态只取所有覆盖块一致的版本。** handler 可由范围内任意抛出点进入；跨路径合并会造出只在某一条路径上存在、且 Java 作用域已经结束的局部（嵌套 handler 的 catch 参数是典型）。`StackMapTable` 帧只补类型，不决定版本。
+- `finally` 的复制体比较忽略 `bci`/`TypeVarId`、合成临时变量按出现顺序配对：每份拷贝是同一段字节码的另一份实例，源码变量由 `coalesce` 保证同一 `LocalId`。
+- A 形态脱糖时两条编译器生成的 catch 子句若无法折成 `try (...)`，必须合成一条 catch-all：两个 `Throwable` 子句不是合法 Java，而 ADR 原文的脱糖示意（catch-all 段落在 `try` 之后）在字节码里是同一 Try 的第二个子句。

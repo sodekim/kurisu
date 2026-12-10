@@ -6,7 +6,7 @@ pub(crate) use crate::model::{
     BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
 };
 
-use crate::ir::region::LabelId;
+use crate::ir::region::{CatchKinds, LabelId};
 use crate::ir::table::{TypeTable, TypeVarId, VarTable};
 use crate::ir::value::{CtorTarget, LocalId};
 
@@ -64,6 +64,16 @@ pub(crate) enum Stmt {
         iterable: Expr,
         body: Box<Stmt>,
     },
+    /// `try`/`catch`/`finally`/try-with-resources (ADR 0009). `resources`
+    /// empty is a plain `try`; `catches` is in exception-table order;
+    /// `finally_` exists only after the `finally` pass folded a catch-all
+    /// clause.
+    Try {
+        resources: Vec<Resource>,
+        body: Box<Stmt>,
+        catches: Vec<Catch>,
+        finally_: Option<Box<Stmt>>,
+    },
     Labeled {
         label: LabelId,
         body: Box<Stmt>,
@@ -91,6 +101,24 @@ pub(crate) struct SwitchCase {
     /// body is not the last group, or when it shares a body with case keys;
     /// `Stmt::Switch.default` is the last-`group`-only form of the same fact.
     pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Catch {
+    pub kinds: CatchKinds,
+    /// The catch parameter local. It is declared by the clause itself; the
+    /// declaring `LocalPut` of the handler block is not emitted as a statement.
+    pub param: LocalId,
+    pub body: Box<Stmt>,
+}
+
+/// One declared resource of a `try (...)` header. The local is declared by
+/// the header, so it never gets a `VarDecl` of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Resource {
+    pub local: LocalId,
+    pub ty: TypeVarId,
+    pub init: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq)]

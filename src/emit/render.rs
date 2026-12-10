@@ -1018,6 +1018,81 @@ fn render_stmt(
             });
             Ok(())
         }
+        Stmt::Try {
+            resources,
+            body: try_body,
+            catches,
+            finally_,
+        } => {
+            let mut header = String::new();
+            if !resources.is_empty() {
+                let mut declared = Vec::with_capacity(resources.len());
+                for resource in resources {
+                    let name = local_name(body, resource.local)?;
+                    let init = expr_text(
+                        &resource.init,
+                        &body.types,
+                        Some(&body.vars),
+                        table,
+                        &body.types.resolved(resource.ty),
+                        PREC_TERNARY,
+                    )?;
+                    declared.push(format!(
+                        "{} {name} = {init}",
+                        table.type_name(&body.types.resolved(resource.ty))
+                    ));
+                }
+                header = format!(" ({})", declared.join("; "));
+            }
+            out.push(format!("{pad}try{header} {{"));
+            render_stmt(
+                try_body,
+                body,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+            )?;
+            for clause in catches {
+                let name = local_name(body, clause.param)?;
+                let kinds = match &clause.kinds {
+                    crate::ir::region::CatchKinds::Any => "Throwable".to_string(),
+                    crate::ir::region::CatchKinds::Types(types) => types
+                        .iter()
+                        .map(|class| table.class_name(class))
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                };
+                out.push(format!("{pad}}} catch ({kinds} {name}) {{"));
+                render_stmt(
+                    &clause.body,
+                    body,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                )?;
+            }
+            if let Some(finally_) = finally_ {
+                out.push(format!("{pad}}} finally {{"));
+                render_stmt(
+                    finally_,
+                    body,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                )?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
         Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
             Stage::Emit,
             DiagCode::SyncUnpaired,
@@ -1071,6 +1146,26 @@ fn stmt_completes(stmt: &Stmt) -> bool {
             else_: Some(else_),
             ..
         } => stmt_completes(then_) || stmt_completes(else_),
+        // JLS 14.21: with a `finally`, completion needs the `finally` to
+        // complete and the body or some clause to complete (an uncaught try
+        // body with no clauses cannot complete normally, but a finally that
+        // returns swallows that).
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => match finally_ {
+            Some(finally_) => {
+                stmt_completes(finally_)
+                    && (catches.is_empty()
+                        || stmt_completes(body)
+                        || catches.iter().any(|clause| stmt_completes(&clause.body)))
+            }
+            None => {
+                stmt_completes(body) || catches.iter().any(|clause| stmt_completes(&clause.body))
+            }
+        },
         Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
         _ => true,
     }

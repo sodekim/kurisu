@@ -3,10 +3,12 @@
 //! `PassReport` already read the single source of truth.
 
 mod coalesce;
+mod finally;
 mod loop_form;
 mod names;
 mod short_circuit;
 mod ternary;
+mod try_resources;
 
 use crate::diag::{DiagError, PassReport, PassStats};
 use crate::ir::Body;
@@ -76,6 +78,8 @@ pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> (PassReport, Vec<DiagE
                 diags.extend(pass_diags);
                 stats
             }
+            PassId::TryResources => try_resources::run(body),
+            PassId::Finally => finally::run(body),
             PassId::Names => names::run(body, ctx),
             PassId::ShortCircuit => short_circuit::run(body, ctx),
             PassId::Ternary => ternary::run(body, ctx),

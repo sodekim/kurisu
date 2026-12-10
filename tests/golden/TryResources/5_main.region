@@ -1,0 +1,12 @@
+region main (java.lang.String[]) -> void access=public static  regions=9 labels=0
+  seq
+    block b1
+    try entry=b2
+     body
+      seq
+        block b2
+        block b3
+     catch [java.io.IOException]:
+      seq
+        block b4
+    block b5

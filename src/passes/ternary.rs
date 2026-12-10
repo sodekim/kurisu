@@ -266,6 +266,25 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
         Stmt::ForEach { iterable, body, .. } => {
             expr_uses(iterable, local) + local_uses(body, local)
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .map(|resource| expr_uses(&resource.init, local))
+                .sum::<u32>()
+                + local_uses(body, local)
+                + catches
+                    .iter()
+                    .map(|clause| local_uses(&clause.body, local))
+                    .sum::<u32>()
+                + finally_
+                    .as_ref()
+                    .map_or(0, |finally_| local_uses(finally_, local))
+        }
         Stmt::Labeled { body, .. } => local_uses(body, local),
         Stmt::Break(_) | Stmt::Continue(_) => 0,
         Stmt::Return(None) | Stmt::Empty => 0,

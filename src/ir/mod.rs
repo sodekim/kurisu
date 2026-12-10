@@ -9,9 +9,11 @@ pub(crate) mod table;
 pub(crate) mod unit;
 pub(crate) mod value;
 
-pub(crate) use body::{Body, Expr, ExprKind, LValue, Stmt};
+pub(crate) use body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt};
 pub(crate) use cfg::{Block, BlockId, CatchKind, Cfg, ExceptionRange, Term};
-pub(crate) use region::{LabelAllocator, LabelId, Region, RegionArena, RegionId};
+pub(crate) use region::{
+    CatchClause, CatchKinds, LabelAllocator, LabelId, Region, RegionArena, RegionId,
+};
 pub(crate) use table::{TypeTable, TypeVar, TypeVarId, VarInfo, VarTable};
 pub(crate) use unit::{ClassDecl, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 pub(crate) use value::{

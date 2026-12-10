@@ -146,6 +146,7 @@ pub enum ValueOp {
     Const(Constant),
     LocalGet(LocalId),
     LocalPut(LocalId),              // 局部写：args = [value]；v0.1 的语句落位节点
+    Caught,                         // 处理器入口栈上的异常对象；只被 astore 的 LocalPut 消费
     OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
@@ -230,6 +231,7 @@ impl EffectMask {
 | --- | --- |
 | `Const` / `LocalGet` / `OuterThis` / `New` | `[]` |
 | `LocalPut` | `[value]` |
+| `Caught` | `[]` |
 | `FieldGet` | `[target]`（非 static）；static 为 `[]` |
 | `FieldPut` | `[target, value]`（非 static）；static 为 `[value]` |
 | `ArrayLoad` | `[array, index]` |
@@ -1074,3 +1076,17 @@ body sumTo (int) -> int access=static
 - `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
 - `Stmt::ForEach` 是 [#28](https://github.com/sodekim/kurisu/issues/28) 的加法形状：`structure` 只产 `LoopKind::While`，`loop_form` 从规范数组/`Iterator` 形状提升，emit 与 body dump 同步渲染；`Region` 仍不出现 `LoopKind::For`。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
+
+### 9.1 #30 施工补充（异常、finally、TWR）
+
+以下是 [#30](https://github.com/sodekim/kurisu/issues/30) 落地的加法形状与实现约定，均不改既有字段：
+
+- **`ValueOp::Caught`**（IR-A 加法）。`lift` 把异常表 handler 入口作为普通块纳入 CFG，入口栈是 `[Caught]`（`ty` 为 catch 类型，catch_all 为 `java/lang/Throwable`，多类型时退 `Throwable`）。javac 的 handler 以 `astore` 开头，所以它恰好被一条 `LocalPut` 消费；`convert` 把这条 `LocalPut` 当作 `catch` 参数声明（见下），不落语句，值本身没有表达式形态。
+- **handler 入口的局部状态**：只取「所有覆盖块（不含其它 handler 入口）命名同一版本」的槽位，其余为未定义。handler 由任意抛出点进入，跨路径合并会造出只在某条路径存在、且 Java 作用域已经结束的局部（例如嵌套 handler 的 catch 参数）。`StackMapTable` 帧只用于补类型。
+- **`Region::Try` 的来源**：处理器组（共享 handler 的异常表条目，自覆盖条目先丢弃）。组内 `Any` 条目可以有多段（`finally`/`synchronized` 在循环里的多段），typed 条目按 kind 合并后各 kind 的 covered 必须相同（multi-catch）；`Any` 与 typed 不混挂。组间关系按正常可达块集合判真包含/相等/不相交，其余 `TryOverlap`。`structure` 在 `min_start_pc` 处建 `Region::Try`，`body` 由普通 outside-in 递归产出、不裁剪；`follow` 取 covered 出口的局部 ipdom（单出口穿过「只被 covered 块到达」的收尾块与终止尾块）。同一入口的多个组按 covered 从小到大嵌套（内层先建，外层 body = 内层 `Try` + 从它的 follow 起的外层尾部）。`finally_` 在 `structure` 里恒为 `None`，折叠归 IR-B。
+- **`Region::Try` 的 handler 边界只在其组的最早 start_pc 处出现一次**。同一 handler 保护多段代码时（TWR 的 suppression handler 在正常路径与异常路径各有一份），后续段不另开 `Try`——这正是 ADR 0009「structure 不识别收尾块、只建边界」的后果；TWR 的判据因此按「抑制段存在」而非「每份拷贝都带抑制」判，见 `try_resources`。
+- **`Stmt::Try` 的降级**：`Region::Try` 的每个 `CatchClause` 对应一个 `Catch`；handler 入口块的 `LocalPut`（`astore`）就是 `Catch.param` 的声明，不落语句；`Region::Try.finally_` 为 `None` 时 `Stmt::Try.finally_` 也为 `None`。catch 类型 `CatchKinds::Any` 打印为 `Throwable`。
+- **`finally` pass**：仅当 Try 恰有一个 catch_all 子句（且在最后）、子句体为 `F; throw t`（`t` 不在 `F` 读）、`F` 正常完成、try body 的每个 `Return`/`Break`/`Continue` 前有 `F` 的结构同构拷贝（`Throw` 豁免：异常路径由 catch-all 跑 `F`）、正常落出前的那份拷贝也在、且 `F` 在预算内时折叠；否则保留脱糖形态并记 `PassStats.skipped`。同构比较忽略 `bci`/`TypeVarId`，合成临时变量按出现顺序配对，源码变量必须同一 `LocalId`（`coalesce` 已跑过）。
+- **`try_resources` pass**：认 A（javac 7/8：`primary` 局部 + 抑制段）与 B（JDK 9+ `--release 8`：无 `primary`，抑制挂在入站异常）两形态，四项判据齐才合成 `Stmt::Try.resources`；缺一项整体保留脱糖形态并记 `PassStats.skipped`。A 形态若两条编译器生成的 catch 子句无法折成 `try (...)`，合成一条 catch-all（`primary = t` + 收尾体 + `throw t`）——两个 `Throwable` 子句不是合法 Java。`$closeResource` 不识别。
+- **`convert` 的两处作用域修正**（`Region` 语句落位带来的后果）：① `Try` 内声明、`Try` 外读取的局部提升为 `Try` 前的裸声明，内部声明改成赋值；② 从未被读取的槽位写入（含只为它存在的 phi）不再落语句，避免把 catch 参数这类作用域已结束的局部带出子句。
+- **dump 文案**：`region` 的 Try 行是 `try entry=b<n>`，子行 ` body` / ` catch [<kinds>]:` / ` finally:`；`body` 的 Try 是 `try`，资源行 ` resource x<n>.<v> : <type>`，子句行 ` catch [<kinds>] (x<n>.<v>):`。两处文案与 §8.4/§8.5 的原句一致到语义粒度，逐字节以 `tests/golden/` 为准。

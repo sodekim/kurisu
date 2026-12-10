@@ -1,0 +1,46 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x2.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.TryFinally.ret(int) -> int  ty=int  bci=4
+          const 1  ty=int  bci=3
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=10
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=17
+        local x3.0  ty=java.io.PrintStream  bci=10
+        invoke static demo.TryFinally.fallthrough(int) -> int  ty=int  bci=14
+          const 3  ty=int  bci=13
+    expr
+      invoke static demo.TryFinally.loopExits(int) -> void  ty=void  bci=21
+        const 5  ty=int  bci=20
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=32
+        local x4.0  ty=java.io.PrintStream  bci=24
+        invoke static demo.TryFinally.thrower(int) -> int  ty=int  bci=29
+          const 7  ty=int  bci=27
+    try
+     body
+      seq
+        decl x5.0 : java.io.PrintStream
+          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=35
+        expr
+          invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=43
+            local x5.0  ty=java.io.PrintStream  bci=35
+            invoke static demo.TryFinally.thrower(int) -> int  ty=int  bci=40
+              const -7  ty=int  bci=38
+     catch [java.lang.IllegalArgumentException] (x1.0):
+      seq
+        decl x6.0 : java.io.PrintStream
+          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=50
+        expr
+          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
+            local x6.0  ty=java.io.PrintStream  bci=50
+            invoke virtual java.lang.IllegalArgumentException.getMessage() -> java.lang.String  ty=java.lang.String  bci=54
+              local x1.0  ty=java.lang.IllegalArgumentException  bci=53
+    return

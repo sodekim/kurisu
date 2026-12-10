@@ -6,7 +6,7 @@ pub use crate::ir::cfg::BlockId;
 
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::cfg::{Cfg, Term};
-use crate::ir::region::{Region, RegionArena};
+use crate::ir::region::{CatchKinds, Region, RegionArena};
 use crate::ir::table::{TypeTable, TypeVarId};
 use crate::ir::value::{CtorTarget, ValueArena, ValueOp};
 use crate::model::{AccessFlags, MethodInfo, TypeRef, UnOpKind};
@@ -497,6 +497,7 @@ fn value_op_text(op: &ValueOp) -> String {
         ValueOp::Const(constant) => format!("const {}", constant.dump_literal()),
         ValueOp::LocalGet(local) => format!("local x{}.{}", local.slot, local.version),
         ValueOp::LocalPut(local) => format!("localput x{}.{}", local.slot, local.version),
+        ValueOp::Caught => "caught".to_string(),
         ValueOp::FieldGet {
             owner,
             name,
@@ -689,6 +690,41 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
             let _ = writeln!(out, "{indent}labeled label=lbl{}", label.0);
             if let Some(region) = arena.get(*body) {
                 dump_region_node(out, arena, region, depth + 1);
+            }
+        }
+        Region::Try {
+            body,
+            catches,
+            finally_,
+        } => {
+            let declared = arena.entry(*body).map(|block| format!("b{}", block.0));
+            let _ = match declared {
+                Some(entry) => writeln!(out, "{indent}try entry={entry}"),
+                None => writeln!(out, "{indent}try entry=-"),
+            };
+            let _ = writeln!(out, "{indent} body");
+            if let Some(region) = arena.get(*body) {
+                dump_region_node(out, arena, region, depth + 1);
+            }
+            for clause in catches {
+                let kinds = match &clause.kinds {
+                    CatchKinds::Any => "any".to_string(),
+                    CatchKinds::Types(types) => types
+                        .iter()
+                        .map(|class| class.source_name())
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                };
+                let _ = writeln!(out, "{indent} catch [{kinds}]:");
+                if let Some(region) = arena.get(clause.body) {
+                    dump_region_node(out, arena, region, depth + 1);
+                }
+            }
+            if let Some(finally_) = finally_ {
+                let _ = writeln!(out, "{indent} finally:");
+                if let Some(region) = arena.get(*finally_) {
+                    dump_region_node(out, arena, region, depth + 1);
+                }
             }
         }
         Region::Break(label) => {
@@ -911,6 +947,46 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
         } => {
             let _ = writeln!(out, "{indent}labeled lbl{}", label.0);
             dump_stmt(out, body, labeled, depth + 1);
+        }
+        Stmt::Try {
+            resources,
+            body: try_body,
+            catches,
+            finally_,
+        } => {
+            let _ = writeln!(out, "{indent}try");
+            for resource in resources {
+                let _ = writeln!(
+                    out,
+                    "{indent} resource x{}.{} : {}",
+                    resource.local.slot,
+                    resource.local.version,
+                    body.types.resolved(resource.ty).source_name()
+                );
+                dump_expr(out, body, &resource.init, depth + 1);
+            }
+            let _ = writeln!(out, "{indent} body");
+            dump_stmt(out, body, try_body, depth + 1);
+            for clause in catches {
+                let kinds = match &clause.kinds {
+                    CatchKinds::Any => "any".to_string(),
+                    CatchKinds::Types(types) => types
+                        .iter()
+                        .map(|class| class.source_name())
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                };
+                let _ = writeln!(
+                    out,
+                    "{indent} catch [{kinds}] (x{}.{}):",
+                    clause.param.slot, clause.param.version
+                );
+                dump_stmt(out, body, &clause.body, depth + 1);
+            }
+            if let Some(finally_) = finally_ {
+                let _ = writeln!(out, "{indent} finally:");
+                dump_stmt(out, body, finally_, depth + 1);
+            }
         }
         Stmt::Break(label) => {
             let _ = match label {

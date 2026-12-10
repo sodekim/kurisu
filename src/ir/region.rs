@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::value::ValueId;
+use crate::model::ClassRef;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct RegionId(pub(crate) u32);
@@ -60,6 +61,17 @@ pub(crate) enum Region {
         body: RegionId,
         follow: Option<BlockId>,
     },
+    /// Exception construct boundary. `structure` only builds the boundary:
+    /// `body` is the ordinary outside-in region of the handler group's entry
+    /// (never clipped to the covered ranges), each clause body starts at its
+    /// handler entry block, and `finally_` is always `None` here — the IR-B
+    /// `finally` pass turns a catch-all clause into `Stmt::Try.finally_`
+    /// (ADR 0009).
+    Try {
+        body: RegionId,
+        catches: Vec<CatchClause>,
+        finally_: Option<RegionId>,
+    },
     Labeled {
         label: LabelId,
         body: RegionId,
@@ -71,6 +83,21 @@ pub(crate) enum Region {
     Return(Option<ValueId>),
     #[allow(dead_code)]
     Throw(ValueId),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CatchClause {
+    pub kinds: CatchKinds,
+    pub body: RegionId,
+}
+
+/// The exception type list of one handler group, in exception-table order.
+/// `Any` is a `catch_all` clause; a handler cannot mix both (ADR 0009).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CatchKinds {
+    Any,
+    /// Same handler, one entry per type: a multi-catch when there are several.
+    Types(Vec<ClassRef>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -99,6 +126,7 @@ impl RegionArena {
             Region::If { branch, .. } => Some(*branch),
             Region::Switch { header, .. } => Some(*header),
             Region::Loop { header, .. } => Some(*header),
+            Region::Try { body, .. } => self.entry(*body),
             Region::Labeled { body, .. } => self.entry(*body),
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => None,
         }
@@ -209,6 +237,23 @@ impl RegionArena {
                     return Ok(());
                 }
                 self.collect_exits(cfg, *body, exits)?;
+            }
+            Region::Try {
+                body,
+                catches,
+                finally_,
+            } => {
+                // A try has no stored follow (ADR 0009): its normal exit is
+                // the union of what the body and each clause body leave into.
+                // A folded `finally_` decides the exit on its own.
+                if let Some(finally_) = finally_ {
+                    self.collect_exits(cfg, *finally_, exits)?;
+                    return Ok(());
+                }
+                self.collect_exits(cfg, *body, exits)?;
+                for clause in catches {
+                    self.collect_exits(cfg, clause.body, exits)?;
+                }
             }
             Region::Labeled { body, .. } => self.collect_exits(cfg, *body, exits)?,
             Region::Break(_) | Region::Continue(_) | Region::Return(_) | Region::Throw(_) => {}

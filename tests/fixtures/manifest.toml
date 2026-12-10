@@ -124,3 +124,39 @@ main = "demo.NestedLabeled"
 stdout = "java/NestedLabeled/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "TryCatch"
+kind = "semantic"
+src = "java/TryCatch/TryCatch.java"
+main = "demo.TryCatch"
+stdout = "java/TryCatch/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryFinally"
+kind = "semantic"
+src = "java/TryFinally/TryFinally.java"
+main = "demo.TryFinally"
+stdout = "java/TryFinally/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryNestedReturn"
+kind = "semantic"
+src = "java/TryNestedReturn/TryNestedReturn.java"
+main = "demo.TryNestedReturn"
+stdout = "java/TryNestedReturn/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryResources"
+kind = "semantic"
+src = "java/TryResources/TryResources.java"
+main = "demo.TryResources"
+stdout = "java/TryResources/expected.txt"
+exit = 0
+code = ""

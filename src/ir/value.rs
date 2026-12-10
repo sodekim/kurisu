@@ -102,6 +102,12 @@ pub(crate) enum ValueOp {
     /// `effects = WRITES` so the dead-value rule never drops it and so no
     /// other expression moves across the definition point.
     LocalPut(LocalId),
+    /// The exception object pushed by the JVM when a handler block is entered.
+    /// It sits on the handler block's entry stack, so the leading `astore`
+    /// lowers to `LocalPut(param)`: `convert` turns that store into the catch
+    /// clause parameter instead of a statement. The value is never inlined
+    /// and has no expression form of its own.
+    Caught,
     FieldGet {
         owner: ClassRef,
         name: Arc<str>,

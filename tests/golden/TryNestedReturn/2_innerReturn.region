@@ -1,0 +1,27 @@
+region innerReturn (int) -> int access=static  regions=19 labels=0
+  seq
+    try entry=b1
+     body
+      seq
+        if b1 follow=-
+         then
+          seq
+            try entry=b3
+             body
+              seq
+                block b3
+                block b4
+             catch [java.lang.ArithmeticException]:
+              seq
+                block b5
+                block b6
+         else
+          seq
+            block b2
+     catch [java.lang.RuntimeException]:
+      seq
+        block b7
+        block b8
+     catch [any]:
+      seq
+        block b9

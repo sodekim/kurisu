@@ -334,6 +334,23 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>) {
             walk_expr(iterable, names);
             walk_stmt(loop_body, names);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                walk_expr(&resource.init, names);
+            }
+            walk_stmt(body, names);
+            for clause in catches {
+                walk_stmt(&clause.body, names);
+            }
+            if let Some(finally_) = finally_ {
+                walk_stmt(finally_, names);
+            }
+        }
         Stmt::Labeled { body: labeled, .. } => walk_stmt(labeled, names),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr(expr, names),
