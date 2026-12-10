@@ -1,0 +1,11 @@
+body copyOne (java.io.Closeable, java.io.Closeable) -> void access=static
+  seq
+    try
+     resource x2.0 : java.io.Closeable
+      local x0.0  ty=java.io.Closeable  bci=0
+     body
+      seq
+        expr
+          invoke interface java.io.Closeable.close() -> void  ty=void  bci=5
+            local x1.0  ty=java.io.Closeable  bci=4
+        return

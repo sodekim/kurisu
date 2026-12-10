@@ -112,6 +112,12 @@ pub(crate) enum ValueOp {
     OuterThis {
         level: u32,
     },
+    /// The exception object pushed by the JVM when a handler block is entered.
+    /// It sits on the handler block's entry stack, so the leading `astore`
+    /// lowers to `LocalPut(param)`: `convert` turns that store into the catch
+    /// clause parameter instead of a statement. The value is never inlined
+    /// and has no expression form of its own.
+    Caught,
     FieldGet {
         owner: ClassRef,
         name: Arc<str>,

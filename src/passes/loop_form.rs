@@ -715,6 +715,23 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
         Stmt::ForEach { iterable, body, .. } => {
             expr_reads(iterable, local) || reads_local(body, local)
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .any(|resource| expr_reads(&resource.init, local))
+                || reads_local(body, local)
+                || catches
+                    .iter()
+                    .any(|clause| reads_local(&clause.body, local))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|finally_| reads_local(finally_, local))
+        }
         Stmt::Labeled { body, .. } => reads_local(body, local),
         Stmt::Switch {
             selector,

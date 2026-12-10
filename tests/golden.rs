@@ -71,6 +71,13 @@ const LOOPING: [(&str, &str); 3] = [
     ("NestedLabeled", "demo.NestedLabeled"),
 ];
 
+const TRY: [(&str, &str); 4] = [
+    ("TryCatch", "demo.TryCatch"),
+    ("TryFinally", "demo.TryFinally"),
+    ("TryNestedReturn", "demo.TryNestedReturn"),
+    ("TryResources", "demo.TryResources"),
+];
+
 #[test]
 fn golden_body_and_source() {
     let javac = jdk_tool("javac");
@@ -289,19 +296,61 @@ fn branching_region_and_body_goldens() {
     }
 }
 
+/// Try fixtures keep the full T1 surface: `region`, `body` and the emitted
+/// source, each byte-compared and each dump run twice for determinism.
+#[test]
+fn try_region_body_and_source_goldens() {
+    full_surface_goldens("golden-try", &TRY, |name, text| {
+        if name == "TryCatch" {
+            assert!(
+                text.contains("catch (IllegalStateException | IllegalArgumentException"),
+                "TryCatch: the multi-catch alternation must be kept"
+            );
+        }
+        if name == "TryFinally" {
+            assert!(
+                text.matches("} finally {").count() >= 3,
+                "TryFinally: the folded finally bodies must be emitted: {text}"
+            );
+        }
+        if name == "TryResources" {
+            assert!(
+                text.matches("try (").count() >= 2,
+                "TryResources: try-with-resources headers must be emitted: {text}"
+            );
+        }
+    });
+}
+
 /// Switch fixtures keep the full T1 surface: `region`, `body` and the emitted
 /// source, each byte-compared and each dump run twice for determinism. The
 /// string fixture's `.java` golden is what proves the javac `equals` if-chain
 /// is kept instead of a reconstructed `switch` on `String`.
 #[test]
 fn switch_region_body_and_source_goldens() {
+    full_surface_goldens("golden-switch", &SWITCH, |name, text| {
+        if name == "SwitchString" {
+            assert!(
+                text.contains(".equals("),
+                "{name}: the javac equals if-chain must be kept"
+            );
+            assert!(
+                text.contains(".hashCode()"),
+                "{name}: the desugared hash switch must be kept"
+            );
+        }
+    });
+}
+
+fn full_surface_goldens(work_name: &str, cases: &[(&str, &str)], extra: impl Fn(&str, &str)) {
     let javac = jdk_tool("javac");
     verify_jdk8(&javac);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let work = root.join("target/golden-switch");
+    let work = root.join("target").join(work_name);
     let _ = fs::remove_dir_all(&work);
 
-    for (name, main) in SWITCH {
+    for (name, main) in cases {
+        let (name, main) = (*name, *main);
         let bytes = compile_named_fixture(&javac, &root, &work, name, main);
         let golden = root.join("tests/golden").join(name);
 
@@ -338,16 +387,7 @@ fn switch_region_body_and_source_goldens() {
             read_golden(&golden.join(file_name)),
             "{name}: source golden"
         );
-        if name == "SwitchString" {
-            assert!(
-                text.contains(".equals("),
-                "{name}: the javac equals if-chain must be kept"
-            );
-            assert!(
-                text.contains(".hashCode()"),
-                "{name}: the desugared hash switch must be kept"
-            );
-        }
+        extra(name, text);
 
         let mut expected: Vec<String> = vec![file_name.clone()];
         for (kind, dump_kind, extension) in [

@@ -433,6 +433,32 @@ fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
             collect_expr_refs(iterable, refs);
             collect_stmt_refs(body, types, refs);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            // A resource header and a catch clause both spell a type, so the
+            // referenced-type set must carry them like any other type use.
+            for resource in resources {
+                let ty = types.resolved(resource.ty);
+                collect_type_ref(&ty, refs);
+                collect_expr_refs(&resource.init, refs);
+            }
+            collect_stmt_refs(body, types, refs);
+            for clause in catches {
+                if let crate::ir::region::CatchKinds::Types(kinds) = &clause.kinds {
+                    for class in kinds {
+                        refs.types.insert(class.as_str().to_string());
+                    }
+                }
+                collect_stmt_refs(&clause.body, types, refs);
+            }
+            if let Some(finally_) = finally_ {
+                collect_stmt_refs(finally_, types, refs);
+            }
+        }
         Stmt::Labeled { body, .. } => collect_stmt_refs(body, types, refs),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Empty | Stmt::Return(None) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_refs(expr, refs),
@@ -1040,6 +1066,23 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
         Stmt::ForEach { iterable, body, .. } => {
             expr_uses_slot(iterable, slot) || stmt_uses_slot(body, slot)
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .any(|resource| expr_uses_slot(&resource.init, slot))
+                || stmt_uses_slot(body, slot)
+                || catches
+                    .iter()
+                    .any(|clause| stmt_uses_slot(&clause.body, slot))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|stmt| stmt_uses_slot(stmt, slot))
+        }
         Stmt::Labeled { body, .. } => stmt_uses_slot(body, slot),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses_slot(expr, slot),
@@ -1205,6 +1248,23 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
         Stmt::ForEach { iterable, body, .. } => {
             collect_expr_field_refs(iterable, class, refs);
             collect_field_refs_in(body, class, refs);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                collect_expr_field_refs(&resource.init, class, refs);
+            }
+            collect_field_refs_in(body, class, refs);
+            for clause in catches {
+                collect_field_refs_in(&clause.body, class, refs);
+            }
+            if let Some(finally_) = finally_ {
+                collect_field_refs_in(finally_, class, refs);
+            }
         }
         Stmt::Labeled { body, .. } => collect_field_refs_in(body, class, refs),
         Stmt::Break(_) | Stmt::Continue(_) => {}

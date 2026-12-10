@@ -254,6 +254,29 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
             rename_expr(iterable, keep, members);
             rename_stmt(body, keep, members);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                if members.contains(&resource.local) {
+                    resource.local = keep;
+                }
+                rename_expr(&mut resource.init, keep, members);
+            }
+            rename_stmt(body, keep, members);
+            for clause in catches {
+                if members.contains(&clause.param) {
+                    clause.param = keep;
+                }
+                rename_stmt(&mut clause.body, keep, members);
+            }
+            if let Some(finally_) = finally_ {
+                rename_stmt(finally_, keep, members);
+            }
+        }
         Stmt::Labeled { body, .. } => rename_stmt(body, keep, members),
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_expr(expr, keep, members),
@@ -325,6 +348,20 @@ fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
             fold_decls(body, keep, plan, seen);
         }
         Stmt::ForEach { body, .. } => fold_decls(body, keep, plan, seen),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            fold_decls(body, keep, plan, seen);
+            for clause in catches {
+                fold_decls(&mut clause.body, keep, plan, seen);
+            }
+            if let Some(finally_) = finally_ {
+                fold_decls(finally_, keep, plan, seen);
+            }
+        }
         Stmt::Break(_) | Stmt::Continue(_) => {}
     }
 }
@@ -513,6 +550,23 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
         Stmt::ForEach { iterable, body, .. } => {
             visit_expr_reads(iterable, visit);
             visit_reads(body, visit);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                visit_expr_reads(&resource.init, visit);
+            }
+            visit_reads(body, visit);
+            for clause in catches {
+                visit_reads(&clause.body, visit);
+            }
+            if let Some(finally_) = finally_ {
+                visit_reads(finally_, visit);
+            }
         }
         Stmt::Labeled { body, .. } => visit_reads(body, visit),
         Stmt::Break(_) | Stmt::Continue(_) => {}

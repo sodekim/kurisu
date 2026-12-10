@@ -1,0 +1,25 @@
+body ret (int) -> int access=static
+  seq
+    try
+     body
+      seq
+        decl x1.0 : int
+          binop add  ty=int  bci=2
+            local x0.0  ty=int  bci=0
+            const 1  ty=int  bci=1
+        return
+          local x1.0  ty=int  bci=29
+     finally:
+      seq
+        decl x4.0 : java.io.PrintStream
+          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=32
+        expr
+          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=54
+            local x4.0  ty=java.io.PrintStream  bci=32
+            invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=51
+              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=48
+                invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=44
+                  invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=39
+                    new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=35
+                  const "ret "  ty=java.lang.String  bci=42
+                local x0.0  ty=int  bci=47

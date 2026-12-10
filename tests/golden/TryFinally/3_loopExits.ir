@@ -1,0 +1,63 @@
+body loopExits (int) -> void access=static
+  seq
+    for
+    init
+      decl x1.0 : int
+        const 0  ty=int  bci=0
+    cond
+      unop not  ty=boolean  bci=4
+        binop ge  ty=boolean  bci=4
+          local x1.0  ty=int  bci=2
+          local x0.0  ty=int  bci=3
+    step
+      assign x1.0 op=add
+        const 1  ty=int  bci=154
+    body
+      seq
+        try
+         body
+          seq
+            if
+              binop ne  ty=boolean  bci=9
+                local x1.0  ty=int  bci=7
+                const 1  ty=int  bci=8
+            then
+              seq
+                if
+                  binop ne  ty=boolean  bci=42
+                    local x1.0  ty=int  bci=40
+                    const 3  ty=int  bci=41
+                then
+                  seq
+                    decl x5.0 : java.io.PrintStream
+                      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=73
+                    expr
+                      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=95
+                        local x5.0  ty=java.io.PrintStream  bci=73
+                        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=92
+                          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=89
+                            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=85
+                              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=80
+                                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=76
+                              const "i="  ty=java.lang.String  bci=83
+                            local x1.0  ty=int  bci=88
+                else
+                  seq
+                    break
+            else
+              seq
+         finally:
+          seq
+            decl x7.0 : java.io.PrintStream
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=127
+            expr
+              invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=149
+                local x7.0  ty=java.io.PrintStream  bci=127
+                invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=146
+                  invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=143
+                    invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=139
+                      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=134
+                        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=130
+                      const "fin "  ty=java.lang.String  bci=137
+                    local x1.0  ty=int  bci=142
+    return

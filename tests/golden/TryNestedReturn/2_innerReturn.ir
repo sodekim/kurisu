@@ -1,0 +1,54 @@
+body innerReturn (int) -> int access=static
+  seq
+    try
+     body
+      seq
+        if
+          binop ne  ty=boolean  bci=1
+            local x0.0  ty=int  bci=0
+            const 0  ty=int  bci=1
+        then
+          seq
+            try
+             body
+              seq
+                decl x1.0 : int
+                  binop div  ty=int  bci=17
+                    const 10  ty=int  bci=14
+                    local x0.0  ty=int  bci=16
+                decl x5.0 : int
+                  local x1.0  ty=int  bci=44
+                return
+                  local x5.0  ty=int  bci=44
+             catch [java.lang.ArithmeticException] (x1.1):
+              seq
+                decl x2.0 : int
+                  const 0  ty=int  bci=47
+                return
+                  local x2.0  ty=int  bci=74
+        else
+          seq
+            throw
+              invoke special java.lang.ArithmeticException.<init>(java.lang.String) -> void  ty=java.lang.ArithmeticException  bci=10
+                new java.lang.ArithmeticException  ty=java.lang.ArithmeticException  bci=4
+                const "zero"  ty=java.lang.String  bci=8
+     catch [java.lang.RuntimeException] (x1.2):
+      seq
+        decl x2.1 : int
+          const -1  ty=int  bci=77
+        return
+          local x2.1  ty=int  bci=104
+     finally:
+      seq
+        decl x8.0 : java.io.PrintStream
+          fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=107
+        expr
+          invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=129
+            local x8.0  ty=java.io.PrintStream  bci=107
+            invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=126
+              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=123
+                invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=119
+                  invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=114
+                    new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=110
+                  const "inner "  ty=java.lang.String  bci=117
+                local x0.0  ty=int  bci=122
