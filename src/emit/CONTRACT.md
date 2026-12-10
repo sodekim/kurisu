@@ -120,11 +120,10 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 ### 4.4 标识符
 
-- 合法 Java 8 标识符（含 Unicode 字母、`$`、`_`）直接输出；Java 8 关键字不能作名字。
+- 合法 Java 8 标识符（含 Unicode 字母、`$`）直接输出；Java 8 关键字与 `_` 不能作名字（`_` 在 Java 8 只是告警，Java 9+ 是关键字，留着会打死 JDK 25 软轴）。
 - 成员名/类型名非法或撞关键字 → 不偷偷改名，类级 `EmitFailed`（改名会改变二进制契约）。
-- 局部变量名非法 → 该方法降级 + `Unrepresentable`。
-- `VarTable.name` 缺失时按 `LocalId` 生成确定性 fallback：`this`、参数 `argN`（按参数序号）、局部 `varN`（按 `(slot, version)` 升序）；方法作用域内冲突追加 `_2`、`_3`。命名 pass 给的名字优先。
-- 变量名与类型名没有命名空间冲突，不需要为避让类型而改名。
+- 局部变量名由 `names` pass 定（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）：`emit` **不改名、不做缺省命名**；`VarTable.name` 缺失是内部错误，不是降级输入，也不在打印前做补名。
+- `names` 保证名字方法内全局唯一（`this`、参数、源码变量、合成变量同一命名空间），并避让本方法会打印的类型简单名——变量名会遮蔽类型名，`String.valueOf(x)` 这类限定名会解析到变量。
 
 ## 5. 渲染
 
@@ -213,7 +212,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 | --- | --- |
 | `Const` | §5.7 |
 | `Local` | `NameTable` 的变量名 |
-| `FieldGet` | `owner.name` / `name`（static 无 target） |
+| `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
@@ -259,7 +258,7 @@ pub struct EmitOutput {
 ```
 
 - **类级失败**：`prepare` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、局部名非法、`NewArray` 形态不支持、`InstanceOf` 基本类型。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: Unrepresentable, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原、未合成的 monitor、无法渲染的常量、`NewArray` 形态不支持、`InstanceOf` 基本类型。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -272,7 +271,7 @@ pub struct EmitOutput {
 4. 输出是合法 UTF-8；文件末尾恰好一个 LF。
 5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。
 6. `Unit` 的成员顺序是 classfile 顺序；`emit` 不重排。
-7. `emit` 不做命名算法；`VarTable.name` 缺失只按 §4.4 fallback，不做可读性推断。
+7. `emit` 不做命名算法：名字由 `names` pass 定（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)），`emit` 不改名、不补名。
 
 ## 8. 变更规则
 
