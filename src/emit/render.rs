@@ -9,6 +9,7 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
+use crate::model::signature;
 use crate::model::Ctx;
 use crate::model::{format_constant, AccessFlags, BinOpKind, ClassRef, TypeRef, UnOpKind};
 
@@ -56,40 +57,79 @@ fn render_class(
         ));
     }
     let pad = "    ".repeat(indent);
+    let mut class_params: Vec<signature::TypeParam> = Vec::new();
+    let mut type_params = String::new();
+    let mut super_text: Option<String> = None;
+    let mut interfaces_text: Vec<String> = class
+        .interfaces
+        .iter()
+        .map(|interface| table.class_name(interface))
+        .collect();
+    if let Some(raw) = &class.signature {
+        match signature::parse_class(raw.as_str()) {
+            Ok(sig)
+                if signature::validate_class(&sig, class.super_.as_ref(), &class.interfaces) =>
+            {
+                type_params = signature::render_type_params(&sig.type_params);
+                class_params = sig.type_params.clone();
+                if let Some(super_) = &class.super_ {
+                    if super_.as_str() != "java/lang/Object" {
+                        super_text = Some(signature::render_type(&sig.super_));
+                    }
+                }
+                interfaces_text = sig.interfaces.iter().map(signature::render_type).collect();
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                "class signature does not match the class descriptor; falling back",
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!("class signature is malformed ({message}); falling back"),
+            )),
+        }
+    }
+    if super_text.is_none() {
+        if let Some(super_) = &class.super_ {
+            if super_.as_str() != "java/lang/Object" {
+                super_text = Some(table.class_name(super_));
+            }
+        }
+    }
     let mut header = String::new();
     header.push_str(&pad);
     header.push_str(&class_modifiers(class));
     header.push_str("class ");
     header.push_str(class.name.binary_simple_name());
-    if let Some(super_) = &class.super_ {
-        if super_.as_str() != "java/lang/Object" {
-            header.push_str(" extends ");
-            header.push_str(&table.class_name(super_));
-        }
+    header.push_str(&type_params);
+    if let Some(super_text) = super_text {
+        header.push_str(" extends ");
+        header.push_str(&super_text);
     }
-    if !class.interfaces.is_empty() {
+    if !interfaces_text.is_empty() {
         header.push_str(" implements ");
-        header.push_str(
-            &class
-                .interfaces
-                .iter()
-                .map(|interface| table.class_name(interface))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        header.push_str(&interfaces_text.join(", "));
     }
     header.push_str(" {");
     lines.push(header);
 
     let mut members: Vec<Vec<String>> = Vec::new();
     for field in &class.fields {
-        members.push(render_field(field, table, indent + 1)?);
+        let (field_lines, field_diags) = render_field(field, table, indent + 1, &class_params)?;
+        diags.extend(field_diags);
+        members.push(field_lines);
     }
     if let Some(static_init) = &class.static_init {
-        members.push(render_static_init(static_init, class, table, indent + 1)?);
+        let (init_lines, init_diags) =
+            render_static_init(static_init, class, table, indent + 1, None)?;
+        diags.extend(init_diags);
+        members.push(init_lines);
     }
     for method in &class.methods {
-        let (method_lines, method_diags) = render_method(method, class, table, indent + 1);
+        let (method_lines, method_diags) =
+            render_method(method, class, table, indent + 1, &class_params);
         diags.extend(method_diags);
         members.push(method_lines);
     }
@@ -124,7 +164,9 @@ fn render_field(
     field: &FieldDecl,
     table: &NameTable,
     indent: usize,
-) -> Result<Vec<String>, DiagError> {
+    class_params: &[signature::TypeParam],
+) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
+    let mut diags = Vec::new();
     let mut mods = Vec::new();
     for (flag, text) in [
         (AccessFlags::PUBLIC, "public"),
@@ -145,7 +187,31 @@ fn render_field(
         line.push_str(&mods.join(" "));
         line.push(' ');
     }
-    line.push_str(&table.type_name(&field.info.desc));
+    let mut rendered = table.type_name(&field.info.desc);
+    if let Some(raw) = &field.info.signature {
+        match signature::parse_field(raw.as_str()) {
+            Ok(sig) if signature::validate_field(&sig, &field.info.desc, class_params) => {
+                rendered = signature::render_type(&sig);
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "field signature of {} does not match its descriptor; falling back",
+                    field.info.name
+                ),
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "field signature of {} is malformed ({message}); falling back",
+                    field.info.name
+                ),
+            )),
+        }
+    }
+    line.push_str(&rendered);
     line.push(' ');
     line.push_str(&field.info.name);
     if let Some(init) = &field.init {
@@ -161,7 +227,7 @@ fn render_field(
         line.push_str(&expr);
     }
     line.push(';');
-    Ok(vec![line])
+    Ok((vec![line], diags))
 }
 
 fn render_static_init(
@@ -169,7 +235,9 @@ fn render_static_init(
     class: &ClassDecl,
     table: &NameTable,
     indent: usize,
-) -> Result<Vec<String>, DiagError> {
+    method_index: Option<usize>,
+) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
+    let mut diags = Vec::new();
     let pad = "    ".repeat(indent);
     // A blank `static final` field may only be assigned by its simple name in
     // a static initializer (JLS 16); `Owner.FIELD = ...` does not compile.
@@ -201,6 +269,8 @@ fn render_static_init(
                     indent + 1,
                     Some(&blank_finals),
                     &mut lines,
+                    &mut diags,
+                    method_index,
                 )?;
             }
         }
@@ -213,12 +283,14 @@ fn render_static_init(
                     indent + 1,
                     Some(&blank_finals),
                     &mut lines,
+                    &mut diags,
+                    method_index,
                 )?;
             }
         }
     }
     lines.push(format!("{pad}}}"));
-    Ok(lines)
+    Ok((lines, diags))
 }
 
 fn render_method(
@@ -226,16 +298,16 @@ fn render_method(
     class: &ClassDecl,
     table: &NameTable,
     indent: usize,
+    class_params: &[signature::TypeParam],
 ) -> (Vec<String>, Vec<DiagError>) {
     let pad = "    ".repeat(indent);
     let mut diags = Vec::new();
-    let signature = match method_signature(method, class, table, indent) {
-        Ok(signature) => signature,
-        Err(error) => {
-            diags.push(error.for_method(usize::from(method.id.0)));
-            method_signature_fallback(method, class, table, indent)
-        }
-    };
+    let (signature, signature_diags) = method_signature(method, class, table, indent, class_params);
+    diags.extend(
+        signature_diags
+            .into_iter()
+            .map(|diag| diag.for_method(usize::from(method.id.0))),
+    );
 
     let is_abstract = method.info.flags.contains(AccessFlags::ABSTRACT)
         || method.info.flags.contains(AccessFlags::NATIVE);
@@ -247,7 +319,14 @@ fn render_method(
     if let Some(code) = method.stub {
         body_lines.extend(placeholder(&pad, method, table, code));
     } else if let Some(body) = &method.body {
-        match render_body_stmts(body, table, indent + 1, &mut body_lines) {
+        match render_body_stmts(
+            body,
+            table,
+            indent + 1,
+            &mut body_lines,
+            &mut diags,
+            Some(usize::from(method.id.0)),
+        ) {
             Ok(()) => {}
             Err(error) => {
                 let code = error.code;
@@ -280,32 +359,128 @@ fn method_signature(
     class: &ClassDecl,
     table: &NameTable,
     indent: usize,
-) -> Result<String, DiagError> {
+    class_params: &[signature::TypeParam],
+) -> (String, Vec<DiagError>) {
     let pad = "    ".repeat(indent);
-    let mut line = pad;
-    line.push_str(&method_modifiers(method));
-    if &*method.info.name == "<init>" {
-        line.push_str(class.name.binary_simple_name());
+    let mut diags = Vec::new();
+    let visible = usize::from(method.elided_params);
+    let varargs = method.info.flags.contains(AccessFlags::VARARGS);
+    let name = if &*method.info.name == "<init>" {
+        class.name.binary_simple_name().to_string()
     } else {
-        line.push_str(&table.type_name(&method.info.desc.ret));
-        line.push(' ');
-        line.push_str(&method.info.name);
+        method.info.name.to_string()
+    };
+
+    if let Some(raw) = &method.info.signature {
+        match signature::parse_method(raw.as_str()) {
+            Ok(sig) if signature::validate_method(&sig, &method.info.desc, class_params) => {
+                let mut line = pad.clone();
+                line.push_str(&method_modifiers(method));
+                line.push_str(&signature::render_type_params(&sig.type_params));
+                if !matches!(
+                    &sig.ret,
+                    signature::TypeSig::Primitive(crate::model::Primitive::Void)
+                ) {
+                    line.push_str(&signature::render_type(&sig.ret));
+                    line.push(' ');
+                }
+                line.push_str(&name);
+                line.push('(');
+                match render_params_with_types(method, table, &sig.params, visible) {
+                    Ok(rendered) => {
+                        line.push_str(&rendered);
+                    }
+                    Err(error) => {
+                        diags.push(error);
+                        let mut fallback = pad.clone();
+                        fallback.push_str(&method_signature_fallback(method, class, table, indent));
+                        return (fallback, diags);
+                    }
+                }
+                line.push(')');
+                let throws: Vec<String> = if sig.throws.is_empty() {
+                    method
+                        .info
+                        .exceptions
+                        .iter()
+                        .map(|class| table.class_name(class))
+                        .collect()
+                } else {
+                    sig.throws.iter().map(signature::render_type).collect()
+                };
+                if !throws.is_empty() {
+                    line.push_str(" throws ");
+                    line.push_str(&throws.join(", "));
+                }
+                return (line, diags);
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "method signature of {} does not match its descriptor; falling back",
+                    method.info.name
+                ),
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "method signature of {} is malformed ({message}); falling back",
+                    method.info.name
+                ),
+            )),
+        }
     }
-    line.push('(');
-    line.push_str(&render_params(method, table)?);
-    line.push(')');
-    Ok(line)
+
+    let mut line = pad;
+    line.push_str(&method_signature_fallback(method, class, table, indent));
+    let _ = varargs;
+    (line, diags)
+}
+
+fn render_params_with_types(
+    method: &MethodDecl,
+    table: &NameTable,
+    types: &[signature::TypeSig],
+    visible: usize,
+) -> Result<String, DiagError> {
+    let mut params = Vec::new();
+    let mut slot = if method.info.flags.contains(AccessFlags::STATIC) {
+        0
+    } else {
+        1
+    };
+    let varargs = method.info.flags.contains(AccessFlags::VARARGS);
+    let last = method.info.desc.params.len().saturating_sub(1);
+    for (index, param) in method.info.desc.params.iter().enumerate() {
+        if index >= visible {
+            let name = param_name(method, slot, index)?;
+            let mut text = match types.get(index) {
+                Some(ty) => signature::render_type(ty),
+                None => table.type_name(param),
+            };
+            if varargs && index == last && types.len() > index {
+                if let Some(signature::TypeSig::Array(elem)) = types.get(index) {
+                    text = format!("{}...", signature::render_type(elem));
+                } else {
+                    text.push_str("...");
+                }
+            }
+            params.push(format!("{text} {name}"));
+        }
+        slot = slot.saturating_add(param.slot_width());
+    }
+    Ok(params.join(", "))
 }
 
 fn method_signature_fallback(
     method: &MethodDecl,
     class: &ClassDecl,
     table: &NameTable,
-    indent: usize,
+    _indent: usize,
 ) -> String {
-    let pad = "    ".repeat(indent);
-    let mut line = pad;
-    line.push_str(&method_modifiers(method));
+    let mut line = method_modifiers(method);
     if &*method.info.name == "<init>" {
         line.push_str(class.name.binary_simple_name());
     } else {
@@ -314,21 +489,20 @@ fn method_signature_fallback(
         line.push_str(&method.info.name);
     }
     line.push('(');
-    let visible = usize::from(method.elided_params);
-    let mut params = Vec::new();
-    for (index, param) in method.info.desc.params.iter().enumerate() {
-        if index >= visible {
-            let mut text = format!("{} p{index}", table.type_name(param));
-            if method.info.flags.contains(AccessFlags::VARARGS)
-                && index + 1 == method.info.desc.params.len()
-            {
-                text = format!("{}... p{index}", table.type_name(param));
-            }
-            params.push(text);
-        }
-    }
-    line.push_str(&params.join(", "));
+    line.push_str(&render_params(method, table).unwrap_or_else(|_| String::new()));
     line.push(')');
+    if !method.info.exceptions.is_empty() {
+        line.push_str(" throws ");
+        line.push_str(
+            &method
+                .info
+                .exceptions
+                .iter()
+                .map(|class| table.class_name(class))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
     line
 }
 
@@ -439,18 +613,21 @@ fn render_body_stmts(
     table: &NameTable,
     indent: usize,
     out: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
 ) -> Result<(), DiagError> {
     match &body.root {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, None, out)?;
+                render_stmt(stmt, body, table, indent, None, out, diags, method_index)?;
             }
             Ok(())
         }
-        stmt => render_stmt(stmt, body, table, indent, None, out),
+        stmt => render_stmt(stmt, body, table, indent, None, out, diags, method_index),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_stmt(
     stmt: &Stmt,
     body: &Body,
@@ -458,18 +635,60 @@ fn render_stmt(
     indent: usize,
     blank_static_finals: Option<&BTreeSet<&str>>,
     out: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                render_stmt(stmt, body, table, indent, blank_static_finals, out)?;
+                render_stmt(
+                    stmt,
+                    body,
+                    table,
+                    indent,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                )?;
             }
             Ok(())
         }
         Stmt::VarDecl { local, ty, init } => {
             let name = local_name(body, *local)?;
-            let mut line = format!("{pad}{} {name}", table.type_name(&body.types.resolved(*ty)));
+            let resolved = body.types.resolved(*ty);
+            let mut rendered = table.type_name(&resolved);
+            if let Some(raw) = body.types.get(*ty).and_then(|var| var.signature.as_ref()) {
+                match signature::parse_field(raw.as_str()) {
+                    Ok(sig) if signature::validate_field(&sig, &resolved, &[]) => {
+                        rendered = signature::render_type(&sig);
+                    }
+                    Ok(_) => diags.push(
+                        DiagError::new(
+                            Stage::Emit,
+                            DiagCode::Unrepresentable,
+                            format!(
+                                "local signature of {} does not match its type; falling back",
+                                local_name(body, *local)?
+                            ),
+                        )
+                        .for_optional_method(method_index),
+                    ),
+                    Err(message) => diags.push(
+                        DiagError::new(
+                            Stage::Emit,
+                            DiagCode::Unrepresentable,
+                            format!(
+                                "local signature of {} is malformed ({message}); falling back",
+                                local_name(body, *local)?
+                            ),
+                        )
+                        .for_optional_method(method_index),
+                    ),
+                }
+            }
+            let mut line = format!("{pad}{rendered} {name}");
             if let Some(init) = init {
                 line.push_str(" = ");
                 line.push_str(&expr_text(
@@ -541,10 +760,28 @@ fn render_stmt(
                 PREC_TERNARY,
             )?;
             out.push(format!("{pad}if ({cond}) {{"));
-            render_stmt(then_, body, table, indent + 1, blank_static_finals, out)?;
+            render_stmt(
+                then_,
+                body,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+            )?;
             if let Some(else_) = else_ {
                 out.push(format!("{pad}}} else {{"));
-                render_stmt(else_, body, table, indent + 1, blank_static_finals, out)?;
+                render_stmt(
+                    else_,
+                    body,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                )?;
             }
             out.push(format!("{pad}}}"));
             Ok(())

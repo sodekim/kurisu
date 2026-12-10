@@ -46,7 +46,7 @@ main ───────► 全部
 ```text
 bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
-       └─ lift::lift ───► LiftOutput { cfg, values, types, ctor_head }
+       └─ lift::lift ───► LiftOutput { cfg, values, types, ctor_head, diags }
             └─ nest::lower ──► Cfg（原地改写外部实例读取）
                  └─ structure::structure ──► StructureOutput { arena, stats }
                       └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
@@ -58,8 +58,10 @@ bytes
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
-- `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
+- `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。`LiftOutput.diags` 承载软约束阶段的非致命诊断（目前是 `DropFrame`），由 `drive` 附上方法索引后并入 `Output.diags`。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
+- `model::CodeView.frames` 是 `StackMapTable` 的解析结果（帧偏移 + slot 对齐的 locals/stack，只有引用类型有值）：`lift` 只在声明候选为 `Unknown` 的块入口使用它；与声明冲突时整帧丢弃并记 `DropFrame`。帧缺失或解析失败不致命，表为空。
+- `model::ClassFile.signature` 是类级泛型签名；`emit::prepare` 原样放进 `ClassDecl.signature`，只供打印，不进类型格。
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。

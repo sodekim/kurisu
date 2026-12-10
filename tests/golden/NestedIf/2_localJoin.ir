@@ -20,21 +20,21 @@ body localJoin (int, int) -> int access=static
             const 0  ty=int  bci=7
         then
           seq
-            decl x2.2 : int
+            assign x2.0
               const 20  ty=int  bci=16
             decl x5.0 : int
-              local x2.2  ty=int  bci=18
+              local x2.0  ty=int  bci=18
             assign x6.0
               local x5.0  ty=int  bci=18
         else
           seq
-            decl x2.1 : int
+            assign x2.0
               const 10  ty=int  bci=10
             decl x4.0 : int
-              local x2.1  ty=int  bci=13
+              local x2.0  ty=int  bci=13
             assign x6.0
               local x4.0  ty=int  bci=13
-    decl x2.3 : int
+    assign x2.0
       local x6.0  ty=int  bci=19
     return
-      local x2.3  ty=int  bci=19
+      local x2.0  ty=int  bci=19
