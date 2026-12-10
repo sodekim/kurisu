@@ -180,6 +180,16 @@ pub struct LambdaBody {
     pub params: Vec<LocalId>,   // lambda 形参，属 body.vars
     pub body: Body,             // 成品 IR-B，已跑完自身的 passes
     pub markers: Vec<ClassRef>, // FLAG_MARKERS；只生成 Intersection cast
+    pub anon: Option<ErasedSam>,// 第 2 档（ADR 0008 §6）：渲染成匿名类
+}
+
+// ADR 0008 §6 第 2 档：bridge 与 instantiatedMethodType 不相容时，
+// lambda 语法承载不了该调用点，改用匿名类。`name` 是 bootstrap
+// `invokedName`（SAM 名），`desc` 是擦除的 `samMethodType`；匿名方法的签名
+// 必须逐字用它，不能换成 instantiatedMethodType（那只是重载，匿名类仍抽象）。
+pub struct ErasedSam {
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
 }
 
 pub struct MethodRefInfo {
@@ -331,7 +341,7 @@ pub struct VarInfo {
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
 10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。值的归属由 `def_block` 决定，`bci` 只做块内排序与区间必要条件（§3.5）。
 11. 非 `PURE` 的值不重排、不丢弃；`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit` 是 effect-only 节点，`ty` 解析为 void，从不被内联进消费者表达式。
-12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。`ExprKind::Lambda.captures` 是**外层**空间的表达式：`body` 里被捕获的 `is_this`/`is_param` 局部（不在 `params` 内，按 slot 升序）与 `captures` 一一对应，`emit` 按位置替换后打印；捕获值的物化只发生在外层，`body` 内部不得前奏赋值。
+12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。`ExprKind::Lambda.captures` 是**外层**空间的表达式：`body` 里被捕获的 `is_this`/`is_param` 局部（不在 `params` 内，按 slot 升序）与 `captures` 一一对应，`emit` 按位置替换后打印；捕获值的物化只发生在外层，`body` 内部不得前奏赋值。`LambdaBody.anon` / `ExprKind::Lambda.anon` 只在第 2 档（[ADR 0008](../../docs/adr/0008-lambda-invokedynamic.md) §6）为 `Some`；此时 `markers` 必须为空（Java 8 不能对匿名类写交集 cast），`emit` 输出 `new Iface() { public <擦除返回> <SAM 名>(...) { … } }` 并记 `SugarDiverged`。
 13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。`markers` 非空时 `convert` 把创建点包成 `TypeRef::Intersection` 的 cast（只打印）。
 14. `def_block` 必须是有效块；`analysis::split` 重建图时把它与 `Term`、`Phi`、`handlers`、`stack_in` 一起按新的 `BlockId` 重映射。
 
@@ -613,6 +623,7 @@ pub enum ExprKind {
         params: Vec<LocalId>,        // SAM 形参，属 body.vars
         body: Box<Body>,             // 成品 IR-B，外层 pass 不进入
         captures: Vec<Expr>,         // 捕获值，属**外层** body 的类型/变量空间
+        anon: Option<ErasedSam>,     // Some = 第 2 档，渲染成匿名类
     },
     MethodRef {
         form: MethodRefForm,
@@ -658,7 +669,7 @@ pub struct BlockResult {
 9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
 10. `Expr.bci` 是源值/指令偏移；合成节点取最小子节点 bci，未知为 `0`。
 11. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
-12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
+12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。`ExprKind::Lambda.anon` 是第 2 档（ADR 0008 §6）的只读标记，由 `lambda` 阶段写入、`convert` 原样搬运，`emit` 据此改印匿名类；任何 pass 不得改写它。
 13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
@@ -1045,7 +1056,7 @@ body sumTo (int) -> int access=static
 - `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `outer-this <level>  ty=<type>  bci=<n>` 是 `ExprKind::OuterThis` 的表达式节点行。
-- `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
+- `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。第 2 档（`anon` 为 `Some`）在 `params=[...]` 之后加 ` fallback=anonymous`，第 1 档不变。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
 
 ### 8.6 CLI

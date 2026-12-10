@@ -1300,15 +1300,22 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
             params,
             body: nested,
             captures,
+            anon,
         } => {
             let params = params
                 .iter()
                 .map(|local| format!("x{}.{}", local.slot, local.version))
                 .collect::<Vec<_>>()
                 .join(",");
+            // ADR 0008 §6 tier 2; tier 1 golden dumps stay byte-identical.
+            let fallback = if anon.is_some() {
+                " fallback=anonymous"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "{indent}lambda params=[{params}]  ty={ty}  bci={}",
+                "{indent}lambda params=[{params}]{fallback}  ty={ty}  bci={}",
                 expr.bci
             );
             for capture in captures {

@@ -160,12 +160,25 @@ pub(crate) enum ValueOp {
 
 /// A recognized lambda call site. `params` are the SAM parameters in the
 /// nested body's `VarTable`; `markers` carries the `FLAG_MARKERS` list, which
-/// `convert` turns into the print-only `TypeRef::Intersection` cast.
+/// `convert` turns into the print-only `TypeRef::Intersection` cast. `anon` is
+/// `Some` only for the ADR 0008 §6 tier 2 anonymous-class fallback.
 #[derive(Clone, Debug)]
 pub(crate) struct LambdaBody {
     pub params: Vec<LocalId>,
     pub body: Body,
     pub markers: Vec<ClassRef>,
+    pub anon: Option<ErasedSam>,
+}
+
+/// Tier 2 (ADR 0008 §6): a call site whose `FLAG_BRIDGES` list cannot be
+/// expressed by lambda syntax, rendered as an anonymous class instead. `name`
+/// is the bootstrap `invokedName` (the SAM method name) and `desc` the erased
+/// `samMethodType`; the anonymous method must spell that erased signature, not
+/// `instantiatedMethodType`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ErasedSam {
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
 }
 
 #[derive(Clone, Debug)]

@@ -435,6 +435,7 @@ bytes
 - 捕获值放 `ValueOp::Lambda.args`，实例 impl 的 `args[0]` 是接收者；内联用替换，不用体内前奏赋值；effectively-final 需要时物化一次性合成临时变量。
 - 方法引用形态由 `implMethod` 引用种类 + 形参个数判定：`Type`/`Ctor`/`Bound`/`Super`；不自洽 → 不识别。
 - 阶梯：lambda/方法引用 → 匿名类回退（仅 `FLAG_BRIDGES` 不相容）→ 拒绝（`Unrepresentable`，4）。javac 8 输入第 1 档覆盖全部形状。
+- 匿名类回退：方法签名取擦除的 `samMethodType`，body 前奏 cast 到实例化形参类型并内联，`this` 捕获打印 `Outer.this`，记 `SugarDiverged`（warn，退出码 0）；无 body（方法引用）、body 反编译失败、或 `FLAG_MARKERS` 非空时仍到第 3 档。
 - 序列化：`FLAG_MARKERS` 非空 → `(A & B)` 交集 cast（`TypeRef::Intersection` 只打印）；`$deserializeLambda$` 丢弃 + `SugarDiverged`。
 - `Ctx::sam` 已删除；SAM 名/擦除签名/实例化签名都来自 bootstrap。
 - `Budget::max_lambda_depth`（ADR 0005）；超限调用点走第 3 档，不截断子树、不记 `StructDepthExceeded`。
