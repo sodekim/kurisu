@@ -27,7 +27,7 @@ main ───────► 全部
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。
 - `analysis`：支配/后支配、自然循环/SCC、def-use；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
-- `convert`：`RegionArena` + `ValueArena` → `Body`；唯一的 A→B 转换点。
+- `convert`：`RegionArena` + `ValueArena` + `Cfg` → `Body`；唯一的 A→B 转换点。`Cfg` 只用来取每块的 `start_pc`/`end_pc` 做语句落位（§3.5），不读 `Block.instrs`；见 [`docs/adr/0006-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0006-ir-a-write-array-monitor-nodes.md)。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件。
 - `emit`：`Body` + `&dyn Ctx` → Java 源码；唯一的语法输出点。
@@ -50,6 +50,7 @@ bytes
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
 - `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
+- `convert` 读 `Cfg` 只取每块的 `start_pc`/`end_pc`（决定值归哪个块、语句按什么顺序发），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
 
 ## 3. IR-A
@@ -121,14 +122,19 @@ pub enum ValueOp {
     Const(Constant),
     LocalGet(LocalId),
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
+    FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     ArrayLoad,
+    ArrayStore,
+    NewArray { array: TypeRef },   // 数组类型含元素类型与维数；args 是已给定的维度
     Invoke { kind: InvokeKind, owner: ClassRef, name: Arc<str>, desc: MethodDescriptor },
     New(ClassRef),
     Cast(TypeRef),
     BinOp(BinOpKind),
     UnOp(UnOpKind),
-    InstanceOf(ClassRef),
+    InstanceOf(TypeRef),
     Length,
+    MonitorEnter,
+    MonitorExit,
     Phi(Vec<(BlockId, ValueId)>),
 }
 
@@ -147,6 +153,7 @@ impl EffectMask {
     pub const READS: Self;     // 读字段/数组
     pub const WRITES: Self;    // 写字段/数组
     pub const CALLS: Self;     // 调用
+    pub const SYNC: Self;      // monitor：进入/退出临界区
 }
 ```
 
@@ -156,7 +163,11 @@ impl EffectMask {
 | --- | --- |
 | `Const` / `LocalGet` / `New` | `[]` |
 | `FieldGet` | `[target]`（非 static）；static 为 `[]` |
+| `FieldPut` | `[target, value]`（非 static）；static 为 `[value]` |
 | `ArrayLoad` | `[array, index]` |
+| `ArrayStore` | `[array, index, value]` |
+| `NewArray` | `[dim0, dim1, ...]`（已给定的维度长度，按维序，`1 <= len <= rank`） |
+| `MonitorEnter` / `MonitorExit` | `[lock]` |
 | `Invoke` | `[receiver?, arg0, arg1, ...]`（static 无 receiver） |
 | `Cast` | `[value]` |
 | `BinOp` | `[lhs, rhs]` |
@@ -165,7 +176,23 @@ impl EffectMask {
 | `Length` | `[array]` |
 | `Phi` | `[]`（参数在 `ValueOp::Phi` 内） |
 
-> 已知缺口：`NewArray`、`FieldPut` / `ArrayStore`、monitor 指令没有对应的 `ValueOp`，而 `convert` 只读 `Region` + `ValueArena`。这些节点与 convert 规则由 [IR-A 写操作、数组创建与 monitor 节点补洞](https://github.com/sodekim/kurisu/issues/20) 补齐；输出层只依赖 IR-B 的 `ExprKind::NewArray`。
+`effects` 位（未列出的 `ValueOp` 保持既有取值）：
+
+| `ValueOp` | `effects` |
+| --- | --- |
+| `NewArray` | `MAY_THROW`（`NegativeArraySizeException` / `OOME`） |
+| `FieldPut` | `WRITES \| MAY_THROW`（非 static 的 `NPE`；静态写还可能触发类初始化） |
+| `ArrayStore` | `WRITES \| MAY_THROW`（`NPE` / `AIOOBE` / `ArrayStoreException`） |
+| `MonitorEnter` / `MonitorExit` | `SYNC \| MAY_THROW`（`NPE` / `IllegalMonitorStateException`） |
+
+约定：
+
+- 效果位是内联屏障的来源：`move_is_legal` 的屏障 = `CALLS | WRITES | SYNC`，与 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3 的「调用、字段写、数组写、monitor」一一对应。
+- `NewArray.array` 是**完整**数组类型（`TypeRef::Array(base, rank)`，`rank >= 1`），`args.len() <= rank`；三种 opcode 在 `lift` 归一：`newarray` → `rank = 1`，`anewarray C` → `rank = 1 + rank(C)`（`C` 可以是数组类，`anewarray [I` 就是源码的 `new int[n][]`），`multianewarray C k` → `rank = rank(C)`、`k` 取指令第三字节。
+- `FieldPut.desc` 来自常量池的字段引用，是结构事实；`ArrayStore` 不存元素类型，元素目标类型由 `args[0].ty` 求（ADR 0002 §13 的 cast 目标表），节点上再存一份就是第二个事实源。
+- `MonitorEnter`/`MonitorExit` 的 `ty` 解析为 void；`convert` 只做直译产出 `Stmt::MonitorEnter`/`MonitorExit`，`Stmt::Synchronized` 仍由 IR-B pass 合成（§5.4 不变量 8），配对、优先级与回退归 [#9](https://github.com/sodekim/kurisu/issues/9)。锁操作数有 1 次 enter + 1..n 次 exit（`uses >= 2`），按 ADR 0002 §3 必然物化成临时变量，所以配对的锁身份是 `ExprKind::Local(LocalId)` 相等。
+- `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
+- `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
 
 ### 3.3 类型与局部变量
 
@@ -213,10 +240,31 @@ pub struct VarInfo {
 4. `Return`/`Throw` 的 `succ` 为空；`analysis::postdom` 在分析视图里把无后继块连到 `exit`。
 5. `handlers` 的范围对齐块边界（`start_pc`/`end_pc` 都是块首），`handler` 是块入口，`end_pc <= code_len`。
 6. `stack_in.len()` 等于块入口栈深；`ValueOp::Phi` 的参数是 `(pred, value)`，`pred` 必须是前驱块。
-7. `uses.len() == values.len()`；`uses` 由 def-use 重算，不手工维护。`uses == 0 && PURE` 可删；`uses == 0 && !PURE` 必须转成 `Stmt::Expr`。
+7. `uses.len() == values.len()`；`uses` 由 def-use 重算，不手工维护，且**计入** `Term` 的引用（分支条件、`return`/`throw` 值、`switch` key）与后继块 `stack_in` 的引用。`uses == 0 && PURE` 可删；`uses == 0 && !PURE` 必须落成语句，形态由 `ValueOp` 决定（§3.5）。
 8. 每个 `Value.ty` 在 `TypeTable` 内；`TypeRef::Unknown` 合法。
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
 10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。
+11. 非 `PURE` 的值不重排、不丢弃；`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit` 是 effect-only 节点，`ty` 解析为 void，从不被内联进消费者表达式。
+
+### 3.5 语句落位与死值
+
+`convert` 把值图折成语句时，位置由 `bci` 唯一决定：
+
+- **块归属**：`Value.bci ∈ [Block.start_pc, Block.end_pc)`。`Phi` 的 `bci` 是汇合块入口 pc（不变量 10），自然归汇合块；`stack_in` 里的值归定义它的前驱块。
+- **块内顺序**：`(bci, ValueId)` 升序。
+- 为此 `convert` 只读 `Cfg` 的 `start_pc`/`end_pc`，不读 `Block.instrs`，也不依赖 `CodeView`。
+
+死值与 effect-only 值的落法：
+
+| 情形 | 落法 |
+| --- | --- |
+| `FieldPut` / `ArrayStore` | `Stmt::Assign { target: LValue::Field / LValue::Array, op: None }` |
+| `MonitorEnter` / `MonitorExit` | `Stmt::MonitorEnter` / `MonitorExit` |
+| `uses == 0` 的 void `Invoke` | `Stmt::Expr(invoke)`（方法调用是合法 StatementExpression） |
+| `uses == 0` 的 `NewArray` 或任何返回非 void 的 effectful 值 | 物化：合成临时变量 + `Stmt::VarDecl { init: Some(..) }` |
+
+- 数组创建不是 Java 的 StatementExpression（`new int[5];` 不可编译），死数组创建只能物化，不能进 `Stmt::Expr`；也不丢——它可能是方法里唯一的 `NegativeArraySizeException` / `OOME` 来源。
+- 内联与否走 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3，屏障是 `CALLS | WRITES | SYNC`。
 
 ## 4. Region
 
@@ -416,13 +464,13 @@ pub struct BlockResult {
 }
 ```
 
-`BlockResult` 只由 `convert` 产出，供 `structure` 包裹成 `Block`/`Seq`；不进入 `Body`。
+`BlockResult` 是 `convert` 的内部中间视图：按块攒语句与终结符，再包成 `Block`/`Seq`；它不进入 `Body`，`structure` 也不产出它（`structure` 在 `convert` 之前运行）。
 
 ### 5.4 IR-B 不变量
 
 1. `Body.root` 是 `Stmt::Seq`。
 2. `Return`/`Throw` 只在 `Stmt` 层；`ExprKind` 没有 return/throw。
-3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量。
+3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`（类实例创建）、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量；**数组创建不是语句表达式**，`NewArray` 落到语句位时一律物化成 `VarDecl`（§3.5）。
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`name` 在方法作用域内唯一（命名 pass 后）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
 6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`。
@@ -741,9 +789,9 @@ values sumTo (int) -> int access=static  count=14
 ```
 
 - 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  args=[..]  eff=<mask>`。
-- `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls` 顺序用 `|` 连接。
+- `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls, sync` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
-- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`arrayload`、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <class>`、`length`、`phi`。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`phi`。
 - `invoke dynamic` 的 bootstrap 渲染留空位：`BootstrapRef` 的文本形态由 `#10` 落地时补进本节，本票不预造。
 
 ### 8.4 region
@@ -794,7 +842,7 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`body`/`catch <type> (x<n>):`/`finally:`）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`body`/`catch <type> (x<n>):`/`finally:`）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 
 ### 8.6 CLI
@@ -827,4 +875,5 @@ body sumTo (int) -> int access=static
 - 新增 `DiagCode` 必须同时更新 §7 的枚举与 §7.2 的退出码归属。
 - 模块依赖图变更需要 ADR。
 - 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
+- 本次 IR-A 补洞（`NewArray`/`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit`、`InstanceOf` 收 `TypeRef`、`ClassRef` 含数组二进制名、`EffectMask::SYNC`、`convert` 补 `&Cfg` 入参与 §3.5 落位规则）记录在 [`docs/adr/0006-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0006-ir-a-write-array-monitor-nodes.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
