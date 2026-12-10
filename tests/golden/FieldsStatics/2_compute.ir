@@ -1,0 +1,4 @@
+body compute () -> int access=static
+  seq
+    return
+      const 56  ty=int  bci=0

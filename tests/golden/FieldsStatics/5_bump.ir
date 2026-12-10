@@ -1,0 +1,7 @@
+body bump () -> void access=static
+  seq
+    assign field static demo.FieldsStatics.counter : int
+      binop add  ty=int  bci=4
+        fieldget static demo.FieldsStatics.counter : int  ty=int  bci=0
+        const 1  ty=int  bci=3
+    return

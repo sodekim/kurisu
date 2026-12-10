@@ -1,0 +1,6 @@
+body setValue (int) -> void access=-
+  seq
+    assign field virtual demo.FieldsStatics.value : int
+      local x0.0  ty=demo.FieldsStatics  bci=0
+      local x1.0  ty=int  bci=1
+    return

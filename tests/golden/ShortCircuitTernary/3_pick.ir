@@ -6,4 +6,3 @@ body pick (boolean, int, int) -> int access=static
           local x0.0  ty=boolean  bci=0
         local x2.0  ty=int  bci=8
         local x1.0  ty=int  bci=4
-

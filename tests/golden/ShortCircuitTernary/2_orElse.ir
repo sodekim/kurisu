@@ -29,4 +29,3 @@ body orElse (int, int) -> int access=static
       local x5.0  ty=int  bci=15
     return
       local x2.2  ty=int  bci=15
-

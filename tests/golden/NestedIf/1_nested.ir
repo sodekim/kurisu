@@ -53,4 +53,3 @@ body nested (int, int) -> int access=static
       local x7.0  ty=int  bci=29
     return
       local x2.4  ty=int  bci=29
-

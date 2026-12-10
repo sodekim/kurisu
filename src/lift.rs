@@ -1000,19 +1000,18 @@ impl<'a> Lifter<'a> {
                     let mut invoke_args = SmallVec::<[ValueId; 4]>::new();
                     invoke_args.push(receiver);
                     invoke_args.extend(args.iter().copied());
-                    // A folded `new + dup + <init>` value stands for the
-                    // constructed object, not for the void constructor call.
-                    let created = *kind == InvokeKind::Special
+                    // `new + dup + <init>` is folded into the invoke value:
+                    // the value is the created object, so it takes the
+                    // receiver's type instead of the descriptor's `void`.
+                    let folded_new = *kind == InvokeKind::Special
                         && &**name == "<init>"
                         && matches!(
                             self.values.get(receiver).map(|value| &value.op),
                             Some(ValueOp::New(_))
                         );
-                    let ty = if created {
-                        let receiver_ty = self.value_type(receiver);
-                        self.types.add_resolved(receiver_ty)
-                    } else {
-                        self.types.add_resolved(desc.ret.clone())
+                    let ty = match self.values.get(receiver) {
+                        Some(value) if folded_new => value.ty,
+                        _ => self.types.add_resolved(desc.ret.clone()),
                     };
                     let invoke = self.create(
                         ValueOp::Invoke {
@@ -1521,7 +1520,7 @@ impl<'a> Lifter<'a> {
             Constant::Double(_) => self
                 .types
                 .add_resolved(TypeRef::Primitive(Primitive::Double)),
-            Constant::String(_) => self
+            Constant::String(_) | Constant::StringUtf16(_) => self
                 .types
                 .add_resolved(TypeRef::Class(ClassRef::new("java/lang/String"))),
             Constant::Class(_) => self
@@ -2143,6 +2142,263 @@ mod tests {
                     })
                 ));
             }
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn malformed_string_constant_is_unrepresentable() {
+        let code = CodeView {
+            max_stack: 1,
+            max_locals: 0,
+            code_len: 2,
+            instrs: vec![
+                instruction(
+                    0,
+                    Instr::Ldc(Constant::StringRaw(Arc::from(
+                        vec![0x80u8].into_boxed_slice(),
+                    ))),
+                ),
+                instruction(1, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+        };
+        let method = method("bad", "()V", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let error = lift(&class, &method, &Budget::default()).expect_err("malformed string");
+        assert_eq!(error.code, DiagCode::Unrepresentable);
+        assert_eq!(error.bci, Some(0));
+    }
+
+    #[test]
+    fn static_field_read_and_write_are_translated() {
+        let field = |bci: u32, put: bool| {
+            instruction(
+                bci,
+                if put {
+                    Instr::FieldPut {
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("counter"),
+                        desc: TypeRef::int(),
+                        is_static: true,
+                    }
+                } else {
+                    Instr::FieldGet {
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("counter"),
+                        desc: TypeRef::int(),
+                        is_static: true,
+                    }
+                },
+            )
+        };
+        let code = CodeView {
+            max_stack: 1,
+            max_locals: 0,
+            code_len: 6,
+            instrs: vec![
+                field(0, false),
+                instruction(1, Instr::Iconst(1)),
+                instruction(2, Instr::BinOp(BinOpKind::Add)),
+                field(3, true),
+                field(4, false),
+                instruction(5, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+        };
+        let method = method("bump", "()I", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        let put = lifted
+            .values
+            .values
+            .iter()
+            .find(|value| {
+                matches!(
+                    value.op,
+                    ValueOp::FieldPut {
+                        is_static: true,
+                        ..
+                    }
+                )
+            })
+            .expect("static field put");
+        assert_eq!(put.args.len(), 1);
+        assert_eq!(put.bci, 3);
+        let (_, _, body) = convert_for(&class, &method);
+        match &body.root {
+            Stmt::Seq(stmts) => {
+                match stmts.first() {
+                    Some(Stmt::Assign {
+                        target:
+                            LValue::Field {
+                                name,
+                                is_static: true,
+                                target: None,
+                                ..
+                            },
+                        value,
+                    }) => {
+                        assert_eq!(&**name, "counter");
+                        assert!(matches!(
+                            &value.kind,
+                            ExprKind::BinOp {
+                                op: BinOpKind::Add,
+                                lhs,
+                                rhs
+                            } if matches!(lhs.kind, ExprKind::FieldGet { is_static: true, .. })
+                                && matches!(rhs.kind, ExprKind::Const(Constant::Int(1)))
+                        ));
+                    }
+                    other => panic!("unexpected first statement: {other:?}"),
+                }
+                match stmts.last() {
+                    Some(Stmt::Return(Some(value))) => {
+                        assert!(matches!(
+                            value.kind,
+                            ExprKind::FieldGet {
+                                is_static: true,
+                                ..
+                            }
+                        ));
+                    }
+                    other => panic!("unexpected last statement: {other:?}"),
+                }
+            }
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn instance_field_read_keeps_this_as_the_target() {
+        let code = CodeView {
+            max_stack: 1,
+            max_locals: 1,
+            code_len: 3,
+            instrs: vec![
+                instruction(
+                    0,
+                    Instr::Load {
+                        slot: 0,
+                        ty: TypeRef::object(),
+                    },
+                ),
+                instruction(
+                    1,
+                    Instr::FieldGet {
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("value"),
+                        desc: TypeRef::int(),
+                        is_static: false,
+                    },
+                ),
+                instruction(2, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+        };
+        let method = method("getValue", "()I", AccessFlags::empty(), code);
+        let class = class(method.clone());
+        let (_, _, body) = convert_for(&class, &method);
+        match &body.root {
+            Stmt::Seq(stmts) => match stmts.last() {
+                Some(Stmt::Return(Some(value))) => match &value.kind {
+                    ExprKind::FieldGet {
+                        target: Some(target),
+                        name,
+                        is_static: false,
+                        ..
+                    } => {
+                        assert_eq!(&**name, "value");
+                        assert!(matches!(
+                            &target.kind,
+                            ExprKind::Local(local) if local.slot == 0 && local.version == 0
+                        ));
+                    }
+                    other => panic!("unexpected field read: {other:?}"),
+                },
+                other => panic!("unexpected last statement: {other:?}"),
+            },
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn object_creation_value_is_typed_as_the_created_class() {
+        let code = CodeView {
+            max_stack: 2,
+            max_locals: 1,
+            code_len: 5,
+            instrs: vec![
+                instruction(0, Instr::New(ClassRef::new("T"))),
+                instruction(1, Instr::Dup),
+                instruction(
+                    2,
+                    Instr::Invoke {
+                        kind: InvokeKind::Special,
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("<init>"),
+                        desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                    },
+                ),
+                instruction(
+                    3,
+                    Instr::Store {
+                        slot: 0,
+                        ty: TypeRef::object(),
+                    },
+                ),
+                instruction(4, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+        };
+        let method = method("make", "()V", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        let created = lifted
+            .values
+            .values
+            .iter()
+            .find(|value| {
+                matches!(
+                    &value.op,
+                    ValueOp::Invoke { kind: InvokeKind::Special, name, .. } if &**name == "<init>"
+                )
+            })
+            .expect("constructor invoke");
+        assert_eq!(
+            lifted.types.resolved(created.ty),
+            TypeRef::Class(ClassRef::new("T"))
+        );
+        let (_, _, body) = convert_for(&class, &method);
+        match &body.root {
+            Stmt::Seq(stmts) => match stmts.first() {
+                Some(Stmt::VarDecl {
+                    init: Some(init), ..
+                }) => match &init.kind {
+                    ExprKind::Invoke {
+                        kind: InvokeKind::Special,
+                        name,
+                        args,
+                        ..
+                    } => {
+                        assert_eq!(&**name, "<init>");
+                        assert!(matches!(
+                            args.first().map(|arg| &arg.kind),
+                            Some(ExprKind::New(class)) if class.as_str() == "T"
+                        ));
+                    }
+                    other => panic!("unexpected initializer: {other:?}"),
+                },
+                other => panic!("unexpected first statement: {other:?}"),
+            },
             other => panic!("unexpected root: {other:?}"),
         }
     }

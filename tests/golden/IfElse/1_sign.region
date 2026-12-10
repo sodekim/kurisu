@@ -13,4 +13,3 @@ region sign (int) -> int access=static  regions=10 labels=0
      else
       seq
         block b2
-

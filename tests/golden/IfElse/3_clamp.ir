@@ -24,4 +24,3 @@ body clamp (int) -> int access=static
       local x4.0  ty=int  bci=11
     return
       local x1.2  ty=int  bci=11
-

@@ -14,4 +14,3 @@ region nestedTernary (int) -> int access=static  regions=11 labels=0
           seq
             block b3
     block b6
-

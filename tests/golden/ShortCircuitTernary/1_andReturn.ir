@@ -16,4 +16,3 @@ body andReturn (int, int) -> int access=static
       seq
         return
           const 0  ty=int  bci=10
-

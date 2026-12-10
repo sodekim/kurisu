@@ -1,103 +1,224 @@
-//! T1 golden checks for the branching fixtures.
-//!
-//! Region and body dumps are byte-compared against `tests/golden`. There is no
-//! bless mode: a golden change is a review decision. Dumps are also run twice
-//! and must be identical (IR contract §8).
+//! T1 golden: checked-in body dumps, emitted source and the branching
+//! fixtures' region dumps. There is deliberately no `--bless`; a mismatch is a
+//! review item, and every dump is run twice to prove determinism.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const FIXTURES: [&str; 3] = ["IfElse", "ShortCircuitTernary", "NestedIf"];
+use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
+
+const CASES: [(&str, &str); 2] = [
+    ("FieldsStatics", "demo.FieldsStatics"),
+    ("StringsCesu8", "demo.StringsCesu8"),
+];
+
+const BRANCHING: [(&str, &str); 3] = [
+    ("IfElse", "demo.IfElse"),
+    ("ShortCircuitTernary", "demo.ShortCircuitTernary"),
+    ("NestedIf", "demo.NestedIf"),
+];
 
 #[test]
-fn t1_branching_goldens() {
+fn golden_body_and_source() {
     let javac = jdk_tool("javac");
     verify_jdk8(&javac);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let bin = env!("CARGO_BIN_EXE_kurisu");
-    let work_root = root.join("target/golden");
-    let _ = fs::remove_dir_all(&work_root);
+    let work = root.join("target/golden");
+    let _ = fs::remove_dir_all(&work);
 
-    for fixture in FIXTURES {
-        let source = root
-            .join("tests/fixtures/java")
-            .join(fixture)
-            .join(format!("{fixture}.java"));
-        let classes = work_root.join(fixture).join("classes");
-        fs::create_dir_all(&classes)
-            .unwrap_or_else(|error| panic!("{fixture}: cannot create output: {error}"));
-        let compile = Command::new(&javac)
-            .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
-            .arg(&classes)
-            .arg(&source)
-            .output()
-            .unwrap_or_else(|error| panic!("{fixture}: cannot run javac: {error}"));
-        assert!(
-            compile.status.success(),
-            "{fixture}: javac 8 failed:\n{}",
-            String::from_utf8_lossy(&compile.stderr)
+    for (name, main) in CASES {
+        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let golden = root.join("tests/golden").join(name);
+
+        let source = decompile_with(&bytes, &Options::default())
+            .unwrap_or_else(|error| panic!("{name}: decompile failed: {error:?}"));
+        assert_eq!(
+            source.exit_code(),
+            0,
+            "{name}: expected no method placeholder"
         );
-        let class_file = classes.join("demo").join(format!("{fixture}.class"));
-        let bytes = fs::read(&class_file)
-            .unwrap_or_else(|error| panic!("{fixture}: cannot read class: {error}"));
-        let output = kurisu::decompile(&bytes)
-            .unwrap_or_else(|error| panic!("{fixture}: decompile failed: {error:?}"));
-        assert_eq!(output.exit_code(), 0, "{fixture}: unexpected placeholder");
+        let Artifact::Source {
+            text, file_name, ..
+        } = source.artifact
+        else {
+            panic!("{name}: expected source artifact");
+        };
+        assert_eq!(
+            text,
+            read_golden(&golden.join(&file_name)),
+            "{name}: source golden"
+        );
+        for forbidden in ["\\u000a", "\\u000d", "\\u005c"] {
+            assert!(
+                !text.contains(forbidden),
+                "{name}: source contains forbidden escape {forbidden}"
+            );
+        }
+
+        let dump_options = Options {
+            dump: Some(DumpRequest {
+                kind: DumpKind::Body,
+                after: None,
+            }),
+            ..Options::default()
+        };
+        let dumped = decompile_with(&bytes, &dump_options)
+            .unwrap_or_else(|error| panic!("{name}: body dump failed: {error:?}"));
+        let Artifact::Dump {
+            text: dump_text, ..
+        } = dumped.artifact
+        else {
+            panic!("{name}: expected dump artifact");
+        };
+        assert!(
+            dump_text.ends_with('\n') && !dump_text.ends_with("\n\n"),
+            "{name}: body dump must end with exactly one LF"
+        );
+
+        let sections = split_sections(&dump_text, "body");
+        let methods: Vec<_> = dumped
+            .report
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, method)| method.stats.is_some())
+            .collect();
+        assert_eq!(
+            sections.len(),
+            methods.len(),
+            "{name}: every body method needs one dump section"
+        );
+        for ((index, method), section) in methods.iter().zip(&sections) {
+            let stem = format!("{}_{}", index, method_file_stem(&method.name));
+            assert_eq!(
+                section,
+                &read_golden(&golden.join(format!("{stem}.ir"))),
+                "{name}: body golden {stem}"
+            );
+        }
+
+        let again = decompile_with(&bytes, &Options::default())
+            .unwrap_or_else(|error| panic!("{name}: second decompile failed: {error:?}"));
+        let Artifact::Source {
+            text: source_again, ..
+        } = again.artifact
+        else {
+            panic!("{name}: expected source artifact on the second run");
+        };
+        assert_eq!(text, source_again, "{name}: source must be deterministic");
+        let dumped_again = decompile_with(&bytes, &dump_options)
+            .unwrap_or_else(|error| panic!("{name}: second body dump failed: {error:?}"));
+        let Artifact::Dump {
+            text: dump_again, ..
+        } = dumped_again.artifact
+        else {
+            panic!("{name}: expected dump artifact on the second run");
+        };
+        assert_eq!(
+            dump_text, dump_again,
+            "{name}: body dump must be deterministic"
+        );
+    }
+}
+
+#[test]
+fn branching_region_and_body_goldens() {
+    let javac = jdk_tool("javac");
+    verify_jdk8(&javac);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let work = root.join("target/golden-branches");
+    let _ = fs::remove_dir_all(&work);
+
+    for (name, main) in BRANCHING {
+        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let golden = root.join("tests/golden").join(name);
+
+        let output =
+            decompile(&bytes).unwrap_or_else(|error| panic!("{name}: decompile failed: {error:?}"));
+        assert_eq!(output.exit_code(), 0, "{name}: unexpected placeholder");
         assert_eq!(
             output.report.totals.placeholders, 0,
-            "{fixture}: unexpected placeholder"
+            "{name}: unexpected placeholder"
         );
         assert_eq!(
             output.report.totals.fallback_none, output.report.totals.methods,
-            "{fixture}: regular fixture must not use D/S fallbacks"
+            "{name}: regular fixture must not use D/S fallbacks"
         );
         for method in &output.report.methods {
             if let Some(stats) = &method.stats {
                 assert_eq!(
                     stats.fallback_level,
                     kurisu::FallbackLevel::None,
-                    "{fixture}: {} uses a fallback",
+                    "{name}: {} uses a fallback",
                     method.name
                 );
             }
         }
-        let golden_dir = root.join("tests/golden").join(fixture);
-        let mut expected: Vec<String> = Vec::new();
 
-        for (kind, extension) in [("body", "ir"), ("region", "region")] {
-            let first = run_dump(bin, &class_file, kind);
-            let second = run_dump(bin, &class_file, kind);
+        let mut expected: Vec<String> = Vec::new();
+        for (kind, dump_kind, extension) in [
+            ("body", DumpKind::Body, "ir"),
+            ("region", DumpKind::Region, "region"),
+        ] {
+            let options = Options {
+                dump: Some(DumpRequest {
+                    kind: dump_kind,
+                    after: None,
+                }),
+                ..Options::default()
+            };
+            let first = dump_text(&bytes, &options, name);
+            let second = dump_text(&bytes, &options, name);
+            assert_eq!(first, second, "{name}: --dump={kind} is not deterministic");
+            let sections = split_sections(&first, kind);
+            let dumped = decompile_with(
+                &bytes,
+                &Options {
+                    dump: Some(DumpRequest {
+                        kind: dump_kind,
+                        after: None,
+                    }),
+                    ..Options::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{name}: {kind} dump failed: {error:?}"));
+            let methods: Vec<_> = dumped
+                .report
+                .methods
+                .iter()
+                .filter(|method| method.stats.is_some())
+                .collect();
             assert_eq!(
-                first, second,
-                "{fixture}: --dump={kind} is not deterministic"
+                sections.len(),
+                methods.len(),
+                "{name}: every {kind} method needs one dump section"
             );
-            for (index, section) in split_sections(&first, kind).into_iter().enumerate() {
-                let name = section_name(&section, kind)
-                    .unwrap_or_else(|| panic!("{fixture}: malformed {kind} section"));
-                if name == "<init>" || name == "<clinit>" {
+            for (method, section) in methods.iter().zip(&sections) {
+                if method.name == "<init>" || method.name == "<clinit>" {
                     continue;
                 }
-                let file = format!("{index}_{name}.{extension}");
+                let file = format!(
+                    "{}_{}.{}",
+                    method_index(&dumped, &method.name),
+                    method.name,
+                    extension
+                );
                 expected.push(file.clone());
-                let path = golden_dir.join(&file);
-                let golden = fs::read_to_string(&path).unwrap_or_else(|error| {
-                    panic!("{fixture}: missing golden {}\n{error}", path.display())
-                });
                 assert_eq!(
-                    section, golden,
-                    "{fixture}: {kind} golden differs for {}\n--- actual ---\n{section}\n--- golden ---\n{golden}",
-                    path.display()
+                    section,
+                    &read_golden(&golden.join(&file)),
+                    "{name}: {kind} golden {file}"
                 );
             }
         }
 
-        let mut actual: Vec<String> = fs::read_dir(&golden_dir)
+        let mut actual: Vec<String> = fs::read_dir(&golden)
             .unwrap_or_else(|error| {
                 panic!(
-                    "{fixture}: cannot read golden directory {}: {error}",
-                    golden_dir.display()
+                    "{name}: cannot read golden directory {}: {error}",
+                    golden.display()
                 )
             })
             .filter_map(|entry| entry.ok())
@@ -106,46 +227,81 @@ fn t1_branching_goldens() {
             .collect();
         actual.sort();
         expected.sort();
-        assert_eq!(
-            actual, expected,
-            "{fixture}: golden directory contains stale files"
-        );
+        assert_eq!(actual, expected, "{name}: stale golden files");
     }
 }
 
-fn run_dump(bin: &str, class_file: &Path, kind: &str) -> String {
-    let output: Output = Command::new(bin)
-        .arg(format!("--dump={kind}"))
-        .arg(class_file)
+fn compile_fixture(javac: &Path, root: &Path, work: &Path, name: &str, main: &str) -> Vec<u8> {
+    let source_path = root
+        .join("tests/fixtures/java")
+        .join(name)
+        .join(format!("{name}.java"));
+    let classes = work.join(name).join("classes");
+    fs::create_dir_all(&classes)
+        .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", classes.display()));
+    let output = Command::new(javac)
+        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .arg(&classes)
+        .arg(&source_path)
         .output()
-        .unwrap_or_else(|error| panic!("cannot run kurisu: {error}"));
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "--dump={kind} failed:\n{}",
+        .unwrap_or_else(|error| panic!("{name}: cannot run javac: {error}"));
+    assert!(
+        output.status.success(),
+        "{name}: javac failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    let class_file = classes.join(main.replace('.', "/")).with_extension("class");
+    fs::read(&class_file).unwrap_or_else(|error| panic!("{name}: cannot read class file: {error}"))
+}
+
+fn dump_text(bytes: &[u8], options: &Options, name: &str) -> String {
+    let dumped = decompile_with(bytes, options)
+        .unwrap_or_else(|error| panic!("{name}: dump failed: {error:?}"));
+    let Artifact::Dump { text, .. } = dumped.artifact else {
+        panic!("{name}: expected dump artifact");
+    };
+    text
+}
+
+fn method_index(output: &kurisu::Output, name: &str) -> usize {
+    output
+        .report
+        .methods
+        .iter()
+        .position(|method| method.name == name)
+        .unwrap_or_else(|| panic!("missing method {name}"))
 }
 
 fn split_sections(text: &str, kind: &str) -> Vec<String> {
     let prefix = format!("{kind} ");
-    let mut sections: Vec<String> = Vec::new();
+    let mut sections = Vec::new();
     let mut current = String::new();
     for line in text.split_inclusive('\n') {
         if line.starts_with(&prefix) && !current.is_empty() {
-            sections.push(std::mem::take(&mut current));
+            sections.push(normalize_section(&current));
+            current.clear();
         }
         current.push_str(line);
     }
     if !current.is_empty() {
-        sections.push(current);
+        sections.push(normalize_section(&current));
     }
     sections
 }
 
-fn section_name<'a>(section: &'a str, kind: &str) -> Option<&'a str> {
-    section.strip_prefix(kind)?.split_whitespace().next()
+fn normalize_section(raw: &str) -> String {
+    let mut text = raw.trim_end_matches('\n').to_string();
+    text.push('\n');
+    text
+}
+
+fn method_file_stem(name: &str) -> String {
+    name.trim_matches(|ch| ch == '<' || ch == '>').to_string()
+}
+
+fn read_golden(path: &Path) -> String {
+    fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read golden {}: {error}", path.display()))
 }
 
 fn jdk_tool(tool: &str) -> PathBuf {
@@ -164,7 +320,7 @@ fn jdk_tool(tool: &str) -> PathBuf {
 }
 
 fn verify_jdk8(javac: &Path) {
-    let output = Command::new(javac)
+    let output: Output = Command::new(javac)
         .arg("-version")
         .output()
         .unwrap_or_else(|error| {

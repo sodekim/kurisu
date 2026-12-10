@@ -5,4 +5,3 @@ region clamp (int) -> int access=static  regions=5 labels=0
       seq
         block b2
     block b3
-

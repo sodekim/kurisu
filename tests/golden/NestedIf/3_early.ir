@@ -22,4 +22,3 @@ body early (int) -> int access=static
           seq
             return
               const 11  ty=int  bci=10
-

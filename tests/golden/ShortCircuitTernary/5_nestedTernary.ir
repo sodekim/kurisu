@@ -12,4 +12,3 @@ body nestedTernary (int) -> int access=static
             const 10  ty=int  bci=5
           const 1  ty=int  bci=14
           const 2  ty=int  bci=10
-

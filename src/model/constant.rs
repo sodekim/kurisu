@@ -11,9 +11,12 @@ pub(crate) enum Constant {
     Float(f32),
     Double(f64),
     String(Arc<str>),
-    /// Modified UTF-8 that does not decode to a Rust string (unpaired
-    /// surrogate). `lift` rejects a method that loads one; full CESU-8
-    /// emission is deferred to the string/emit milestone.
+    /// CESU-8 that decodes to UTF-16 code units but not to a Rust `str`
+    /// (unpaired surrogates). Rendering emits each unit as a `\uXXXX`
+    /// escape, which javac accepts as the same UTF-16 constant.
+    StringUtf16(Arc<[u16]>),
+    /// Modified UTF-8 that is not well-formed CESU-8. It has no source form,
+    /// so consumers fall back to `Unrepresentable`.
     StringRaw(Arc<[u8]>),
     #[allow(dead_code)]
     Char(char),
@@ -33,6 +36,7 @@ impl Constant {
             Constant::Float(value) => format_f32(*value),
             Constant::Double(value) => format_f64(*value),
             Constant::String(value) => quote_string(value),
+            Constant::StringUtf16(units) => quote_string_units(units),
             Constant::StringRaw(_) => return None,
             Constant::Char(value) => quote_char(*value),
             Constant::Boolean(true) => "true".to_string(),
@@ -101,10 +105,17 @@ pub(crate) fn format_constant(constant: &Constant) -> Option<String> {
 }
 
 pub(crate) fn quote_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
+    let units: Vec<u16> = value.encode_utf16().collect();
+    quote_string_units(&units)
+}
+
+/// Quote a sequence of UTF-16 code units. Surrogate pairs stay two units in
+/// the output (`\ud83d\ude00`); unpaired surrogates are emitted the same way.
+pub(crate) fn quote_string_units(units: &[u16]) -> String {
+    let mut out = String::with_capacity(units.len() + 2);
     out.push('"');
-    for unit in value.encode_utf16() {
-        push_utf16_escape(&mut out, unit, '"');
+    for unit in units {
+        push_utf16_escape(&mut out, *unit, '"');
     }
     out.push('"');
     out
@@ -156,5 +167,30 @@ mod tests {
             Constant::Char('\n').java_literal().as_deref(),
             Some("'\\n'")
         );
+    }
+
+    #[test]
+    fn quotes_utf16_units_with_fixed_lowercase_escapes() {
+        let units: Vec<u16> = vec![
+            0x0a, 0x0d, 0x5c, 0x22, 0x00, 0x07, 0x7f, 0xd83d, 0xde00, 0xd800,
+        ];
+        let text = quote_string_units(&units);
+        assert_eq!(text, r#""\n\r\\\"\u0000\u0007\u007f\ud83d\ude00\ud800""#);
+        for forbidden in ["\\u000a", "\\u000d", "\\u005c"] {
+            assert!(!text.contains(forbidden), "{text} contains {forbidden}");
+        }
+        assert_eq!(quote_string("a\u{e9}"), "\"a\\u00e9\"");
+    }
+
+    #[test]
+    fn unpaired_surrogate_constants_render_as_escapes() {
+        let constant = Constant::StringUtf16(Arc::from(
+            vec![0x0041, 0xd800, 0xd83d, 0xde00].into_boxed_slice(),
+        ));
+        assert_eq!(
+            constant.java_literal().as_deref(),
+            Some(r#""A\ud800\ud83d\ude00""#)
+        );
+        assert_eq!(constant.dump_literal(), r#""A\ud800\ud83d\ude00""#);
     }
 }

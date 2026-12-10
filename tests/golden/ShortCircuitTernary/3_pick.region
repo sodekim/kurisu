@@ -8,4 +8,3 @@ region pick (boolean, int, int) -> int access=static  regions=7 labels=0
       seq
         block b2
     block b4
-

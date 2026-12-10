@@ -25,4 +25,3 @@ body classify (int) -> int access=static
       local x4.0  ty=int  bci=13
     return
       local x1.2  ty=int  bci=13
-
