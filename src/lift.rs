@@ -1931,7 +1931,7 @@ mod tests {
         )
         .expect("convert");
         let _ = passes::pipeline(&mut body, class);
-        crate::types::coarse(&mut body, &Budget::default());
+        crate::types::coarse(&mut body, &method.desc, &Budget::default());
         crate::types::fine(&mut body, &method.desc, class);
         (lifted, structured, body)
     }

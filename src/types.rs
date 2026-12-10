@@ -85,7 +85,11 @@ impl Context {
 }
 
 /// Coarse solve: decide declaration types for every `VarInfo`.
-pub(crate) fn coarse(body: &mut Body, budget: &Budget) -> Vec<DiagError> {
+pub(crate) fn coarse(
+    body: &mut Body,
+    desc: &crate::model::MethodDescriptor,
+    budget: &Budget,
+) -> Vec<DiagError> {
     let mut diags = Vec::new();
     let mut changed = true;
     let mut rounds = 0u32;
@@ -103,7 +107,7 @@ pub(crate) fn coarse(body: &mut Body, budget: &Budget) -> Vec<DiagError> {
         }
         rounds = rounds.saturating_add(1);
         changed = false;
-        let uses = collect_uses(body);
+        let uses = collect_uses(body, Context::of(&desc.ret));
         for index in 0..body.vars.vars.len() {
             let Some(info) = body.vars.vars.get(index).cloned() else {
                 continue;
@@ -359,9 +363,9 @@ fn solve_var(
 // ---------------------------------------------------------------------------
 // Use-site evidence for the boolean/narrow rules.
 
-fn collect_uses(body: &Body) -> BTreeMap<LocalId, UseFlags> {
+fn collect_uses(body: &Body, ret: Context) -> BTreeMap<LocalId, UseFlags> {
     let mut uses = BTreeMap::new();
-    walk_uses_stmt(&body.root, Context::Any, &body.types, &body.vars, &mut uses);
+    walk_uses_stmt(&body.root, ret, &body.types, &body.vars, &mut uses);
     uses
 }
 
@@ -375,7 +379,7 @@ fn walk_uses_stmt(
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
-                walk_uses_stmt(stmt, Context::Any, types, vars, uses);
+                walk_uses_stmt(stmt, expected, types, vars, uses);
             }
         }
         Stmt::VarDecl { ty, init, .. } => {
@@ -397,9 +401,9 @@ fn walk_uses_stmt(
         Stmt::Expr(expr) => walk_uses_expr(expr, Context::Any, uses),
         Stmt::If { cond, then_, else_ } => {
             walk_uses_expr(cond, Context::Boolean, uses);
-            walk_uses_stmt(then_, Context::Any, types, vars, uses);
+            walk_uses_stmt(then_, expected, types, vars, uses);
             if let Some(else_) = else_ {
-                walk_uses_stmt(else_, Context::Any, types, vars, uses);
+                walk_uses_stmt(else_, expected, types, vars, uses);
             }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
@@ -1195,7 +1199,7 @@ mod tests {
             local(1, 0, "c", None),
             TypeRef::Primitive(Primitive::Char),
         )]);
-        let diags = coarse(&mut body, &Budget::default());
+        let diags = coarse(&mut body, &void_desc(), &Budget::default());
         let info = body.vars.vars.first().cloned().expect("var");
         assert_eq!(body.types.resolved(info.ty), TypeRef::int());
         assert!(diags.iter().any(|diag| diag.code == DiagCode::TypeWidened));
@@ -1207,7 +1211,7 @@ mod tests {
             local(1, 0, "c", Some((0, 4))),
             TypeRef::Primitive(Primitive::Char),
         )]);
-        let diags = coarse(&mut body, &Budget::default());
+        let diags = coarse(&mut body, &void_desc(), &Budget::default());
         let info = body.vars.vars.first().cloned().expect("var");
         assert_eq!(
             body.types.resolved(info.ty),
@@ -1230,7 +1234,26 @@ mod tests {
             id,
             0,
         )))]);
-        let diags = coarse(&mut body, &Budget::default());
+        let diags = coarse(&mut body, &void_desc(), &Budget::default());
+        let info = body.vars.vars.first().cloned().expect("var");
+        assert_eq!(body.types.resolved(info.ty), TypeRef::int());
+        assert!(diags.iter().any(|diag| diag.code == DiagCode::TypeWidened));
+    }
+
+    #[test]
+    fn a_boolean_returned_from_an_int_method_is_widened() {
+        let mut body = body_with(vec![(local(1, 0, "b", Some((0, 4))), TypeRef::boolean())]);
+        let expr_ty = body.types.add_resolved(TypeRef::boolean());
+        body.root = Stmt::Seq(vec![Stmt::Return(Some(Expr::new(
+            ExprKind::Local(LocalId::new(1, 0)),
+            expr_ty,
+            2,
+        )))]);
+        let desc = MethodDescriptor {
+            params: Vec::new(),
+            ret: TypeRef::int(),
+        };
+        let diags = coarse(&mut body, &desc, &Budget::default());
         let info = body.vars.vars.first().cloned().expect("var");
         assert_eq!(body.types.resolved(info.ty), TypeRef::int());
         assert!(diags.iter().any(|diag| diag.code == DiagCode::TypeWidened));
@@ -1245,7 +1268,7 @@ mod tests {
             then_: Box::new(Stmt::Return(None)),
             else_: None,
         }]);
-        let diags = coarse(&mut body, &Budget::default());
+        let diags = coarse(&mut body, &void_desc(), &Budget::default());
         let info = body.vars.vars.first().cloned().expect("var");
         assert_eq!(body.types.resolved(info.ty), TypeRef::boolean());
         assert!(!diags.iter().any(|diag| diag.code == DiagCode::TypeWidened));
@@ -1268,7 +1291,7 @@ mod tests {
             is_this: false,
             synthetic: false,
         });
-        let _ = coarse(&mut body, &Budget::default());
+        let _ = coarse(&mut body, &void_desc(), &Budget::default());
         assert_eq!(
             body.types.resolved(id),
             TypeRef::Class(ClassRef::new("java/lang/String"))
@@ -1282,7 +1305,7 @@ mod tests {
             max_type_rounds: 0,
             ..Budget::default()
         };
-        let diags = coarse(&mut body, &budget);
+        let diags = coarse(&mut body, &void_desc(), &budget);
         assert!(diags
             .iter()
             .any(|diag| diag.code == DiagCode::TypeSolveDiverged));

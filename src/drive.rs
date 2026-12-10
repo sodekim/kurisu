@@ -215,7 +215,7 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                     Ok(mut body) => {
                         collect_stage_diags(
                             index,
-                            types::coarse(&mut body, &opts.budget),
+                            types::coarse(&mut body, &method.desc, &opts.budget),
                             &mut collected,
                         );
                         let (report, pass_diags) = passes::pipeline(&mut body, &class);
