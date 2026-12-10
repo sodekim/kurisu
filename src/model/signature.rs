@@ -93,7 +93,7 @@ impl ClassSigType {
         let mut first = true;
         for segment in &self.segments {
             if first {
-                text.push_str(&segment.name.replace('/', "."));
+                text.push_str(&segment.name.replace(['/', '$'], "."));
                 text.push_str(&render_args(&segment.args));
                 first = false;
             } else {
@@ -485,6 +485,12 @@ mod tests {
             erasure(&sig, &[]),
             TypeRef::Class(ClassRef::new("java/util/Map$Entry"))
         );
+    }
+
+    #[test]
+    fn nested_binary_names_render_with_dots() {
+        let sig = parse_field("Ljava/util/Map$Entry<Ljava/lang/String;>;").expect("signature");
+        assert_eq!(render_type(&sig), "java.util.Map.Entry<java.lang.String>");
     }
 
     #[test]
