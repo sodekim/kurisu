@@ -1,0 +1,9 @@
+[package]
+name = "straight-line-expr"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Throwaway prototype for wayfinder ticket #15. Not part of the product tree.
+[dependencies]
+cafebabe = "=0.9.0"
