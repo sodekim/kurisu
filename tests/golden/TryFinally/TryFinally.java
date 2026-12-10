@@ -28,7 +28,7 @@ public class TryFinally {
     }
 
     static void loopExits(int n) {
-        for (int i = 0; !(i >= n); i = i + 1) {
+        for (int i = 0; !(i >= n); i++) {
             try {
                 if (i != 1) {
                     if (i != 3) {

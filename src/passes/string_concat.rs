@@ -343,6 +343,25 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
             body,
             ..
         } => u32::from(*declared == local) + expr_uses(iterable, local) + local_uses(body, local),
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .map(|resource| expr_uses(&resource.init, local))
+                .sum::<u32>()
+                + local_uses(body, local)
+                + catches
+                    .iter()
+                    .map(|clause| local_uses(&clause.body, local))
+                    .sum::<u32>()
+                + finally_
+                    .as_ref()
+                    .map_or(0, |finally_| local_uses(finally_, local))
+        }
         Stmt::Labeled { body, .. } => local_uses(body, local),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => 0,
     }
@@ -486,6 +505,23 @@ fn visit_stmt_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
             visit_exprs(iterable, visit);
             visit_stmt_exprs(body, visit);
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                visit_exprs(&resource.init, visit);
+            }
+            visit_stmt_exprs(body, visit);
+            for clause in catches {
+                visit_stmt_exprs(&clause.body, visit);
+            }
+            if let Some(finally_) = finally_ {
+                visit_stmt_exprs(finally_, visit);
+            }
+        }
         Stmt::Labeled { body, .. } => visit_stmt_exprs(body, visit),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => {}
     }
@@ -628,6 +664,25 @@ fn replace_tostring(stmt: &mut Stmt, current: LocalId, replacement: &Expr) -> bo
         Stmt::ForEach { iterable, body, .. } => {
             replace_tostring_expr(iterable, current, replacement)
                 || replace_tostring(body, current, replacement)
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            let mut changed = false;
+            for resource in resources.iter_mut() {
+                changed |= replace_tostring_expr(&mut resource.init, current, replacement);
+            }
+            changed |= replace_tostring(body, current, replacement);
+            for clause in catches.iter_mut() {
+                changed |= replace_tostring(&mut clause.body, current, replacement);
+            }
+            if let Some(finally_) = finally_ {
+                changed |= replace_tostring(finally_, current, replacement);
+            }
+            changed
         }
         Stmt::Labeled { body, .. } => replace_tostring(body, current, replacement),
         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => false,

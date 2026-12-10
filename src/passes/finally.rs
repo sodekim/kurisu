@@ -480,6 +480,7 @@ fn is_glue(stmt: &Stmt, vars: &VarTable) -> bool {
         }
         Stmt::Assign {
             target: LValue::Local(local),
+            op: None,
             value,
         } => vars.get(*local).is_some_and(|info| info.synthetic) && trivial(value),
         _ => false,
@@ -549,14 +550,17 @@ impl Matcher<'_> {
             (
                 Stmt::Assign {
                     target: candidate_target,
+                    op: candidate_op,
                     value: candidate_value,
                 },
                 Stmt::Assign {
                     target: finally_target,
+                    op: finally_op,
                     value: finally_value,
                 },
             ) => {
-                self.lvalue(candidate_target, finally_target)
+                candidate_op == finally_op
+                    && self.lvalue(candidate_target, finally_target)
                     && self.expr(candidate_value, finally_value)
             }
             (
@@ -949,7 +953,7 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId)) {
                 visit_expr_reads(init, visit);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             visit_lvalue_reads(target, visit);
             visit_expr_reads(value, visit);
         }
@@ -1069,6 +1073,23 @@ fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 visit_expr_reads(dim, visit);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                visit_expr_reads(value, visit);
+            }
+        }
+        // A lambda body is a finished IR-B of its own; the outer pass only
+        // reads the captures. Same rule as the other passes.
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                visit_expr_reads(capture, visit);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                visit_expr_reads(receiver, visit);
             }
         }
         ExprKind::Cast { value, .. }

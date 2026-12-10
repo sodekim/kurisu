@@ -65,9 +65,7 @@ public class TryResources {
     }
 
     public static void main(String[] args) {
-        byte[] t0 = new byte[2];
-        t0[0] = 42;
-        t0[1] = -56;
+        byte[] t0 = new byte[] { 42, -56 };
         byte[] data = t0;
         try {
             java.io.PrintStream t1 = System.out;

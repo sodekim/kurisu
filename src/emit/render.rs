@@ -1241,9 +1241,12 @@ fn render_stmt(
                         &resource.init,
                         &body.types,
                         Some(&body.vars),
+                        captures,
                         table,
                         &body.types.resolved(resource.ty),
                         PREC_TERNARY,
+                        diags,
+                        method_index,
                     )?;
                     declared.push(format!(
                         "{} {name} = {init}",
@@ -1262,6 +1265,7 @@ fn render_stmt(
                 out,
                 diags,
                 method_index,
+                captures,
             )?;
             for clause in catches {
                 let name = local_name(body, clause.param)?;
@@ -1283,6 +1287,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
             }
             if let Some(finally_) = finally_ {
@@ -1296,6 +1301,7 @@ fn render_stmt(
                     out,
                     diags,
                     method_index,
+                    captures,
                 )?;
             }
             out.push(format!("{pad}}}"));

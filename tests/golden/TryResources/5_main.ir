@@ -1,16 +1,9 @@
 body main (java.lang.String[]) -> void access=public static
   seq
     decl x3.0 : byte[]
-      newarray byte[]  ty=byte[]  bci=1
-        const 2  ty=int  bci=0
-    assign array
-      local x3.0  ty=byte[]  bci=1
-      const 0  ty=int  bci=4
-      const 42  ty=byte  bci=5
-    assign array
-      local x3.0  ty=byte[]  bci=1
-      const 1  ty=int  bci=9
-      const -56  ty=byte  bci=10
+      arrayinit byte[]  ty=byte[]  bci=1
+        const 42  ty=byte  bci=5
+        const -56  ty=byte  bci=10
     decl x1.0 : byte[]
       local x3.0  ty=byte[]  bci=1
     try

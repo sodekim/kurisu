@@ -374,7 +374,7 @@ fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
                 rename_local_expr(init, from, to);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             match target {
                 LValue::Local(_) => {}
                 LValue::Field { target, .. } => {
@@ -493,6 +493,21 @@ fn rename_local_expr(expr: &mut Expr, from: LocalId, to: LocalId) {
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 rename_local_expr(dim, from, to);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                rename_local_expr(value, from, to);
+            }
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                rename_local_expr(capture, from, to);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                rename_local_expr(receiver, from, to);
             }
         }
         ExprKind::Cast { value, .. }
@@ -932,6 +947,7 @@ fn match_primary_catch(catches: &[Catch], primary: LocalId) -> bool {
         Stmt::VarDecl { local, init, .. } => Some((*local, init.as_ref().and_then(as_local))),
         Stmt::Assign {
             target: LValue::Local(local),
+            op: None,
             value,
         } => Some((*local, as_local(value))),
         _ => None,
@@ -1055,7 +1071,7 @@ fn walk_calls(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
                 walk_expr_calls(init, visit);
             }
         }
-        Stmt::Assign { target, value } => {
+        Stmt::Assign { target, value, .. } => {
             walk_lvalue_calls(target, visit);
             walk_expr_calls(value, visit);
         }
@@ -1174,6 +1190,21 @@ fn walk_expr_calls(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
         ExprKind::NewArray { dims, .. } => {
             for dim in dims {
                 walk_expr_calls(dim, visit);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                walk_expr_calls(value, visit);
+            }
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                walk_expr_calls(capture, visit);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                walk_expr_calls(receiver, visit);
             }
         }
         ExprKind::Cast { value, .. }

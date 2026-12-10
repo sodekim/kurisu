@@ -10,10 +10,8 @@ body loopExits (int) -> void access=static
           local x1.0  ty=int  bci=2
           local x0.0  ty=int  bci=3
     step
-      assign x1.0
-        binop add  ty=int  bci=154
-          local x1.0  ty=int  bci=154
-          const 1  ty=int  bci=154
+      assign x1.0 op=add
+        const 1  ty=int  bci=154
     body
       seq
         try

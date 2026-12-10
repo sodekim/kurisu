@@ -452,6 +452,23 @@ fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
         Stmt::ForEach { iterable, body, .. } => {
             expr_calls_enum_api(iterable, class) || body_calls_enum_api(body, class)
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .any(|resource| expr_calls_enum_api(&resource.init, class))
+                || body_calls_enum_api(body, class)
+                || catches
+                    .iter()
+                    .any(|clause| body_calls_enum_api(&clause.body, class))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|stmt| body_calls_enum_api(stmt, class))
+        }
         Stmt::Labeled { body, .. } => body_calls_enum_api(body, class),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_calls_enum_api(expr, class),

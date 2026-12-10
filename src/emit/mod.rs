@@ -349,6 +349,23 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
         Stmt::ForEach { iterable, body, .. } => {
             expr_uses_slot(iterable, slot) || stmt_uses_slot(body, slot)
         }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources
+                .iter()
+                .any(|resource| expr_uses_slot(&resource.init, slot))
+                || stmt_uses_slot(body, slot)
+                || catches
+                    .iter()
+                    .any(|clause| stmt_uses_slot(&clause.body, slot))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|stmt| stmt_uses_slot(stmt, slot))
+        }
         Stmt::Labeled { body, .. } => stmt_uses_slot(body, slot),
         Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses_slot(expr, slot),
@@ -514,6 +531,23 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
         Stmt::ForEach { iterable, body, .. } => {
             collect_expr_field_refs(iterable, class, refs);
             collect_field_refs_in(body, class, refs);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                collect_expr_field_refs(&resource.init, class, refs);
+            }
+            collect_field_refs_in(body, class, refs);
+            for clause in catches {
+                collect_field_refs_in(&clause.body, class, refs);
+            }
+            if let Some(finally_) = finally_ {
+                collect_field_refs_in(finally_, class, refs);
+            }
         }
         Stmt::Labeled { body, .. } => collect_field_refs_in(body, class, refs),
         Stmt::Break(_) | Stmt::Continue(_) => {}
