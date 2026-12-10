@@ -51,8 +51,8 @@ category = "同形"
 note = "方法名重合度 99%；少量默认实现的 if 展开差异。"
 
 [class."edge_javac:javac8/edge/Annotations.class"]
-category = "语义差异"
-note = "注解/类型注解不输出；泛型 varargs 方法丢失 `E` 类型实参，生成源码被 javac 8 拒绝。"
+category = "结构差异"
+note = "注解/类型注解不输出；泛型 varargs 的 `E` 类型实参与增强 for 元素类型已修复，生成源码通过 javac 8。"
 
 [class."edge_javac:javac8/edge/Anonymous.class"]
 category = "结构差异"
@@ -79,8 +79,8 @@ category = "结构差异"
 note = "enum switch 的 `$SwitchMap` 跨类引用，方法级 `NestUnresolved`（ADR 0011）。"
 
 [class."edge_javac:javac8/edge/Generics.class"]
-category = "语义差异"
-note = "带 Signature 的 void 方法丢失 `void`；泛型循环丢失类型实参，生成源码被 javac 8 拒绝。"
+category = "同形"
+note = "带 Signature 的 void 返回类型与泛型循环元素类型已修复，生成源码通过 javac 8。"
 
 [class."edge_javac:javac8/edge/LambdaCapture.class"]
 category = "结构差异"
@@ -91,5 +91,5 @@ category = "同形"
 note = "monitor 配对与 `synchronized` 结构一致；参考工具多出 `monitorexit` token。"
 
 [class."edge_javac:javac8/edge/TryFinally.class"]
-category = "语义差异"
-note = "嵌套 try/finally 方法 `UnsupportedBytecode`；`loop` 的循环出口临时变量在 break 路径未初始化，生成源码被 javac 8 拒绝。"
+category = "结构差异"
+note = "嵌套 try/finally 方法仍 `UnsupportedBytecode`；`loop` 的循环出口临时变量已初始化且语义与原始类一致，生成源码通过 javac 8。"
