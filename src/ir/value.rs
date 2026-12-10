@@ -1,0 +1,159 @@
+//! IR-A value graph: one node per bytecode result, shared by reference.
+
+use std::sync::Arc;
+
+use bitflags::bitflags;
+use smallvec::SmallVec;
+
+pub(crate) use crate::model::{
+    BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
+};
+
+use crate::ir::cfg::BlockId;
+use crate::ir::table::TypeVarId;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) struct ValueId(pub(crate) u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) struct LocalId {
+    pub slot: u16,
+    pub version: u16,
+}
+
+impl LocalId {
+    pub(crate) fn new(slot: u16, version: u16) -> Self {
+        Self { slot, version }
+    }
+}
+
+bitflags! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct EffectMask: u8 {
+        const PURE = 0x00;
+        const MAY_THROW = 0x01;
+        const READS = 0x02;
+        const WRITES = 0x04;
+        const CALLS = 0x08;
+        const SYNC = 0x10;
+    }
+}
+
+impl EffectMask {
+    /// Barrier for moving an expression to its use point. Local definitions
+    /// are `WRITES` too, which is deliberately stricter than ADR 0002 §3 but
+    /// keeps the straight-line skeleton obviously order-preserving; the
+    /// same-slot read hazard is additionally handled for `LocalGet`.
+    pub(crate) fn move_barrier(self) -> bool {
+        self.intersects(EffectMask::CALLS | EffectMask::WRITES | EffectMask::SYNC)
+    }
+
+    pub(crate) fn dump_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.contains(EffectMask::MAY_THROW) {
+            names.push("may_throw");
+        }
+        if self.contains(EffectMask::READS) {
+            names.push("reads");
+        }
+        if self.contains(EffectMask::WRITES) {
+            names.push("writes");
+        }
+        if self.contains(EffectMask::CALLS) {
+            names.push("calls");
+        }
+        if self.contains(EffectMask::SYNC) {
+            names.push("sync");
+        }
+        names
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CtorTarget {
+    Super,
+    This,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CtorHead {
+    pub target: CtorTarget,
+    pub args: Vec<ValueId>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Value {
+    pub op: ValueOp,
+    pub args: SmallVec<[ValueId; 4]>,
+    pub ty: TypeVarId,
+    pub bci: u32,
+    pub def_block: BlockId,
+    pub effects: EffectMask,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ValueOp {
+    Const(Constant),
+    LocalGet(LocalId),
+    /// A local write. This closes the contract's local-store gap: SSA
+    /// versions need a definition node, and `convert` turns it into a
+    /// `VarDecl` (first definition) or `Assign`. `args = [value]`.
+    ///
+    /// `effects = WRITES` so the dead-value rule never drops it and so no
+    /// other expression moves across the definition point.
+    LocalPut(LocalId),
+    FieldGet {
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: TypeRef,
+        is_static: bool,
+    },
+    FieldPut {
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: TypeRef,
+        is_static: bool,
+    },
+    ArrayLoad,
+    ArrayStore,
+    NewArray {
+        array: TypeRef,
+    },
+    Invoke {
+        kind: InvokeKind,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: MethodDescriptor,
+    },
+    New(ClassRef),
+    Cast(TypeRef),
+    BinOp(BinOpKind),
+    UnOp(UnOpKind),
+    InstanceOf(TypeRef),
+    Length,
+    MonitorEnter,
+    MonitorExit,
+    /// Reserved for the control-flow milestone; no straight-line lift creates
+    /// one yet.
+    #[allow(dead_code)]
+    Phi(Vec<(BlockId, ValueId)>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ValueArena {
+    pub values: Vec<Value>,
+    pub uses: Vec<u32>,
+}
+
+impl ValueArena {
+    pub(crate) fn push(&mut self, value: Value) -> ValueId {
+        let id = ValueId(self.values.len() as u32);
+        self.values.push(value);
+        self.uses.push(0);
+        id
+    }
+
+    pub(crate) fn get(&self, id: ValueId) -> Option<&Value> {
+        self.values.get(id.0 as usize)
+    }
+}

@@ -1,0 +1,498 @@
+//! The single-method pipeline and class-level assembly.
+
+use crate::classfile;
+use crate::convert;
+use crate::diag::{
+    self, Budget, DiagCode, DiagError, FallbackLevel, PassStats, Stage, StructureStats,
+};
+use crate::emit;
+use crate::inits;
+use crate::ir::body::Body;
+use crate::ir::cfg::Cfg;
+use crate::ir::region::RegionArena;
+use crate::ir::table::TypeTable;
+use crate::ir::value::ValueArena;
+use crate::lambda;
+use crate::lift;
+use crate::model::{ClassFile, MethodInfo};
+use crate::nest;
+use crate::passes;
+use crate::structure;
+use crate::types;
+
+pub use crate::diag::PassReport;
+pub use crate::passes::PassId;
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub budget: Budget,
+    pub dump: Option<DumpRequest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DumpRequest {
+    pub kind: DumpKind,
+    pub after: Option<PassId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpKind {
+    Cfg,
+    Values,
+    Region,
+    Body,
+}
+
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub artifact: Artifact,
+    pub diags: Vec<DiagError>,
+    pub report: Report,
+}
+
+impl Output {
+    /// Diagnostics rendered in contract line format. `class_name` is used for
+    /// class-level diagnostics (the CLI passes the input file stem).
+    pub fn diagnostic_lines(&self, class_name: &str) -> Vec<String> {
+        self.diags
+            .iter()
+            .map(|diag| {
+                let subject = match diag.method_index() {
+                    Some(index) => self
+                        .report
+                        .methods
+                        .get(index)
+                        .map(|method| format!("{}{}", method.name, method.desc))
+                        .unwrap_or_else(|| class_name.to_string()),
+                    None => class_name.to_string(),
+                };
+                diag.render_line(&subject)
+            })
+            .collect()
+    }
+
+    /// 0 when every diagnostic is a warning, 4 when a method-level error
+    /// caused a placeholder. Class-level failures are returned as `Err`.
+    pub fn exit_code(&self) -> u8 {
+        if self.diags.iter().any(|diag| diag.code.exit_code() == 4) {
+            4
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Artifact {
+    Source {
+        text: String,
+        file_name: String,
+        package: Option<String>,
+    },
+    Dump {
+        kind: DumpKind,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub methods: Vec<MethodReport>,
+    pub passes: PassReport,
+    pub totals: Totals,
+}
+
+#[derive(Clone, Debug)]
+pub struct MethodReport {
+    pub name: String,
+    pub desc: String,
+    pub stats: Option<StructureStats>,
+    pub stub: Option<DiagCode>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Totals {
+    pub methods: u32,
+    pub placeholders: u32,
+    pub fallback_none: u32,
+    pub fallback_duplication: u32,
+    pub fallback_dispatcher: u32,
+}
+
+#[derive(Clone, Default)]
+struct MethodIr {
+    cfg: Option<Cfg>,
+    values: Option<ValueArena>,
+    types: Option<TypeTable>,
+    region: Option<RegionArena>,
+    body: Option<Body>,
+}
+
+pub fn decompile(bytes: &[u8]) -> Result<Output, DiagError> {
+    decompile_with(bytes, &Options::default())
+}
+
+pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError> {
+    let class = classfile::parse(bytes)?;
+    let nest = nest::plan(&class);
+    let count = class.methods.len();
+    let mut bodies: Vec<Option<Body>> = vec![None; count];
+    let mut stubs: Vec<Option<DiagCode>> = vec![None; count];
+    let mut stats: Vec<Option<StructureStats>> = vec![None; count];
+    let mut irs: Vec<MethodIr> = vec![MethodIr::default(); count];
+    let mut collected: Vec<(usize, DiagError)> = Vec::new();
+    let mut pass_report = PassReport {
+        passes: PassId::ALL
+            .iter()
+            .map(|pass| (pass.name(), PassStats::default()))
+            .collect(),
+    };
+
+    for (index, method) in class.methods.iter().enumerate() {
+        if method.code.is_none() || is_dropped_synthetic(method) {
+            continue;
+        }
+        match lift::lift(&class, method, &opts.budget) {
+            Ok(lifted) => {
+                let mut cfg = lifted.cfg;
+                if let Err(error) = nest::lower(&mut cfg, &nest) {
+                    stub_method(
+                        &class,
+                        method,
+                        index,
+                        error.code,
+                        error.bci,
+                        error.message,
+                        &mut bodies,
+                        &mut stubs,
+                        &mut stats,
+                        &mut collected,
+                    )?;
+                    continue;
+                }
+                let structured = structure::structure(&cfg);
+                if let Err(error) = lambda::lower(&mut cfg) {
+                    stub_method(
+                        &class,
+                        method,
+                        index,
+                        error.code,
+                        error.bci,
+                        error.message,
+                        &mut bodies,
+                        &mut stubs,
+                        &mut stats,
+                        &mut collected,
+                    )?;
+                    continue;
+                }
+                match convert::convert(
+                    &cfg,
+                    &lifted.values,
+                    &lifted.types,
+                    &lifted.vars,
+                    &structured.arena,
+                    lifted.ctor_head.as_ref(),
+                ) {
+                    Ok(mut body) => {
+                        types::coarse(&mut body);
+                        let report = passes::pipeline(&mut body, &class);
+                        merge_passes(&mut pass_report, &report);
+                        types::fine(&mut body);
+                        stats[index] = Some(structured.stats.clone());
+                        bodies[index] = Some(body.clone());
+                        irs[index] = MethodIr {
+                            cfg: Some(cfg),
+                            values: Some(lifted.values),
+                            types: Some(lifted.types),
+                            region: Some(structured.arena),
+                            body: Some(body),
+                        };
+                    }
+                    Err(error) => {
+                        if error.code == DiagCode::CtorUnrepresentable {
+                            return Err(error);
+                        }
+                        if &*method.name == "<init>" {
+                            let head = lifted
+                                .ctor_head
+                                .as_ref()
+                                .ok_or_else(|| ctor_failure(&class))?;
+                            let body = convert::ctor_stub(head)?;
+                            bodies[index] = Some(body);
+                            stubs[index] = Some(error.code);
+                            stats[index] = Some(StructureStats::default());
+                        } else {
+                            stub_method(
+                                &class,
+                                method,
+                                index,
+                                error.code,
+                                error.bci,
+                                error.message,
+                                &mut bodies,
+                                &mut stubs,
+                                &mut stats,
+                                &mut collected,
+                            )?;
+                            continue;
+                        }
+                        collected.push((
+                            index,
+                            DiagError::new(error.stage, error.code, error.message)
+                                .at_optional(error.bci)
+                                .for_method(index),
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                if &*method.name == "<init>" && !is_object_ctor(&class, method) {
+                    let head = error
+                        .ctor_head
+                        .as_ref()
+                        .ok_or_else(|| ctor_failure(&class))?;
+                    let body = convert::ctor_stub(head)?;
+                    bodies[index] = Some(body);
+                    stubs[index] = Some(error.code);
+                    stats[index] = Some(StructureStats::default());
+                } else {
+                    stubs[index] = Some(error.code);
+                    stats[index] = Some(StructureStats::default());
+                }
+                collected.push((
+                    index,
+                    DiagError::new(Stage::Lift, error.code, error.message)
+                        .at_optional(error.bci)
+                        .for_method(index),
+                ));
+            }
+        }
+    }
+
+    let mut unit = emit::prepare(&class, &nest, &bodies)?;
+    for method in &mut unit.root.methods {
+        method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+    }
+    inits::fold(&mut unit)?;
+
+    let artifact = match opts.dump {
+        Some(request) => Artifact::Dump {
+            kind: request.kind,
+            text: dump_text(request.kind, &class, &irs),
+        },
+        None => {
+            let emitted = emit::emit(&unit, &class)?;
+            for diag in emitted.diags {
+                collected.push((diag.method_index().unwrap_or(usize::MAX), diag));
+            }
+            Artifact::Source {
+                text: emitted.source,
+                file_name: emit::file_name(&unit),
+                package: unit.package.as_ref().map(|package| package.to_string()),
+            }
+        }
+    };
+    for diag in &unit.diags {
+        collected.push((diag.method_index().unwrap_or(usize::MAX), diag.clone()));
+    }
+
+    let report = build_report(&class, &stats, &stubs, pass_report);
+    let diags = sort_diags(collected);
+    Ok(Output {
+        artifact,
+        diags,
+        report,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stub_method(
+    class: &ClassFile,
+    method: &MethodInfo,
+    index: usize,
+    code: DiagCode,
+    bci: Option<u32>,
+    message: String,
+    bodies: &mut [Option<Body>],
+    stubs: &mut [Option<DiagCode>],
+    stats: &mut [Option<StructureStats>],
+    collected: &mut Vec<(usize, DiagError)>,
+) -> Result<(), DiagError> {
+    if &*method.name == "<init>" && !is_object_ctor(class, method) {
+        // A constructor body that failed after a head needs the head to stay
+        // compilable; without one the class is not expressible.
+        stubs[index] = Some(code);
+        stats[index] = Some(StructureStats::default());
+        collected.push((
+            index,
+            DiagError::new(Stage::Lift, code, message)
+                .at_optional(bci)
+                .for_method(index),
+        ));
+        return Ok(());
+    }
+    // Non-constructor and Object constructor: a plain placeholder body.
+    stubs[index] = Some(code);
+    stats[index] = Some(StructureStats::default());
+    collected.push((
+        index,
+        DiagError::new(Stage::Lift, code, message)
+            .at_optional(bci)
+            .for_method(index),
+    ));
+    let _ = bodies;
+    Ok(())
+}
+
+fn is_dropped_synthetic(method: &MethodInfo) -> bool {
+    if method.flags.contains(crate::model::AccessFlags::SYNTHETIC)
+        || method.flags.contains(crate::model::AccessFlags::BRIDGE)
+    {
+        return true;
+    }
+    let name = &*method.name;
+    name.starts_with("access$") || name.starts_with("lambda$") || name == "$deserializeLambda$"
+}
+
+fn is_object_ctor(class: &ClassFile, method: &MethodInfo) -> bool {
+    class.super_class.is_none() && &*method.name == "<init>"
+}
+
+fn ctor_failure(class: &ClassFile) -> DiagError {
+    DiagError::new(
+        Stage::Inits,
+        DiagCode::CtorUnrepresentable,
+        format!(
+            "constructor head could not be recovered for {}",
+            class.this_class.source_name()
+        ),
+    )
+}
+
+fn merge_passes(target: &mut PassReport, source: &PassReport) {
+    for (index, (_, source)) in source.passes.iter().enumerate() {
+        if let Some((_, target)) = target.passes.get_mut(index) {
+            target.changed |= source.changed;
+            target.rewritten = target.rewritten.saturating_add(source.rewritten);
+            target.skipped = target.skipped.saturating_add(source.skipped);
+            if target.budget_hit.is_none() {
+                target.budget_hit = source.budget_hit;
+            }
+        }
+    }
+}
+
+fn build_report(
+    class: &ClassFile,
+    stats: &[Option<StructureStats>],
+    stubs: &[Option<DiagCode>],
+    passes: PassReport,
+) -> Report {
+    let mut methods = Vec::with_capacity(class.methods.len());
+    let mut totals = Totals::default();
+    for (index, method) in class.methods.iter().enumerate() {
+        if method.code.is_some() {
+            totals.methods = totals.methods.saturating_add(1);
+            if stubs.get(index).copied().flatten().is_some() {
+                totals.placeholders = totals.placeholders.saturating_add(1);
+            }
+            match stats
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|stats| stats.fallback_level)
+            {
+                Some(FallbackLevel::Duplication) => {
+                    totals.fallback_duplication = totals.fallback_duplication.saturating_add(1)
+                }
+                Some(FallbackLevel::Dispatcher) => {
+                    totals.fallback_dispatcher = totals.fallback_dispatcher.saturating_add(1)
+                }
+                _ => totals.fallback_none = totals.fallback_none.saturating_add(1),
+            }
+        }
+        methods.push(MethodReport {
+            name: method.name.to_string(),
+            desc: method.desc.to_string(),
+            stats: stats.get(index).cloned().flatten(),
+            stub: stubs.get(index).copied().flatten(),
+        });
+    }
+    Report {
+        methods,
+        passes,
+        totals,
+    }
+}
+
+fn dump_text(kind: DumpKind, class: &ClassFile, irs: &[MethodIr]) -> String {
+    let mut sections = Vec::new();
+    for (index, method) in class.methods.iter().enumerate() {
+        let Some(ir) = irs.get(index) else {
+            continue;
+        };
+        let section = match kind {
+            DumpKind::Cfg => ir.cfg.as_ref().map(|cfg| diag::dump_cfg(method, cfg)),
+            DumpKind::Values => match (&ir.values, &ir.types) {
+                (Some(values), Some(types)) => Some(diag::dump_values(method, values, types)),
+                _ => None,
+            },
+            DumpKind::Region => ir
+                .region
+                .as_ref()
+                .map(|region| diag::dump_region(method, region)),
+            DumpKind::Body => ir.body.as_ref().map(|body| diag::dump_body(method, body)),
+        };
+        if let Some(section) = section {
+            sections.push(section);
+        }
+    }
+    if sections.is_empty() {
+        return "\n".to_string();
+    }
+    let mut text = sections.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+fn sort_diags(mut diags: Vec<(usize, DiagError)>) -> Vec<DiagError> {
+    diags.sort_by(|left, right| {
+        (
+            left.1.method.unwrap_or(usize::MAX),
+            left.1.bci.unwrap_or(0),
+            left.1.code.as_str(),
+            left.1.stage.as_str(),
+            left.1.block.map(|block| block.0).unwrap_or(0),
+        )
+            .cmp(&(
+                right.1.method.unwrap_or(usize::MAX),
+                right.1.bci.unwrap_or(0),
+                right.1.code.as_str(),
+                right.1.stage.as_str(),
+                right.1.block.map(|block| block.0).unwrap_or(0),
+            ))
+    });
+    diags.dedup_by(|left, right| {
+        left.1.method == right.1.method
+            && left.1.stage == right.1.stage
+            && left.1.code == right.1.code
+            && left.1.bci == right.1.bci
+            && left.1.block == right.1.block
+    });
+    diags.into_iter().map(|(_, diag)| diag).collect()
+}
+
+trait OptionalBci {
+    fn at_optional(self, bci: Option<u32>) -> Self;
+}
+
+impl OptionalBci for DiagError {
+    fn at_optional(mut self, bci: Option<u32>) -> Self {
+        if let Some(bci) = bci {
+            self.bci = Some(bci);
+        }
+        self
+    }
+}

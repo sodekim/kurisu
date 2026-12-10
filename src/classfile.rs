@@ -1,0 +1,599 @@
+//! The only module that reads `cafebabe`. Everything above sees `model`.
+
+use std::sync::Arc;
+
+use cafebabe::attributes::{
+    AttributeData, CodeData, ExceptionTableEntry, LocalVariableEntry, LocalVariableTypeEntry,
+};
+use cafebabe::bytecode::{ByteCode, Opcode, PrimitiveArrayType};
+use cafebabe::constant_pool::ObjectArrayType;
+use cafebabe::constant_pool::{LiteralConstant, Loadable, MemberRef};
+use cafebabe::descriptors::{FieldDescriptor as CafeFieldDescriptor, FieldType, ReturnDescriptor};
+use cafebabe::{
+    parse_class, ClassFile as CafeClassFile, FieldInfo as CafeFieldInfo,
+    MethodInfo as CafeMethodInfo,
+};
+
+use crate::diag::{DiagCode, DiagError, Stage};
+use crate::model::{
+    parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, Constant,
+    EnclosingMethod, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry,
+    LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, TypeRef, UnOpKind,
+};
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
+    if bytes.len() < 8 {
+        return Err(invalid("truncated class file header"));
+    }
+    if bytes.get(0..4) != Some(&[0xca, 0xfe, 0xba, 0xbe]) {
+        return Err(invalid("unexpected magic header"));
+    }
+    let major = u16::from_be_bytes([bytes[6], bytes[7]]);
+    if major != 52 {
+        return Err(invalid(format!("expected 52, got {major}")));
+    }
+    let class =
+        parse_class(bytes).map_err(|error| invalid(format!("class file parse error: {error}")))?;
+    convert_class(&class)
+}
+
+fn invalid(message: impl Into<String>) -> DiagError {
+    DiagError::new(Stage::Classfile, DiagCode::InvalidClassfile, message)
+}
+
+fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
+    if class.major_version != 52 {
+        return Err(invalid(format!("expected 52, got {}", class.major_version)));
+    }
+    let access = flags(class.access_flags.bits());
+    let this_class = ClassRef::new(class.this_class.to_string());
+    let super_class = class
+        .super_class
+        .as_ref()
+        .map(|name| ClassRef::new(name.to_string()));
+    let interfaces = class
+        .interfaces
+        .iter()
+        .map(|name| ClassRef::new(name.to_string()))
+        .collect();
+
+    let fields = class
+        .fields
+        .iter()
+        .map(convert_field)
+        .collect::<Result<Vec<_>, _>>()?;
+    let methods = class
+        .methods
+        .iter()
+        .map(convert_method)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut inner_classes = Vec::new();
+    let mut enclosing = None;
+    let mut source_file = None;
+    for attribute in &class.attributes {
+        match &attribute.data {
+            AttributeData::InnerClasses(entries) => {
+                for entry in entries {
+                    inner_classes.push(InnerClassEntry {
+                        inner: ClassRef::new(entry.inner_class_info.to_string()),
+                        outer: entry
+                            .outer_class_info
+                            .as_ref()
+                            .map(|name| ClassRef::new(name.to_string())),
+                        inner_name: entry.inner_name.as_ref().map(|name| Arc::from(&**name)),
+                        flags: flags(entry.access_flags.bits()),
+                    });
+                }
+            }
+            AttributeData::EnclosingMethod { class_name, method } => {
+                enclosing = Some(EnclosingMethod {
+                    class: ClassRef::new(class_name.to_string()),
+                    method: method
+                        .as_ref()
+                        .map(|name_and_type| -> Result<_, DiagError> {
+                            Ok((
+                                Arc::from(&*name_and_type.name),
+                                MethodDescriptor::parse(&name_and_type.descriptor)
+                                    .map_err(invalid)?,
+                            ))
+                        })
+                        .transpose()?,
+                });
+            }
+            AttributeData::SourceFile(name) => source_file = Some(Arc::from(&**name)),
+            _ => {}
+        }
+    }
+
+    Ok(ClassFile {
+        major: class.major_version,
+        access,
+        this_class,
+        super_class,
+        interfaces,
+        fields: fields.into_iter().map(Arc::new).collect(),
+        methods: methods.into_iter().map(Arc::new).collect(),
+        inner_classes,
+        enclosing,
+        source_file,
+    })
+}
+
+fn convert_field(field: &CafeFieldInfo<'_>) -> Result<crate::model::FieldInfo, DiagError> {
+    let desc = type_from_field(&field.descriptor);
+    let mut signature = None;
+    let mut constant = None;
+    for attribute in &field.attributes {
+        match &attribute.data {
+            AttributeData::Signature(raw) => signature = Some(SignatureRef::new(&**raw)),
+            AttributeData::ConstantValue(literal) => {
+                constant = Some(constant_from_literal(literal))
+            }
+            _ => {}
+        }
+    }
+    Ok(crate::model::FieldInfo {
+        flags: flags(field.access_flags.bits()),
+        name: Arc::from(&*field.name),
+        desc,
+        signature,
+        constant,
+    })
+}
+
+fn convert_method(method: &CafeMethodInfo<'_>) -> Result<MethodInfo, DiagError> {
+    let desc = method_descriptor(&method.descriptor)?;
+    let mut signature = None;
+    let mut exceptions = Vec::new();
+    let mut code = None;
+    for attribute in &method.attributes {
+        match &attribute.data {
+            AttributeData::Signature(raw) => signature = Some(SignatureRef::new(&**raw)),
+            AttributeData::Exceptions(names) => {
+                exceptions = names.iter().map(|name| ClassRef::new(&**name)).collect();
+            }
+            AttributeData::Code(data) => code = Some(convert_code(data)?),
+            _ => {}
+        }
+    }
+    Ok(MethodInfo {
+        flags: flags(method.access_flags.bits()),
+        name: Arc::from(&*method.name),
+        desc,
+        signature,
+        exceptions,
+        code,
+    })
+}
+
+fn convert_code(code: &CodeData<'_>) -> Result<CodeView, DiagError> {
+    let bytecode = code
+        .bytecode
+        .as_ref()
+        .ok_or_else(|| invalid("bytecode was not parsed"))?;
+    let instrs = convert_instructions(bytecode, code.code.len())?;
+    let mut lvt = Vec::new();
+    let mut lvtt = Vec::new();
+    for attribute in &code.attributes {
+        match &attribute.data {
+            AttributeData::LocalVariableTable(entries) => {
+                for entry in entries {
+                    lvt.push(local_var(entry));
+                }
+            }
+            AttributeData::LocalVariableTypeTable(entries) => {
+                for entry in entries {
+                    lvtt.push(local_var_type(entry));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(CodeView {
+        max_stack: code.max_stack,
+        max_locals: code.max_locals,
+        code_len: code.code.len() as u32,
+        instrs,
+        handlers: code.exception_table.iter().map(convert_handler).collect(),
+        lvt,
+        lvtt,
+    })
+}
+
+fn convert_instructions(
+    bytecode: &ByteCode<'_>,
+    code_len: usize,
+) -> Result<Vec<Instruction>, DiagError> {
+    let mut out = Vec::with_capacity(bytecode.opcodes.len());
+    for (index, (offset, opcode)) in bytecode.opcodes.iter().enumerate() {
+        let next = bytecode
+            .opcodes
+            .get(index + 1)
+            .map(|(offset, _)| *offset)
+            .unwrap_or(code_len);
+        let len = next.saturating_sub(*offset) as u32;
+        let pc = *offset as u32;
+        let op = convert_opcode(opcode)?;
+        out.push(Instruction { pc, len, op });
+    }
+    Ok(out)
+}
+
+fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
+    Ok(match opcode {
+        Opcode::Nop => Instr::Nop,
+        Opcode::AconstNull => Instr::AconstNull,
+        Opcode::IconstM1 => Instr::Iconst(-1),
+        Opcode::Iconst0 => Instr::Iconst(0),
+        Opcode::Iconst1 => Instr::Iconst(1),
+        Opcode::Iconst2 => Instr::Iconst(2),
+        Opcode::Iconst3 => Instr::Iconst(3),
+        Opcode::Iconst4 => Instr::Iconst(4),
+        Opcode::Iconst5 => Instr::Iconst(5),
+        Opcode::Lconst0 => Instr::Lconst(0),
+        Opcode::Lconst1 => Instr::Lconst(1),
+        Opcode::Fconst0 => Instr::Fconst(0.0),
+        Opcode::Fconst1 => Instr::Fconst(1.0),
+        Opcode::Fconst2 => Instr::Fconst(2.0),
+        Opcode::Dconst0 => Instr::Dconst(0.0),
+        Opcode::Dconst1 => Instr::Dconst(1.0),
+        Opcode::Bipush(value) => Instr::Iconst(i32::from(*value)),
+        Opcode::Sipush(value) => Instr::Iconst(i32::from(*value)),
+        Opcode::Ldc(value) | Opcode::LdcW(value) | Opcode::Ldc2W(value) => loadable(value)?,
+        Opcode::Iload(slot) => load(*slot, TypeRef::Primitive(crate::model::Primitive::Int)),
+        Opcode::Lload(slot) => load(*slot, TypeRef::Primitive(crate::model::Primitive::Long)),
+        Opcode::Fload(slot) => load(*slot, TypeRef::Primitive(crate::model::Primitive::Float)),
+        Opcode::Dload(slot) => load(*slot, TypeRef::Primitive(crate::model::Primitive::Double)),
+        Opcode::Aload(slot) => load(*slot, TypeRef::object()),
+        Opcode::Istore(slot) => store(*slot, TypeRef::Primitive(crate::model::Primitive::Int)),
+        Opcode::Lstore(slot) => store(*slot, TypeRef::Primitive(crate::model::Primitive::Long)),
+        Opcode::Fstore(slot) => store(*slot, TypeRef::Primitive(crate::model::Primitive::Float)),
+        Opcode::Dstore(slot) => store(*slot, TypeRef::Primitive(crate::model::Primitive::Double)),
+        Opcode::Astore(slot) => store(*slot, TypeRef::object()),
+        Opcode::Iinc(slot, incr) => Instr::Iinc {
+            slot: *slot,
+            incr: *incr,
+        },
+        Opcode::Pop => Instr::Pop,
+        Opcode::Pop2 => Instr::Pop2,
+        Opcode::Dup => Instr::Dup,
+        Opcode::DupX1 => Instr::DupX1,
+        Opcode::DupX2 => Instr::DupX2,
+        Opcode::Dup2 => Instr::Dup2,
+        Opcode::Dup2X1 => Instr::Dup2X1,
+        Opcode::Dup2X2 => Instr::Dup2X2,
+        Opcode::Swap => Instr::Swap,
+        Opcode::Iadd => Instr::BinOp(BinOpKind::Add),
+        Opcode::Ladd => Instr::BinOp(BinOpKind::Add),
+        Opcode::Fadd => Instr::BinOp(BinOpKind::Add),
+        Opcode::Dadd => Instr::BinOp(BinOpKind::Add),
+        Opcode::Isub => Instr::BinOp(BinOpKind::Sub),
+        Opcode::Lsub => Instr::BinOp(BinOpKind::Sub),
+        Opcode::Fsub => Instr::BinOp(BinOpKind::Sub),
+        Opcode::Dsub => Instr::BinOp(BinOpKind::Sub),
+        Opcode::Imul => Instr::BinOp(BinOpKind::Mul),
+        Opcode::Lmul => Instr::BinOp(BinOpKind::Mul),
+        Opcode::Fmul => Instr::BinOp(BinOpKind::Mul),
+        Opcode::Dmul => Instr::BinOp(BinOpKind::Mul),
+        Opcode::Idiv => Instr::BinOp(BinOpKind::Div),
+        Opcode::Ldiv => Instr::BinOp(BinOpKind::Div),
+        Opcode::Fdiv => Instr::BinOp(BinOpKind::Div),
+        Opcode::Ddiv => Instr::BinOp(BinOpKind::Div),
+        Opcode::Irem => Instr::BinOp(BinOpKind::Rem),
+        Opcode::Lrem => Instr::BinOp(BinOpKind::Rem),
+        Opcode::Frem => Instr::BinOp(BinOpKind::Rem),
+        Opcode::Drem => Instr::BinOp(BinOpKind::Rem),
+        Opcode::Iand => Instr::BinOp(BinOpKind::And),
+        Opcode::Land => Instr::BinOp(BinOpKind::And),
+        Opcode::Ior => Instr::BinOp(BinOpKind::Or),
+        Opcode::Lor => Instr::BinOp(BinOpKind::Or),
+        Opcode::Ixor => Instr::BinOp(BinOpKind::Xor),
+        Opcode::Lxor => Instr::BinOp(BinOpKind::Xor),
+        Opcode::Ishl => Instr::BinOp(BinOpKind::Shl),
+        Opcode::Lshl => Instr::BinOp(BinOpKind::Shl),
+        Opcode::Ishr => Instr::BinOp(BinOpKind::Shr),
+        Opcode::Lshr => Instr::BinOp(BinOpKind::Shr),
+        Opcode::Iushr => Instr::BinOp(BinOpKind::UShr),
+        Opcode::Lushr => Instr::BinOp(BinOpKind::UShr),
+        Opcode::Ineg => Instr::UnOp(UnOpKind::Neg),
+        Opcode::Lneg => Instr::UnOp(UnOpKind::Neg),
+        Opcode::Fneg => Instr::UnOp(UnOpKind::Neg),
+        Opcode::Dneg => Instr::UnOp(UnOpKind::Neg),
+        Opcode::I2l => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Long),
+        },
+        Opcode::I2f => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Float),
+        },
+        Opcode::I2d => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Double),
+        },
+        Opcode::L2i => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Int),
+        },
+        Opcode::L2f => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Float),
+        },
+        Opcode::L2d => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Double),
+        },
+        Opcode::F2i => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Int),
+        },
+        Opcode::F2l => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Long),
+        },
+        Opcode::F2d => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Double),
+        },
+        Opcode::D2i => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Int),
+        },
+        Opcode::D2l => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Long),
+        },
+        Opcode::D2f => Instr::Convert {
+            to: TypeRef::Primitive(crate::model::Primitive::Float),
+        },
+        Opcode::I2b => Instr::Narrow {
+            to: crate::model::Primitive::Byte,
+        },
+        Opcode::I2c => Instr::Narrow {
+            to: crate::model::Primitive::Char,
+        },
+        Opcode::I2s => Instr::Narrow {
+            to: crate::model::Primitive::Short,
+        },
+        Opcode::Lcmp | Opcode::Fcmpl | Opcode::Fcmpg | Opcode::Dcmpl | Opcode::Dcmpg => {
+            Instr::Unsupported("comparison")
+        }
+        Opcode::Getstatic(reference) => field(reference, true, false)?,
+        Opcode::Putstatic(reference) => field(reference, true, true)?,
+        Opcode::Getfield(reference) => field(reference, false, false)?,
+        Opcode::Putfield(reference) => field(reference, false, true)?,
+        Opcode::Invokevirtual(reference) => invoke(reference, InvokeKind::Virtual)?,
+        Opcode::Invokespecial(reference) => invoke(reference, InvokeKind::Special)?,
+        Opcode::Invokestatic(reference) => invoke(reference, InvokeKind::Static)?,
+        Opcode::Invokeinterface(reference, _) => invoke(reference, InvokeKind::Interface)?,
+        Opcode::Invokedynamic(_) => Instr::InvokeDynamic,
+        Opcode::New(name) => Instr::New(ClassRef::new(&**name)),
+        Opcode::Newarray(kind) => Instr::NewArray {
+            array: TypeRef::Array(Box::new(primitive_array_type(*kind)), 1),
+            given: 1,
+        },
+        Opcode::Anewarray(kind) => {
+            let element = type_from_object_array(kind);
+            Instr::NewArray {
+                array: TypeRef::Array(Box::new(element), 1),
+                given: 1,
+            }
+        }
+        Opcode::Multianewarray(kind, dims) => Instr::NewArray {
+            array: type_from_object_array(kind),
+            given: *dims,
+        },
+        Opcode::Arraylength => Instr::ArrayLength,
+        Opcode::Aaload => Instr::ArrayLoad {
+            elem: TypeRef::Unknown,
+        },
+        Opcode::Baload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Byte),
+        },
+        Opcode::Caload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Char),
+        },
+        Opcode::Saload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Short),
+        },
+        Opcode::Iaload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Int),
+        },
+        Opcode::Laload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Long),
+        },
+        Opcode::Faload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Float),
+        },
+        Opcode::Daload => Instr::ArrayLoad {
+            elem: TypeRef::Primitive(crate::model::Primitive::Double),
+        },
+        Opcode::Aastore
+        | Opcode::Bastore
+        | Opcode::Castore
+        | Opcode::Sastore
+        | Opcode::Iastore
+        | Opcode::Lastore
+        | Opcode::Fastore
+        | Opcode::Dastore => Instr::ArrayStore,
+        Opcode::Checkcast(kind) => Instr::CheckCast(type_from_object_array(kind)),
+        Opcode::Instanceof(kind) => Instr::InstanceOf(type_from_object_array(kind)),
+        Opcode::Monitorenter => Instr::MonitorEnter,
+        Opcode::Monitorexit => Instr::MonitorExit,
+        Opcode::Ireturn
+        | Opcode::Lreturn
+        | Opcode::Freturn
+        | Opcode::Dreturn
+        | Opcode::Areturn
+        | Opcode::Return => Instr::Return,
+        Opcode::Athrow => Instr::Throw,
+        Opcode::Ifeq(_)
+        | Opcode::Ifne(_)
+        | Opcode::Iflt(_)
+        | Opcode::Ifge(_)
+        | Opcode::Ifgt(_)
+        | Opcode::Ifle(_)
+        | Opcode::IfIcmpeq(_)
+        | Opcode::IfIcmpne(_)
+        | Opcode::IfIcmplt(_)
+        | Opcode::IfIcmpge(_)
+        | Opcode::IfIcmpgt(_)
+        | Opcode::IfIcmple(_)
+        | Opcode::IfAcmpeq(_)
+        | Opcode::IfAcmpne(_)
+        | Opcode::Ifnull(_)
+        | Opcode::Ifnonnull(_) => Instr::Branch,
+        Opcode::Goto(_) => Instr::Goto,
+        Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => Instr::Switch,
+        Opcode::Jsr(_) => Instr::Jsr,
+        Opcode::Ret(_) => Instr::Ret,
+        Opcode::Breakpoint | Opcode::Impdep1 | Opcode::Impdep2 => {
+            Instr::Unsupported("reserved opcode")
+        }
+    })
+}
+
+fn load(slot: u16, ty: TypeRef) -> Instr {
+    Instr::Load { slot, ty }
+}
+
+fn store(slot: u16, ty: TypeRef) -> Instr {
+    Instr::Store { slot, ty }
+}
+
+fn loadable(value: &Loadable<'_>) -> Result<Instr, DiagError> {
+    match value {
+        Loadable::LiteralConstant(literal) => Ok(Instr::Ldc(constant_from_literal(literal))),
+        Loadable::ClassInfo(name) => Ok(Instr::Ldc(Constant::Class(class_literal_type(name)))),
+        Loadable::MethodHandle(_) => Ok(Instr::Unrepresentable("method handle constant")),
+        Loadable::MethodType(_) => Ok(Instr::Unrepresentable("method type constant")),
+        Loadable::Dynamic(_) => Ok(Instr::Unrepresentable("dynamic constant")),
+    }
+}
+
+fn field(reference: &MemberRef<'_>, is_static: bool, is_put: bool) -> Result<Instr, DiagError> {
+    let desc = parse_field_descriptor(&reference.name_and_type.descriptor).map_err(invalid)?;
+    let owner = ClassRef::new(reference.class_name.to_string());
+    let name = Arc::from(&*reference.name_and_type.name);
+    Ok(if is_put {
+        Instr::FieldPut {
+            owner,
+            name,
+            desc,
+            is_static,
+        }
+    } else {
+        Instr::FieldGet {
+            owner,
+            name,
+            desc,
+            is_static,
+        }
+    })
+}
+
+fn invoke(reference: &MemberRef<'_>, kind: InvokeKind) -> Result<Instr, DiagError> {
+    Ok(Instr::Invoke {
+        kind,
+        owner: ClassRef::new(reference.class_name.to_string()),
+        name: Arc::from(&*reference.name_and_type.name),
+        desc: MethodDescriptor::parse(&reference.name_and_type.descriptor).map_err(invalid)?,
+    })
+}
+
+fn class_literal_type(name: &str) -> TypeRef {
+    if name.starts_with('[') {
+        match parse_field_descriptor(name) {
+            Ok(ty) => ty,
+            Err(_) => TypeRef::Unknown,
+        }
+    } else {
+        TypeRef::Class(ClassRef::new(name))
+    }
+}
+
+fn primitive_array_type(kind: PrimitiveArrayType) -> TypeRef {
+    use crate::model::Primitive;
+    let primitive = match kind {
+        PrimitiveArrayType::Boolean => Primitive::Boolean,
+        PrimitiveArrayType::Char => Primitive::Char,
+        PrimitiveArrayType::Float => Primitive::Float,
+        PrimitiveArrayType::Double => Primitive::Double,
+        PrimitiveArrayType::Byte => Primitive::Byte,
+        PrimitiveArrayType::Short => Primitive::Short,
+        PrimitiveArrayType::Int => Primitive::Int,
+        PrimitiveArrayType::Long => Primitive::Long,
+    };
+    TypeRef::Primitive(primitive)
+}
+
+fn type_from_object_array(kind: &ObjectArrayType<'_>) -> TypeRef {
+    match kind {
+        ObjectArrayType::ArrayType(descriptor) => type_from_field(descriptor),
+        ObjectArrayType::BinaryName(name) => TypeRef::Class(ClassRef::new(&**name)),
+    }
+}
+
+fn type_from_field(descriptor: &CafeFieldDescriptor<'_>) -> TypeRef {
+    let base = match &descriptor.field_type {
+        FieldType::Byte => TypeRef::Primitive(crate::model::Primitive::Byte),
+        FieldType::Char => TypeRef::Primitive(crate::model::Primitive::Char),
+        FieldType::Double => TypeRef::Primitive(crate::model::Primitive::Double),
+        FieldType::Float => TypeRef::Primitive(crate::model::Primitive::Float),
+        FieldType::Integer => TypeRef::Primitive(crate::model::Primitive::Int),
+        FieldType::Long => TypeRef::Primitive(crate::model::Primitive::Long),
+        FieldType::Short => TypeRef::Primitive(crate::model::Primitive::Short),
+        FieldType::Boolean => TypeRef::Primitive(crate::model::Primitive::Boolean),
+        FieldType::Object(name) => TypeRef::Class(ClassRef::new(&**name)),
+    };
+    if descriptor.dimensions == 0 {
+        base
+    } else {
+        TypeRef::Array(Box::new(base), descriptor.dimensions)
+    }
+}
+
+fn method_descriptor(
+    descriptor: &cafebabe::descriptors::MethodDescriptor<'_>,
+) -> Result<MethodDescriptor, DiagError> {
+    let params = descriptor.parameters.iter().map(type_from_field).collect();
+    let ret = match &descriptor.return_type {
+        ReturnDescriptor::Void => TypeRef::void(),
+        ReturnDescriptor::Return(field) => type_from_field(field),
+    };
+    Ok(MethodDescriptor { params, ret })
+}
+
+fn constant_from_literal(literal: &LiteralConstant<'_>) -> Constant {
+    match literal {
+        LiteralConstant::Integer(value) => Constant::Int(*value),
+        LiteralConstant::Float(value) => Constant::Float(*value),
+        LiteralConstant::Long(value) => Constant::Long(*value),
+        LiteralConstant::Double(value) => Constant::Double(*value),
+        LiteralConstant::String(value) => Constant::String(Arc::from(&**value)),
+        LiteralConstant::StringBytes(bytes) => Constant::StringRaw(Arc::from(*bytes)),
+    }
+}
+
+fn convert_handler(entry: &ExceptionTableEntry<'_>) -> HandlerView {
+    HandlerView {
+        start_pc: u32::from(entry.start_pc),
+        end_pc: u32::from(entry.end_pc),
+        handler_pc: u32::from(entry.handler_pc),
+        catch_type: entry.catch_type.as_ref().map(|name| ClassRef::new(&**name)),
+    }
+}
+
+fn local_var(entry: &LocalVariableEntry<'_>) -> LocalVarEntry {
+    LocalVarEntry {
+        slot: entry.index,
+        name: Arc::from(&*entry.name),
+        ty: type_from_field(&entry.descriptor),
+        start_pc: u32::from(entry.start_pc),
+        length: u32::from(entry.length),
+    }
+}
+
+fn local_var_type(entry: &LocalVariableTypeEntry<'_>) -> LocalVarTypeEntry {
+    LocalVarTypeEntry {
+        slot: entry.index,
+        name: Arc::from(&*entry.name),
+        signature: SignatureRef::new(&*entry.signature),
+        start_pc: u32::from(entry.start_pc),
+        length: u32::from(entry.length),
+    }
+}
+
+fn flags(bits: u16) -> AccessFlags {
+    AccessFlags::from_bits_truncate(bits)
+}

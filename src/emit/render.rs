@@ -1,0 +1,826 @@
+//! Java 8 source rendering for the straight-line skeleton.
+
+use crate::diag::{DiagCode, DiagError, Stage};
+use crate::emit::name_table::NameTable;
+use crate::emit::EmitOutput;
+use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
+use crate::ir::table::{TypeTable, VarTable};
+use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
+use crate::ir::value::{CtorTarget, LocalId};
+use crate::model::Ctx;
+use crate::model::{format_constant, AccessFlags, BinOpKind, ClassRef, TypeRef, UnOpKind};
+
+pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {
+    let table = NameTable::new(unit);
+    let mut diags = Vec::new();
+    let mut lines = Vec::new();
+    if let Some(package) = &unit.package {
+        lines.push(format!("package {package};"));
+        lines.push(String::new());
+    }
+    render_class(&unit.root, &table, 0, &mut lines, &mut diags)?;
+    let mut source = lines.join("\n");
+    while source.ends_with("\n\n") {
+        source.pop();
+    }
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    Ok(EmitOutput { source, diags })
+}
+
+fn render_class(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    lines: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+) -> Result<(), DiagError> {
+    if class.flags.contains(AccessFlags::ENUM)
+        || class.flags.contains(AccessFlags::ANNOTATION)
+        || class.flags.contains(AccessFlags::MODULE)
+    {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            "enum, annotation and module classes are not supported yet",
+        ));
+    }
+    if class.flags.contains(AccessFlags::INTERFACE) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            "interface rendering is not supported yet",
+        ));
+    }
+    let pad = "    ".repeat(indent);
+    let mut header = String::new();
+    header.push_str(&pad);
+    header.push_str(&class_modifiers(class));
+    header.push_str("class ");
+    header.push_str(class.name.binary_simple_name());
+    if let Some(super_) = &class.super_ {
+        if super_.as_str() != "java/lang/Object" {
+            header.push_str(" extends ");
+            header.push_str(&table.class_name(super_));
+        }
+    }
+    if !class.interfaces.is_empty() {
+        header.push_str(" implements ");
+        header.push_str(
+            &class
+                .interfaces
+                .iter()
+                .map(|interface| table.class_name(interface))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    header.push_str(" {");
+    lines.push(header);
+
+    let mut members: Vec<Vec<String>> = Vec::new();
+    for field in &class.fields {
+        members.push(render_field(field, table, indent + 1)?);
+    }
+    if let Some(static_init) = &class.static_init {
+        members.push(render_static_init(static_init, table, indent + 1)?);
+    }
+    for method in &class.methods {
+        let (method_lines, method_diags) = render_method(method, class, table, indent + 1);
+        diags.extend(method_diags);
+        members.push(method_lines);
+    }
+    for (index, member) in members.into_iter().enumerate() {
+        if index > 0 {
+            lines.push(String::new());
+        }
+        lines.extend(member);
+    }
+    lines.push(format!("{pad}}}"));
+    Ok(())
+}
+
+fn class_modifiers(class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    if class.flags.contains(AccessFlags::PUBLIC) {
+        parts.push("public");
+    }
+    if class.flags.contains(AccessFlags::ABSTRACT) {
+        parts.push("abstract");
+    } else if class.flags.contains(AccessFlags::FINAL) {
+        parts.push("final");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    }
+}
+
+fn render_field(
+    field: &FieldDecl,
+    table: &NameTable,
+    indent: usize,
+) -> Result<Vec<String>, DiagError> {
+    let mut mods = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+        (AccessFlags::FINAL, "final"),
+        (AccessFlags::TRANSIENT, "transient"),
+        (AccessFlags::VOLATILE, "volatile"),
+    ] {
+        if field.info.flags.contains(flag) {
+            mods.push(text);
+        }
+    }
+    let pad = "    ".repeat(indent);
+    let mut line = pad;
+    if !mods.is_empty() {
+        line.push_str(&mods.join(" "));
+        line.push(' ');
+    }
+    line.push_str(&table.type_name(&field.info.desc));
+    line.push(' ');
+    line.push_str(&field.info.name);
+    if let Some(init) = &field.init {
+        let expr = expr_text(
+            &init.expr,
+            &init.types,
+            None,
+            table,
+            &field.info.desc,
+            PREC_TERNARY,
+        )?;
+        line.push_str(" = ");
+        line.push_str(&expr);
+    }
+    line.push(';');
+    Ok(vec![line])
+}
+
+fn render_static_init(
+    body: &Body,
+    table: &NameTable,
+    indent: usize,
+) -> Result<Vec<String>, DiagError> {
+    let pad = "    ".repeat(indent);
+    let mut lines = vec![format!("{pad}static {{")];
+    match &body.root {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                // A `<clinit>` ends with the JVM's `return`; it has no Java
+                // statement form inside a static initializer.
+                if matches!(stmt, Stmt::Return(None)) {
+                    continue;
+                }
+                render_stmt(stmt, body, table, indent + 1, &mut lines)?;
+            }
+        }
+        stmt => {
+            if !matches!(stmt, Stmt::Return(None)) {
+                render_stmt(stmt, body, table, indent + 1, &mut lines)?;
+            }
+        }
+    }
+    lines.push(format!("{pad}}}"));
+    Ok(lines)
+}
+
+fn render_method(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+) -> (Vec<String>, Vec<DiagError>) {
+    let pad = "    ".repeat(indent);
+    let mut diags = Vec::new();
+    let signature = match method_signature(method, class, table, indent) {
+        Ok(signature) => signature,
+        Err(error) => {
+            diags.push(error.for_method(usize::from(method.id.0)));
+            method_signature_fallback(method, class, table, indent)
+        }
+    };
+
+    let is_abstract = method.info.flags.contains(AccessFlags::ABSTRACT)
+        || method.info.flags.contains(AccessFlags::NATIVE);
+    if is_abstract {
+        return (vec![format!("{signature};")], diags);
+    }
+
+    let mut body_lines = Vec::new();
+    if let Some(code) = method.stub {
+        body_lines.extend(placeholder(&pad, method, table, code));
+    } else if let Some(body) = &method.body {
+        match render_body_stmts(body, table, indent + 1, &mut body_lines) {
+            Ok(()) => {}
+            Err(error) => {
+                let code = error.code;
+                diags.push(error.for_method(usize::from(method.id.0)));
+                body_lines.clear();
+                body_lines.extend(placeholder(&pad, method, table, code));
+            }
+        }
+    } else {
+        let code = DiagCode::Unrepresentable;
+        diags.push(
+            DiagError::new(
+                Stage::Emit,
+                code,
+                "method has no body but is not abstract or native",
+            )
+            .for_method(usize::from(method.id.0)),
+        );
+        body_lines.extend(placeholder(&pad, method, table, code));
+    }
+
+    let mut lines = vec![format!("{signature} {{")];
+    lines.extend(body_lines);
+    lines.push(format!("{pad}}}"));
+    (lines, diags)
+}
+
+fn method_signature(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+) -> Result<String, DiagError> {
+    let pad = "    ".repeat(indent);
+    let mut line = pad;
+    line.push_str(&method_modifiers(method));
+    if &*method.info.name == "<init>" {
+        line.push_str(class.name.binary_simple_name());
+    } else {
+        line.push_str(&table.type_name(&method.info.desc.ret));
+        line.push(' ');
+        line.push_str(&method.info.name);
+    }
+    line.push('(');
+    line.push_str(&render_params(method, table)?);
+    line.push(')');
+    Ok(line)
+}
+
+fn method_signature_fallback(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+) -> String {
+    let pad = "    ".repeat(indent);
+    let mut line = pad;
+    line.push_str(&method_modifiers(method));
+    if &*method.info.name == "<init>" {
+        line.push_str(class.name.binary_simple_name());
+    } else {
+        line.push_str(&table.type_name(&method.info.desc.ret));
+        line.push(' ');
+        line.push_str(&method.info.name);
+    }
+    line.push('(');
+    let visible = usize::from(method.elided_params);
+    let mut params = Vec::new();
+    for (index, param) in method.info.desc.params.iter().enumerate() {
+        if index >= visible {
+            let mut text = format!("{} p{index}", table.type_name(param));
+            if method.info.flags.contains(AccessFlags::VARARGS)
+                && index + 1 == method.info.desc.params.len()
+            {
+                text = format!("{}... p{index}", table.type_name(param));
+            }
+            params.push(text);
+        }
+    }
+    line.push_str(&params.join(", "));
+    line.push(')');
+    line
+}
+
+fn method_modifiers(method: &MethodDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+        (AccessFlags::FINAL, "final"),
+        (AccessFlags::ABSTRACT, "abstract"),
+        (AccessFlags::SYNCHRONIZED, "synchronized"),
+        (AccessFlags::NATIVE, "native"),
+        (AccessFlags::STRICT, "strictfp"),
+    ] {
+        if method.info.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    }
+}
+
+fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagError> {
+    let mut params = Vec::new();
+    let mut slot = if method.info.flags.contains(AccessFlags::STATIC) {
+        0
+    } else {
+        1
+    };
+    let visible = usize::from(method.elided_params);
+    for (index, param) in method.info.desc.params.iter().enumerate() {
+        if index >= visible {
+            let name = param_name(method, slot, index)?;
+            let mut text = format!("{} {name}", table.type_name(param));
+            if method.info.flags.contains(AccessFlags::VARARGS)
+                && index + 1 == method.info.desc.params.len()
+            {
+                text = format!("{}... {name}", table.type_name(param));
+            }
+            params.push(text);
+        }
+        slot = slot.saturating_add(param.slot_width());
+    }
+    Ok(params.join(", "))
+}
+
+fn param_name(method: &MethodDecl, slot: u16, index: usize) -> Result<String, DiagError> {
+    let Some(body) = &method.body else {
+        return Ok(format!("p{index}"));
+    };
+    body.vars
+        .vars
+        .iter()
+        .find(|info| info.is_param && info.local.slot == slot)
+        .and_then(|info| info.name.as_ref())
+        .map(|name| name.to_string())
+        .ok_or_else(|| {
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("parameter {index} has no name"),
+            )
+        })
+}
+
+fn placeholder(pad: &str, method: &MethodDecl, table: &NameTable, code: DiagCode) -> Vec<String> {
+    let mut lines = Vec::new();
+    if &*method.info.name == "<init>" {
+        if let Some(body) = &method.body {
+            if let Some(Stmt::CtorCall { target, args }) = body.root.root_first() {
+                let args = args
+                    .iter()
+                    .map(|arg| {
+                        expr_text(
+                            arg,
+                            &body.types,
+                            Some(&body.vars),
+                            table,
+                            &TypeRef::void(),
+                            PREC_TERNARY,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>();
+                if let Ok(args) = args {
+                    let target = match target {
+                        CtorTarget::Super => "super",
+                        CtorTarget::This => "this",
+                    };
+                    lines.push(format!("{pad}    {target}({});", args.join(", ")));
+                }
+            }
+        }
+    }
+    lines.push(format!(
+        "{pad}    throw new UnsupportedOperationException(\"kurisu: {}\");",
+        code.as_str()
+    ));
+    lines
+}
+
+fn render_body_stmts(
+    body: &Body,
+    table: &NameTable,
+    indent: usize,
+    out: &mut Vec<String>,
+) -> Result<(), DiagError> {
+    match &body.root {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                render_stmt(stmt, body, table, indent, out)?;
+            }
+            Ok(())
+        }
+        stmt => render_stmt(stmt, body, table, indent, out),
+    }
+}
+
+fn render_stmt(
+    stmt: &Stmt,
+    body: &Body,
+    table: &NameTable,
+    indent: usize,
+    out: &mut Vec<String>,
+) -> Result<(), DiagError> {
+    let pad = "    ".repeat(indent);
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                render_stmt(stmt, body, table, indent, out)?;
+            }
+            Ok(())
+        }
+        Stmt::VarDecl { local, ty, init } => {
+            let name = local_name(body, *local)?;
+            let mut line = format!("{pad}{} {name}", table.type_name(&body.types.resolved(*ty)));
+            if let Some(init) = init {
+                line.push_str(" = ");
+                line.push_str(&expr_text(
+                    init,
+                    &body.types,
+                    Some(&body.vars),
+                    table,
+                    &body.types.resolved(*ty),
+                    PREC_TERNARY,
+                )?);
+            }
+            line.push(';');
+            out.push(line);
+            Ok(())
+        }
+        Stmt::Assign { target, value } => {
+            let target = lvalue_text(target, body, table)?;
+            let value = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(value.ty),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}{target} = {value};"));
+            Ok(())
+        }
+        Stmt::CtorCall { target, args } => {
+            let name = match target {
+                CtorTarget::Super => "super",
+                CtorTarget::This => "this",
+            };
+            let args = args
+                .iter()
+                .map(|arg| {
+                    expr_text(
+                        arg,
+                        &body.types,
+                        Some(&body.vars),
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(format!("{pad}{name}({});", args.join(", ")));
+            Ok(())
+        }
+        Stmt::Expr(expr) => {
+            let value = expr_text(
+                expr,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &TypeRef::void(),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}{value};"));
+            Ok(())
+        }
+        Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::SyncUnpaired,
+            "monitor operation was not paired into synchronized",
+        )),
+        Stmt::Return(value) => {
+            match value {
+                Some(value) => {
+                    let text = expr_text(
+                        value,
+                        &body.types,
+                        Some(&body.vars),
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                    )?;
+                    out.push(format!("{pad}return {text};"));
+                }
+                None => out.push(format!("{pad}return;")),
+            }
+            Ok(())
+        }
+        Stmt::Throw(value) => {
+            let text = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &TypeRef::void(),
+                PREC_TERNARY,
+            )?;
+            out.push(format!("{pad}throw {text};"));
+            Ok(())
+        }
+        Stmt::Empty => Ok(()),
+    }
+}
+
+fn lvalue_text(target: &LValue, body: &Body, table: &NameTable) -> Result<String, DiagError> {
+    match target {
+        LValue::Local(local) => local_name(body, *local),
+        LValue::Field {
+            target,
+            owner,
+            name,
+            is_static,
+            ..
+        } => {
+            if *is_static {
+                return Ok(format!("{}.{}", table.class_name(owner), name));
+            }
+            let target = target
+                .as_ref()
+                .ok_or_else(|| internal("instance field write without a target"))?;
+            let target = expr_text(
+                target,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(target.ty),
+                PREC_POSTFIX,
+            )?;
+            Ok(format!("{target}.{name}"))
+        }
+        LValue::Array { array, index } => {
+            let array = expr_text(
+                array,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(array.ty),
+                PREC_POSTFIX,
+            )?;
+            let index = expr_text(
+                index,
+                &body.types,
+                Some(&body.vars),
+                table,
+                &body.types.resolved(index.ty),
+                PREC_TERNARY,
+            )?;
+            Ok(format!("{array}[{index}]"))
+        }
+    }
+}
+
+fn local_name(body: &Body, local: LocalId) -> Result<String, DiagError> {
+    body.vars
+        .get(local)
+        .and_then(|info| info.name.as_ref())
+        .map(|name| name.to_string())
+        .ok_or_else(|| {
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("local x{}.{} has no name", local.slot, local.version),
+            )
+        })
+}
+
+const PREC_TERNARY: u8 = 2;
+const PREC_BOR: u8 = 5;
+const PREC_BXOR: u8 = 6;
+const PREC_BAND: u8 = 7;
+const PREC_REL: u8 = 9;
+const PREC_SHIFT: u8 = 10;
+const PREC_ADD: u8 = 11;
+const PREC_MUL: u8 = 12;
+const PREC_UNARY: u8 = 14;
+const PREC_POSTFIX: u8 = 15;
+const PREC_ATOM: u8 = 16;
+
+fn expr_text(
+    expr: &Expr,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    table: &NameTable,
+    _expected: &TypeRef,
+    min_precedence: u8,
+) -> Result<String, DiagError> {
+    let (text, precedence) = expr_text_inner(expr, types, vars, table)?;
+    if precedence < min_precedence {
+        Ok(format!("({text})"))
+    } else {
+        Ok(text)
+    }
+}
+
+fn expr_text_inner(
+    expr: &Expr,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    table: &NameTable,
+) -> Result<(String, u8), DiagError> {
+    let child = |expr: &Expr, min: u8| -> Result<String, DiagError> {
+        expr_text(expr, types, vars, table, &types.resolved(expr.ty), min)
+    };
+    match &expr.kind {
+        ExprKind::Const(constant) => {
+            let text = format_constant(constant).ok_or_else(|| {
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "constant cannot be rendered in source",
+                )
+            })?;
+            Ok((text, PREC_ATOM))
+        }
+        ExprKind::Local(local) => {
+            let name = vars
+                .and_then(|vars| vars.get(*local))
+                .and_then(|info| info.name.as_ref())
+                .map(|name| name.to_string())
+                .ok_or_else(|| {
+                    DiagError::new(
+                        Stage::Emit,
+                        DiagCode::EmitFailed,
+                        format!("local x{}.{} has no name", local.slot, local.version),
+                    )
+                })?;
+            Ok((name, PREC_ATOM))
+        }
+        ExprKind::FieldGet {
+            target,
+            owner,
+            name,
+            is_static,
+            ..
+        } => {
+            if *is_static {
+                Ok((
+                    format!("{}.{}", table.class_name(owner), name),
+                    PREC_POSTFIX,
+                ))
+            } else {
+                let target = target
+                    .as_ref()
+                    .ok_or_else(|| internal("instance field read without a target"))?;
+                let text = child(target, PREC_POSTFIX)?;
+                Ok((format!("{text}.{name}"), PREC_POSTFIX))
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            let array = child(array, PREC_POSTFIX)?;
+            let index = child(index, PREC_TERNARY)?;
+            Ok((format!("{array}[{index}]"), PREC_POSTFIX))
+        }
+        ExprKind::Invoke {
+            kind,
+            owner,
+            name,
+            args,
+            ..
+        } => {
+            if *kind == crate::ir::InvokeKind::Dynamic {
+                return Err(DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "unresolved invokedynamic call site",
+                ));
+            }
+            if *kind == crate::ir::InvokeKind::Special && &**name == "<init>" {
+                if let Some(first) = args.first() {
+                    if let ExprKind::New(class) = &first.kind {
+                        let rest = args[1..]
+                            .iter()
+                            .map(|arg| child(arg, PREC_TERNARY))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Ok((
+                            format!("new {}({})", table.class_name(class), rest.join(", ")),
+                            PREC_POSTFIX,
+                        ));
+                    }
+                }
+            }
+            if *kind == crate::ir::InvokeKind::Special && !table.is_root(owner) {
+                let rest = args[1..]
+                    .iter()
+                    .map(|arg| child(arg, PREC_TERNARY))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok((format!("super.{name}({})", rest.join(", ")), PREC_POSTFIX));
+            }
+            if *kind == crate::ir::InvokeKind::Static {
+                let args = args
+                    .iter()
+                    .map(|arg| child(arg, PREC_TERNARY))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok((
+                    format!("{}.{}({})", table.class_name(owner), name, args.join(", ")),
+                    PREC_POSTFIX,
+                ));
+            }
+            let receiver = args
+                .first()
+                .ok_or_else(|| internal("instance invoke without a receiver"))?;
+            let receiver = child(receiver, PREC_POSTFIX)?;
+            let rest = args[1..]
+                .iter()
+                .map(|arg| child(arg, PREC_TERNARY))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((
+                format!("{receiver}.{name}({})", rest.join(", ")),
+                PREC_POSTFIX,
+            ))
+        }
+        ExprKind::New(class) => Ok((format!("new {}()", table.class_name(class)), PREC_POSTFIX)),
+        ExprKind::NewArray { elem, dims } => {
+            let mut base = elem;
+            let mut rank = 0u8;
+            while let TypeRef::Array(inner, _) = base {
+                base = inner;
+                rank = rank.saturating_add(1);
+            }
+            let mut text = format!("new {}", table.type_name(base));
+            for dim in dims {
+                text.push('[');
+                text.push_str(&child(dim, PREC_TERNARY)?);
+                text.push(']');
+            }
+            for _ in dims.len()..usize::from(rank) {
+                text.push_str("[]");
+            }
+            Ok((text, PREC_POSTFIX))
+        }
+        ExprKind::Cast { value, to } => {
+            let value = child(value, PREC_UNARY)?;
+            Ok((format!("({}) {value}", table.type_name(to)), PREC_UNARY))
+        }
+        ExprKind::BinOp { op, lhs, rhs } => {
+            let precedence = binop_precedence(*op);
+            let lhs = child(lhs, precedence)?;
+            let rhs = child(rhs, precedence.saturating_add(1))?;
+            Ok((format!("{lhs} {} {rhs}", op.symbol()), precedence))
+        }
+        ExprKind::UnOp { op, value } => {
+            let value = child(value, PREC_UNARY)?;
+            let symbol = match op {
+                UnOpKind::Neg => "-",
+            };
+            Ok((format!("{symbol}{value}"), PREC_UNARY))
+        }
+        ExprKind::InstanceOf { value, ty } => {
+            let value = child(value, PREC_REL)?;
+            Ok((
+                format!("{value} instanceof {}", table.type_name(ty)),
+                PREC_REL,
+            ))
+        }
+        ExprKind::Length(value) => {
+            let value = child(value, PREC_POSTFIX)?;
+            Ok((format!("{value}.length"), PREC_POSTFIX))
+        }
+    }
+}
+
+fn binop_precedence(op: BinOpKind) -> u8 {
+    match op {
+        BinOpKind::Or => PREC_BOR,
+        BinOpKind::Xor => PREC_BXOR,
+        BinOpKind::And => PREC_BAND,
+        BinOpKind::Shl | BinOpKind::Shr | BinOpKind::UShr => PREC_SHIFT,
+        BinOpKind::Add | BinOpKind::Sub => PREC_ADD,
+        BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => PREC_MUL,
+    }
+}
+
+fn internal(message: impl Into<String>) -> DiagError {
+    DiagError::new(Stage::Emit, DiagCode::EmitFailed, message)
+}
+
+trait RootFirst {
+    fn root_first(&self) -> Option<&Stmt>;
+}
+
+impl RootFirst for Stmt {
+    fn root_first(&self) -> Option<&Stmt> {
+        match self {
+            Stmt::Seq(stmts) => stmts.first(),
+            other => Some(other),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _class_ref(_: &ClassRef) {}

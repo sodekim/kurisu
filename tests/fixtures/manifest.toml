@@ -1,0 +1,25 @@
+schema = 1
+
+[[case]]
+name = "StraightArith"
+kind = "semantic"
+src = "java/StraightArith/StraightArith.java"
+main = "demo.StraightArith"
+stdout = "java/StraightArith/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "Branchy"
+kind = "reject"
+src = "java/Branchy/Branchy.java"
+exit = 4
+code = "UnsupportedBytecode"
+
+[[case]]
+name = "MemberInput"
+kind = "classfail"
+src = "java/MemberInput/MemberInput.java"
+main = "MemberInput$Inner"
+exit = 5
+code = ""

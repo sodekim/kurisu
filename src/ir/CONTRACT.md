@@ -142,6 +142,7 @@ pub struct Value {
 pub enum ValueOp {
     Const(Constant),
     LocalGet(LocalId),
+    LocalPut(LocalId),              // 局部写：args = [value]；v0.1 的语句落位节点
     OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
@@ -225,6 +226,7 @@ impl EffectMask {
 | `ValueOp` | `args` |
 | --- | --- |
 | `Const` / `LocalGet` / `OuterThis` / `New` | `[]` |
+| `LocalPut` | `[value]` |
 | `FieldGet` | `[target]`（非 static）；static 为 `[]` |
 | `FieldPut` | `[target, value]`（非 static）；static 为 `[value]` |
 | `ArrayLoad` | `[array, index]` |
@@ -245,6 +247,7 @@ impl EffectMask {
 
 | `ValueOp` | `effects` |
 | --- | --- |
+| `LocalPut` | `WRITES`（局部定义点；不可删除、不可越过重排） |
 | `NewArray` | `MAY_THROW`（`NegativeArraySizeException` / `OOME`） |
 | `FieldPut` | `WRITES \| MAY_THROW`（非 static 的 `NPE`；静态写还可能触发类初始化） |
 | `ArrayStore` | `WRITES \| MAY_THROW`（`NPE` / `AIOOBE` / `ArrayStoreException`） |
@@ -294,6 +297,7 @@ pub struct VarInfo {
     pub range: Option<(u32, u32)>,  // LVT 作用域
     pub is_param: bool,
     pub is_this: bool,
+    pub synthetic: bool,            // `convert` 物化出的临时变量；`names` 命名 `t<k>`
 }
 ```
 
@@ -333,6 +337,7 @@ pub struct VarInfo {
 
 | 情形 | 落法 |
 | --- | --- |
+| `LocalPut` | 首次定义 `Stmt::VarDecl { init: Some(value) }`；`coalesce` 之后可落 `Stmt::Assign { target: LValue::Local }` |
 | `FieldPut` / `ArrayStore` | `Stmt::Assign { target: LValue::Field / LValue::Array, op: None }` |
 | `MonitorEnter` / `MonitorExit` | `Stmt::MonitorEnter` / `MonitorExit` |
 | `uses == 0` 的 void `Invoke` | `Stmt::Expr(invoke)`（方法调用是合法 StatementExpression） |
@@ -954,7 +959,7 @@ values sumTo (int) -> int access=static  count=14
 - 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  blk=b<k>  args=[..]  eff=<mask>`。`blk=` 是 `Value.def_block`，§3.5 的唯一归属依据：克隆块与被克隆块同 `bci`，只有它能把两者分开。
 - `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls, sync` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
-- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`localput x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
 - `invoke dynamic` 的调用点文本是 `invoke dynamic <bootstrap>`，bootstrap 按下面的形态渲染：
 
 ```text
@@ -1048,6 +1053,7 @@ body sumTo (int) -> int access=static
 - 模块依赖图变更需要 ADR。
 - 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
 - 本次 IR-A 补洞（`NewArray`/`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit`、`InstanceOf` 收 `TypeRef`、`ClassRef` 含数组二进制名、`EffectMask::SYNC`、`convert` 补 `&Cfg` 入参与 §3.5 落位规则）记录在 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)。
+- `ValueOp::LocalPut` 与 `VarInfo.synthetic` 是 v0.1 施工时补上的局部写形状：没有 `LocalPut` 时，栈 SSA 的 `LocalGet` 版本变化无法落成语句。它是契约缺口填充（不是重开既有决策）：`convert` 负责落成 `VarDecl`/`Assign`，`names` 用 `synthetic` 区分 `t<k>` 与 `v<n>`。
 - `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。

@@ -1,0 +1,119 @@
+//! IR-B: Java-shaped statements and expression trees.
+
+use std::sync::Arc;
+
+pub(crate) use crate::model::{
+    BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
+};
+
+use crate::ir::table::{TypeTable, TypeVarId, VarTable};
+use crate::ir::value::{CtorTarget, LocalId};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Body {
+    pub root: Stmt,
+    pub types: TypeTable,
+    pub vars: VarTable,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // `Empty` and the leaf statement forms land with control flow.
+pub(crate) enum Stmt {
+    Seq(Vec<Stmt>),
+    VarDecl {
+        local: LocalId,
+        ty: TypeVarId,
+        init: Option<Expr>,
+    },
+    Assign {
+        target: LValue,
+        value: Expr,
+    },
+    CtorCall {
+        target: CtorTarget,
+        args: Vec<Expr>,
+    },
+    Expr(Expr),
+    MonitorEnter(Expr),
+    MonitorExit(Expr),
+    Return(Option<Expr>),
+    Throw(Expr),
+    Empty,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // `Local` targets are produced by `coalesce`/compound assignment.
+pub(crate) enum LValue {
+    Local(LocalId),
+    Field {
+        target: Option<Expr>,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: TypeRef,
+        is_static: bool,
+    },
+    Array {
+        array: Box<Expr>,
+        index: Box<Expr>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Expr {
+    pub kind: ExprKind,
+    pub ty: TypeVarId,
+    pub bci: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ExprKind {
+    Const(Constant),
+    Local(LocalId),
+    FieldGet {
+        target: Option<Box<Expr>>,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: TypeRef,
+        is_static: bool,
+    },
+    ArrayLoad {
+        array: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Invoke {
+        kind: InvokeKind,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: MethodDescriptor,
+        args: Vec<Expr>,
+    },
+    New(ClassRef),
+    NewArray {
+        elem: TypeRef,
+        dims: Vec<Expr>,
+    },
+    Cast {
+        value: Box<Expr>,
+        to: TypeRef,
+    },
+    BinOp {
+        op: BinOpKind,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    UnOp {
+        op: UnOpKind,
+        value: Box<Expr>,
+    },
+    InstanceOf {
+        value: Box<Expr>,
+        ty: TypeRef,
+    },
+    Length(Box<Expr>),
+}
+
+impl Expr {
+    pub(crate) fn new(kind: ExprKind, ty: TypeVarId, bci: u32) -> Self {
+        Self { kind, ty, bci }
+    }
+}

@@ -1,0 +1,77 @@
+//! IR-B pass registry. The straight-line milestone only needs `names`; the
+//! other passes are registered so CLI validation, `--dump-after` and
+//! `PassReport` already read the single source of truth.
+
+mod names;
+
+use crate::diag::{PassReport, PassStats};
+use crate::ir::Body;
+use crate::model::Ctx;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PassId {
+    Coalesce,
+    TryResources,
+    Finally,
+    Synchronized,
+    Names,
+    NewObject,
+    ShortCircuit,
+    Ternary,
+    StringConcat,
+    LoopForm,
+    ArrayInit,
+    CompoundAssign,
+}
+
+impl PassId {
+    pub const ALL: [PassId; 12] = [
+        PassId::Coalesce,
+        PassId::TryResources,
+        PassId::Finally,
+        PassId::Synchronized,
+        PassId::Names,
+        PassId::NewObject,
+        PassId::ShortCircuit,
+        PassId::Ternary,
+        PassId::StringConcat,
+        PassId::LoopForm,
+        PassId::ArrayInit,
+        PassId::CompoundAssign,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PassId::Coalesce => "coalesce",
+            PassId::TryResources => "try_resources",
+            PassId::Finally => "finally",
+            PassId::Synchronized => "synchronized",
+            PassId::Names => "names",
+            PassId::NewObject => "new_object",
+            PassId::ShortCircuit => "short_circuit",
+            PassId::Ternary => "ternary",
+            PassId::StringConcat => "string_concat",
+            PassId::LoopForm => "loop_form",
+            PassId::ArrayInit => "array_init",
+            PassId::CompoundAssign => "compound_assign",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<PassId> {
+        PassId::ALL.into_iter().find(|pass| pass.name() == name)
+    }
+}
+
+pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> PassReport {
+    let mut report = PassReport::default();
+    for pass in PassId::ALL {
+        let stats = match pass {
+            PassId::Names => names::run(body, ctx),
+            // Registered but owned by later milestones; a no-op is the honest
+            // shape until the corresponding pass is implemented.
+            _ => PassStats::default(),
+        };
+        report.passes.push((pass.name(), stats));
+    }
+    report
+}
