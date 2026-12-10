@@ -705,7 +705,7 @@ pub struct DiagError {
     pub message: String,
 }
 
-pub enum Stage { Classfile, Model, Lift, Structure, Convert, Pass, Inits, Emit }
+pub enum Stage { Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pass, Inits, Emit }
 
 pub enum DiagCode {
     InvalidClassfile,
@@ -1032,7 +1032,7 @@ body sumTo (int) -> int access=static
 
 ### 8.8 golden
 
-- T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<class>/<method>.ir`；emit 的源码 → `tests/golden/<class>/<method>.java`。
+- T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<Class>/<index>_<method>.ir`（`<index>` 是 classfile 方法表索引，重载不冲突）；emit 的源码 → `tests/golden/<Class>/<Root>.java`（每个输出单元一份，`<Root>` 是输出根类简单名）。
 - `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。
 - `region` 快照不在本契约内：`docs/adr/0001-ir-shape.md` 允许 `Region` 独立 golden，是否要、放哪里，由 [控制流结构化选型与可编译回退边界](https://github.com/sodekim/kurisu/issues/7) 决定。
 - `--dump-after=<pass>` 只做调试，不进 golden。
