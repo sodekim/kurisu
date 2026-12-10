@@ -59,7 +59,7 @@ bytes
 ```rust
 use std::ops::Range;
 use smallvec::SmallVec;
-use crate::model::{CatchKind, ClassRef, Constant, MethodDescriptor, TypeRef};
+use crate::model::{CatchKind, ClassRef, Constant, MethodDescriptor, SignatureRef, TypeRef};
 
 pub struct Cfg {
     pub blocks: Vec<Block>,
@@ -176,6 +176,7 @@ pub struct TypeVar {
     pub lower: TypeRef,
     pub upper: TypeRef,
     pub resolved: Option<TypeRef>,
+    pub signature: Option<SignatureRef>,   // 声明处的泛型签名，只供打印
 }
 
 pub struct LocalId {
@@ -197,6 +198,10 @@ pub struct VarInfo {
 ```
 
 `TypeRef::Unknown` 合法；`lower`/`upper` 为 `Unknown` 表示尚未收紧。`LocalId.version` 在同一槽位内按定义顺序递增；`this` 与参数是 `version == 0`。
+
+`TypeVar.signature` 只在声明位置（方法返回/参数、字段、局部变量）携带泛型签名，供 `emit` 打印；它**不参与** `lower`/`upper` 的比较与 LUB。`SignatureRef` 由 `model` 拥有（原始字符串或其解析结果），`ir` 不解析签名。`model::TypeRef` 的 `Parameterized { raw, args }` 变体只表示可打印的泛型实参，**不得**出现在 `lower`/`upper`/`resolved` 里——求解格一律用擦除类型。
+
+`VarInfo.range` 是 LVT 证据，不新增字段：`coalesce` pass 用它把同一区间的多个 `LocalId` 版本合并成一个可赋值变量，命名 pass 在其后运行；`range.is_some()` 即「源码变量」，永不内联。
 
 ### 3.4 IR-A 不变量
 
