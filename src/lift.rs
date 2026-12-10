@@ -367,7 +367,7 @@ fn plan_blocks(code: &CodeView) -> Result<BlockPlan, LiftError> {
                 raw[index].succ.push(BlockId(target_index as u32 + 1));
             }
             Instr::Return | Instr::Throw => {}
-            Instr::Switch | Instr::Jsr | Instr::Ret | Instr::InvokeDynamic => {}
+            Instr::Switch | Instr::Jsr | Instr::Ret | Instr::InvokeDynamic { .. } => {}
             Instr::Unrepresentable(_) | Instr::Unsupported(_) => {}
             _ => {
                 if let Some(next) = fallthrough {
@@ -986,7 +986,7 @@ impl<'a> Lifter<'a> {
                 for (arg, param) in args.iter().zip(desc.params.iter()) {
                     self.coerce_value(*arg, param.clone());
                 }
-                if *kind != InvokeKind::Static {
+                if !kind.is_static_like() {
                     let receiver = self.pop(Some(bci))?;
                     if *kind == InvokeKind::Special
                         && &**name == "<init>"
@@ -1026,7 +1026,7 @@ impl<'a> Lifter<'a> {
                     };
                     let invoke = self.create(
                         ValueOp::Invoke {
-                            kind: *kind,
+                            kind: kind.clone(),
                             owner: owner.clone(),
                             name: name.clone(),
                             desc: desc.clone(),
@@ -1055,7 +1055,7 @@ impl<'a> Lifter<'a> {
                     let ty = self.types.add_resolved(desc.ret.clone());
                     let result = self.create(
                         ValueOp::Invoke {
-                            kind: *kind,
+                            kind: kind.clone(),
                             owner: owner.clone(),
                             name: name.clone(),
                             desc: desc.clone(),
@@ -1163,8 +1163,34 @@ impl<'a> Lifter<'a> {
             Instr::Switch => return Err(self.unsupported(bci, "switch is not supported yet")),
             Instr::Jsr => return Err(self.unsupported(bci, "jsr is not supported")),
             Instr::Ret => return Err(self.unsupported(bci, "ret is not supported")),
-            Instr::InvokeDynamic => {
-                return Err(self.unsupported(bci, "invokedynamic is not supported yet"))
+            Instr::InvokeDynamic {
+                name,
+                desc,
+                bootstrap,
+            } => {
+                let mut args = self.pop_many(desc.params.len(), bci)?;
+                args.reverse();
+                for (arg, param) in args.iter().zip(desc.params.iter()) {
+                    self.coerce_value(*arg, param.clone());
+                }
+                let ty = self.types.add_resolved(desc.ret.clone());
+                let result = self.create(
+                    ValueOp::Invoke {
+                        kind: InvokeKind::Dynamic {
+                            bootstrap: Box::new(bootstrap.clone()),
+                        },
+                        owner: bootstrap.owner.clone(),
+                        name: name.clone(),
+                        desc: desc.clone(),
+                    },
+                    SmallVec::from_vec(args),
+                    ty,
+                    bci,
+                    EffectMask::CALLS,
+                );
+                if !desc.ret.is_void() {
+                    self.stack.push(result);
+                }
             }
             Instr::Unrepresentable(what) => {
                 return Err(LiftError::new(
@@ -1605,6 +1631,12 @@ impl<'a> Lifter<'a> {
             Constant::StringRaw(_) => self.types.add(TypeRef::Unknown, TypeRef::object()),
             Constant::Char(_) => self.types.add_resolved(TypeRef::Primitive(Primitive::Char)),
             Constant::Boolean(_) => self.types.add_resolved(TypeRef::boolean()),
+            Constant::MethodType(_) => self
+                .types
+                .add_resolved(TypeRef::Class(ClassRef::new("java/lang/invoke/MethodType"))),
+            Constant::MethodHandle(_) => self.types.add_resolved(TypeRef::Class(ClassRef::new(
+                "java/lang/invoke/MethodHandle",
+            ))),
         }
     }
 

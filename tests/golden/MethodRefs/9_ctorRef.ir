@@ -1,0 +1,4 @@
+body ctorRef () -> java.util.function.Function access=static
+  seq
+    return
+      methodref ctor demo.MethodRefs.<init>(java.lang.String) -> void  ty=java.util.function.Function  bci=0

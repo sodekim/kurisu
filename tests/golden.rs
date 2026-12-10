@@ -9,8 +9,10 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
-const CASES: [(&str, &str); 3] = [
+const CASES: [(&str, &str); 5] = [
     ("FieldsStatics", "demo.FieldsStatics"),
+    ("LambdaCapture", "demo.LambdaCapture"),
+    ("MethodRefs", "demo.MethodRefs"),
     ("StringsCesu8", "demo.StringsCesu8"),
     ("TypesCasts", "demo.TypesCasts"),
 ];

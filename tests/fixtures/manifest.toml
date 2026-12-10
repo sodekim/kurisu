@@ -79,3 +79,21 @@ main = "demo.TypesCasts"
 stdout = "java/TypesCasts/expected.txt"
 exit = 0
 code = ""
+
+[[case]]
+name = "LambdaCapture"
+kind = "semantic"
+src = "java/LambdaCapture/LambdaCapture.java"
+main = "demo.LambdaCapture"
+stdout = "java/LambdaCapture/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "MethodRefs"
+kind = "semantic"
+src = "java/MethodRefs/MethodRefs.java"
+main = "demo.MethodRefs"
+stdout = "java/MethodRefs/expected.txt"
+exit = 0
+code = ""

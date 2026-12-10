@@ -306,6 +306,18 @@ fn rename_expr(expr: &mut Expr, keep: LocalId, members: &BTreeSet<LocalId>) {
             rename_expr(then_, keep, members);
             rename_expr(else_, keep, members);
         }
+        // Captures live in this body's space and are renamed with it; the
+        // nested lambda body is finished IR-B and is never revisited.
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                rename_expr(capture, keep, members);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                rename_expr(receiver, keep, members);
+            }
+        }
     }
 }
 
@@ -430,6 +442,16 @@ fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId, u32)) {
             visit_expr_reads(cond, visit);
             visit_expr_reads(then_, visit);
             visit_expr_reads(else_, visit);
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                visit_expr_reads(capture, visit);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                visit_expr_reads(receiver, visit);
+            }
         }
     }
 }

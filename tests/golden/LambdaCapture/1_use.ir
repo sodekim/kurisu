@@ -1,0 +1,7 @@
+body use (int) -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=5
+        fieldget virtual demo.LambdaCapture.base : int  ty=int  bci=1
+          local x0.0  ty=demo.LambdaCapture  bci=0
+        local x1.0  ty=int  bci=4

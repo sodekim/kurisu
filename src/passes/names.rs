@@ -203,6 +203,11 @@ fn add_type_names(ty: &TypeRef, names: &mut BTreeSet<String>) {
     match ty {
         TypeRef::Class(class) => add_class_names(class, names),
         TypeRef::Array(element, _) => add_type_names(element, names),
+        TypeRef::Intersection(parts) => {
+            for part in parts {
+                add_type_names(part, names);
+            }
+        }
         TypeRef::Primitive(_) | TypeRef::Unknown => {}
     }
 }
@@ -360,6 +365,27 @@ fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>) {
             walk_expr(cond, names);
             walk_expr(then_, names);
             walk_expr(else_, names);
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                walk_expr(capture, names);
+            }
+        }
+        ExprKind::MethodRef {
+            owner,
+            name: _,
+            desc,
+            receiver,
+            ..
+        } => {
+            add_class_names(owner, names);
+            for param in &desc.params {
+                add_type_names(param, names);
+            }
+            add_type_names(&desc.ret, names);
+            if let Some(receiver) = receiver {
+                walk_expr(receiver, names);
+            }
         }
     }
 }

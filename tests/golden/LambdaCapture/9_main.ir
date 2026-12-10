@@ -1,0 +1,42 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.LambdaCapture
+      invoke special demo.LambdaCapture.<init>(int) -> void  ty=demo.LambdaCapture  bci=6
+        new demo.LambdaCapture  ty=demo.LambdaCapture  bci=0
+        const 10  ty=int  bci=4
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=14
+        invoke virtual demo.LambdaCapture.nonCapturing() -> java.lang.Runnable  ty=java.lang.Runnable  bci=11
+          local x1.0  ty=demo.LambdaCapture  bci=10
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=23
+        invoke virtual demo.LambdaCapture.thisCapturing() -> java.lang.Runnable  ty=java.lang.Runnable  bci=20
+          local x1.0  ty=demo.LambdaCapture  bci=19
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=33
+        invoke virtual demo.LambdaCapture.localCapturing(int) -> java.lang.Runnable  ty=java.lang.Runnable  bci=30
+          local x1.0  ty=demo.LambdaCapture  bci=28
+          const 3  ty=int  bci=29
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=42
+        invoke virtual demo.LambdaCapture.serializable() -> java.lang.Runnable  ty=java.lang.Runnable  bci=39
+          local x1.0  ty=demo.LambdaCapture  bci=38
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=52
+        invoke virtual demo.LambdaCapture.nested(int) -> java.lang.Runnable  ty=java.lang.Runnable  bci=49
+          local x1.0  ty=demo.LambdaCapture  bci=47
+          const 5  ty=int  bci=48
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=61
+        invoke virtual demo.LambdaCapture.boundRef() -> java.lang.Runnable  ty=java.lang.Runnable  bci=58
+          local x1.0  ty=demo.LambdaCapture  bci=57
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=70
+        invoke virtual demo.LambdaCapture.boundRef() -> java.lang.Runnable  ty=java.lang.Runnable  bci=67
+          local x1.0  ty=demo.LambdaCapture  bci=66
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=82
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=75
+        fieldget virtual demo.LambdaCapture.count : int  ty=int  bci=79
+          local x1.0  ty=demo.LambdaCapture  bci=78
+    return

@@ -150,25 +150,87 @@ pub(crate) enum CondKind {
     NonNull,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum InvokeKind {
     Static,
     Virtual,
     Special,
     Interface,
-    Dynamic,
+    /// The bootstrap is boxed to keep `InvokeKind` (and every `ExprKind`)
+    /// small; the shape is otherwise the contract's `BootstrapRef` by value.
+    Dynamic {
+        bootstrap: Box<BootstrapRef>,
+    },
 }
 
 impl InvokeKind {
-    pub(crate) fn dump_name(self) -> &'static str {
+    pub(crate) fn dump_name(&self) -> &'static str {
         match self {
             InvokeKind::Static => "static",
             InvokeKind::Virtual => "virtual",
             InvokeKind::Special => "special",
             InvokeKind::Interface => "interface",
-            InvokeKind::Dynamic => "dynamic",
+            InvokeKind::Dynamic { .. } => "dynamic",
         }
     }
+
+    pub(crate) fn is_static_like(&self) -> bool {
+        matches!(self, InvokeKind::Static | InvokeKind::Dynamic { .. })
+    }
+}
+
+/// `REF_*` reference kinds of a `CONSTANT_MethodHandle` (JVMS 4.4.8). Field
+/// kinds are not part of the vocabulary: a field handle can never be a
+/// lambda `implMethod` (ADR 0008 §1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RefKind {
+    InvokeStatic,
+    InvokeVirtual,
+    InvokeSpecial,
+    InvokeInterface,
+    NewInvokeSpecial,
+}
+
+impl RefKind {
+    pub(crate) fn dump_name(self) -> &'static str {
+        match self {
+            RefKind::InvokeStatic => "invokestatic",
+            RefKind::InvokeVirtual => "invokevirtual",
+            RefKind::InvokeSpecial => "invokespecial",
+            RefKind::InvokeInterface => "invokeinterface",
+            RefKind::NewInvokeSpecial => "newinvokespecial",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct MethodHandleRef {
+    pub kind: RefKind,
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
+}
+
+/// The three `LambdaMetafactory` bootstrap arguments plus the generic literal
+/// vocabulary. `Other` covers argument kinds v0.1 does not model (field
+/// handles, long/float/double literals); such a bootstrap is never recognized
+/// as a lambda call site.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum BootstrapArg {
+    MethodType(MethodDescriptor),
+    MethodHandle(MethodHandleRef),
+    Class(ClassRef),
+    Int(i32),
+    String(Arc<str>),
+    Other,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct BootstrapRef {
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
+    pub args: Vec<BootstrapArg>,
 }
 
 #[derive(Clone, Debug)]
@@ -372,7 +434,11 @@ pub(crate) enum Instr {
     Switch,
     Jsr,
     Ret,
-    InvokeDynamic,
+    InvokeDynamic {
+        name: Arc<str>,
+        desc: MethodDescriptor,
+        bootstrap: BootstrapRef,
+    },
     /// Valid Java 8 bytecode whose source form is not expressible in v0.1
     /// (for example a `MethodHandle` constant loaded by `ldc`).
     Unrepresentable(&'static str),

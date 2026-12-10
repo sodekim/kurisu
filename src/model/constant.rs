@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::model::descriptor::TypeRef;
+use crate::model::descriptor::{MethodDescriptor, TypeRef};
+use crate::model::MethodHandleRef;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Constant {
@@ -24,6 +25,11 @@ pub(crate) enum Constant {
     Boolean(bool),
     Null,
     Class(TypeRef),
+    /// `ldc` of a `MethodType` / `MethodHandle` constant. Java 8 source has no
+    /// spelling for these in expression position, so `emit` degrades the
+    /// method with `Unrepresentable`.
+    MethodType(MethodDescriptor),
+    MethodHandle(MethodHandleRef),
 }
 
 impl Constant {
@@ -43,6 +49,7 @@ impl Constant {
             Constant::Boolean(false) => "false".to_string(),
             Constant::Null => "null".to_string(),
             Constant::Class(ty) => format!("{}.class", ty.source_name()),
+            Constant::MethodType(_) | Constant::MethodHandle(_) => return None,
         })
     }
 
@@ -50,6 +57,14 @@ impl Constant {
     /// string fallback, which is shown as raw bytes.
     pub(crate) fn dump_literal(&self) -> String {
         match self {
+            Constant::MethodType(desc) => format!("methodtype({desc})"),
+            Constant::MethodHandle(handle) => format!(
+                "methodhandle({} {}.{}{})",
+                handle.kind.dump_name(),
+                handle.owner.as_str(),
+                handle.name,
+                handle.desc
+            ),
             Constant::StringRaw(bytes) => {
                 let mut out = String::from("rawstring(0x");
                 for byte in bytes.iter() {

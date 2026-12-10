@@ -7,9 +7,9 @@ pub(crate) use crate::model::{
 };
 
 use crate::ir::table::{TypeTable, TypeVarId, VarTable};
-use crate::ir::value::{CtorTarget, LocalId};
+use crate::ir::value::{CtorTarget, LocalId, MethodRefForm};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Body {
     pub root: Stmt,
     pub types: TypeTable,
@@ -113,6 +113,24 @@ pub(crate) enum ExprKind {
         ty: TypeRef,
     },
     Length(Box<Expr>),
+    /// A lambda expression. `params` are the SAM parameters in `body.vars`;
+    /// `captures` are the captured value expressions, in the *enclosing*
+    /// body's type/variable space (the nested body stays self-contained), and
+    /// correspond in order to the captured `is_this`/`is_param` locals of
+    /// `body` that are not in `params`. `emit` substitutes them by position
+    /// (ADR 0008 §4); nothing else may walk `body`.
+    Lambda {
+        params: Vec<LocalId>,
+        body: Box<Body>,
+        captures: Vec<Expr>,
+    },
+    MethodRef {
+        form: MethodRefForm,
+        owner: ClassRef,
+        name: Arc<str>,
+        desc: MethodDescriptor,
+        receiver: Option<Box<Expr>>,
+    },
     Ternary {
         cond: Box<Expr>,
         then_: Box<Expr>,

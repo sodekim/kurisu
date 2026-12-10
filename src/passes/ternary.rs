@@ -205,6 +205,13 @@ fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
         ExprKind::Ternary { cond, then_, else_ } => {
             expr_uses(cond, local) + expr_uses(then_, local) + expr_uses(else_, local)
         }
+        ExprKind::Lambda { captures, .. } => captures
+            .iter()
+            .map(|capture| expr_uses(capture, local))
+            .sum(),
+        ExprKind::MethodRef { receiver, .. } => receiver
+            .as_ref()
+            .map_or(0, |receiver| expr_uses(receiver, local)),
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) => 0,
     };
     own + children

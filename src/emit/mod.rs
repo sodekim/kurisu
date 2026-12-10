@@ -185,7 +185,9 @@ fn zero_value(desc: &TypeRef) -> Constant {
         TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
         TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
         TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Unknown => Constant::Null,
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
     }
 }
 
