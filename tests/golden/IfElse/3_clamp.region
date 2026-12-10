@@ -1,0 +1,7 @@
+region clamp (int) -> int access=static  regions=5 labels=0
+  seq
+    if b1 follow=b3
+     then
+      seq
+        block b2
+    block b3

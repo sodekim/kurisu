@@ -1,0 +1,10 @@
+region classify (int) -> int access=static  regions=7 labels=0
+  seq
+    if b1 follow=b4
+     then
+      seq
+        block b3
+     else
+      seq
+        block b2
+    block b4

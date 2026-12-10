@@ -1,16 +1,23 @@
-//! T1 golden: checked-in body dumps and emitted source for the two class-level
-//! fixtures. There is deliberately no `--bless`; a mismatch is a review item.
+//! T1 golden: checked-in body dumps, emitted source and the branching
+//! fixtures' region dumps. There is deliberately no `--bless`; a mismatch is a
+//! review item, and every dump is run twice to prove determinism.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use kurisu::{decompile_with, Artifact, DumpKind, DumpRequest, Options};
+use kurisu::{decompile, decompile_with, Artifact, DumpKind, DumpRequest, Options};
 
 const CASES: [(&str, &str); 2] = [
     ("FieldsStatics", "demo.FieldsStatics"),
     ("StringsCesu8", "demo.StringsCesu8"),
+];
+
+const BRANCHING: [(&str, &str); 3] = [
+    ("IfElse", "demo.IfElse"),
+    ("ShortCircuitTernary", "demo.ShortCircuitTernary"),
+    ("NestedIf", "demo.NestedIf"),
 ];
 
 #[test]
@@ -22,27 +29,7 @@ fn golden_body_and_source() {
     let _ = fs::remove_dir_all(&work);
 
     for (name, main) in CASES {
-        let source_path = root
-            .join("tests/fixtures/java")
-            .join(name)
-            .join(format!("{name}.java"));
-        let classes = work.join(name).join("classes");
-        fs::create_dir_all(&classes)
-            .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", classes.display()));
-        let output = Command::new(&javac)
-            .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
-            .arg(&classes)
-            .arg(&source_path)
-            .output()
-            .unwrap_or_else(|error| panic!("{name}: cannot run javac: {error}"));
-        assert!(
-            output.status.success(),
-            "{name}: javac failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let class_file = classes.join(main.replace('.', "/")).with_extension("class");
-        let bytes = fs::read(&class_file)
-            .unwrap_or_else(|error| panic!("{name}: cannot read class file: {error}"));
+        let bytes = compile_fixture(&javac, &root, &work, name, main);
         let golden = root.join("tests/golden").join(name);
 
         let source = decompile_with(&bytes, &Options::default())
@@ -90,7 +77,7 @@ fn golden_body_and_source() {
             "{name}: body dump must end with exactly one LF"
         );
 
-        let sections = split_body_sections(&dump_text);
+        let sections = split_sections(&dump_text, "body");
         let methods: Vec<_> = dumped
             .report
             .methods
@@ -136,11 +123,161 @@ fn golden_body_and_source() {
     }
 }
 
-fn split_body_sections(text: &str) -> Vec<String> {
+#[test]
+fn branching_region_and_body_goldens() {
+    let javac = jdk_tool("javac");
+    verify_jdk8(&javac);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let work = root.join("target/golden-branches");
+    let _ = fs::remove_dir_all(&work);
+
+    for (name, main) in BRANCHING {
+        let bytes = compile_fixture(&javac, &root, &work, name, main);
+        let golden = root.join("tests/golden").join(name);
+
+        let output =
+            decompile(&bytes).unwrap_or_else(|error| panic!("{name}: decompile failed: {error:?}"));
+        assert_eq!(output.exit_code(), 0, "{name}: unexpected placeholder");
+        assert_eq!(
+            output.report.totals.placeholders, 0,
+            "{name}: unexpected placeholder"
+        );
+        assert_eq!(
+            output.report.totals.fallback_none, output.report.totals.methods,
+            "{name}: regular fixture must not use D/S fallbacks"
+        );
+        for method in &output.report.methods {
+            if let Some(stats) = &method.stats {
+                assert_eq!(
+                    stats.fallback_level,
+                    kurisu::FallbackLevel::None,
+                    "{name}: {} uses a fallback",
+                    method.name
+                );
+            }
+        }
+
+        let mut expected: Vec<String> = Vec::new();
+        for (kind, dump_kind, extension) in [
+            ("body", DumpKind::Body, "ir"),
+            ("region", DumpKind::Region, "region"),
+        ] {
+            let options = Options {
+                dump: Some(DumpRequest {
+                    kind: dump_kind,
+                    after: None,
+                }),
+                ..Options::default()
+            };
+            let first = dump_text(&bytes, &options, name);
+            let second = dump_text(&bytes, &options, name);
+            assert_eq!(first, second, "{name}: --dump={kind} is not deterministic");
+            let sections = split_sections(&first, kind);
+            let dumped = decompile_with(
+                &bytes,
+                &Options {
+                    dump: Some(DumpRequest {
+                        kind: dump_kind,
+                        after: None,
+                    }),
+                    ..Options::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{name}: {kind} dump failed: {error:?}"));
+            let methods: Vec<_> = dumped
+                .report
+                .methods
+                .iter()
+                .filter(|method| method.stats.is_some())
+                .collect();
+            assert_eq!(
+                sections.len(),
+                methods.len(),
+                "{name}: every {kind} method needs one dump section"
+            );
+            for (method, section) in methods.iter().zip(&sections) {
+                if method.name == "<init>" || method.name == "<clinit>" {
+                    continue;
+                }
+                let file = format!(
+                    "{}_{}.{}",
+                    method_index(&dumped, &method.name),
+                    method.name,
+                    extension
+                );
+                expected.push(file.clone());
+                assert_eq!(
+                    section,
+                    &read_golden(&golden.join(&file)),
+                    "{name}: {kind} golden {file}"
+                );
+            }
+        }
+
+        let mut actual: Vec<String> = fs::read_dir(&golden)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{name}: cannot read golden directory {}: {error}",
+                    golden.display()
+                )
+            })
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "{name}: stale golden files");
+    }
+}
+
+fn compile_fixture(javac: &Path, root: &Path, work: &Path, name: &str, main: &str) -> Vec<u8> {
+    let source_path = root
+        .join("tests/fixtures/java")
+        .join(name)
+        .join(format!("{name}.java"));
+    let classes = work.join(name).join("classes");
+    fs::create_dir_all(&classes)
+        .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", classes.display()));
+    let output = Command::new(javac)
+        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .arg(&classes)
+        .arg(&source_path)
+        .output()
+        .unwrap_or_else(|error| panic!("{name}: cannot run javac: {error}"));
+    assert!(
+        output.status.success(),
+        "{name}: javac failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let class_file = classes.join(main.replace('.', "/")).with_extension("class");
+    fs::read(&class_file).unwrap_or_else(|error| panic!("{name}: cannot read class file: {error}"))
+}
+
+fn dump_text(bytes: &[u8], options: &Options, name: &str) -> String {
+    let dumped = decompile_with(bytes, options)
+        .unwrap_or_else(|error| panic!("{name}: dump failed: {error:?}"));
+    let Artifact::Dump { text, .. } = dumped.artifact else {
+        panic!("{name}: expected dump artifact");
+    };
+    text
+}
+
+fn method_index(output: &kurisu::Output, name: &str) -> usize {
+    output
+        .report
+        .methods
+        .iter()
+        .position(|method| method.name == name)
+        .unwrap_or_else(|| panic!("missing method {name}"))
+}
+
+fn split_sections(text: &str, kind: &str) -> Vec<String> {
+    let prefix = format!("{kind} ");
     let mut sections = Vec::new();
     let mut current = String::new();
     for line in text.split_inclusive('\n') {
-        if line.starts_with("body ") && !current.is_empty() {
+        if line.starts_with(&prefix) && !current.is_empty() {
             sections.push(normalize_section(&current));
             current.clear();
         }

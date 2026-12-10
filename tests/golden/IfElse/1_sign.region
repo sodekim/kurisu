@@ -1,0 +1,15 @@
+region sign (int) -> int access=static  regions=10 labels=0
+  seq
+    if b1 follow=-
+     then
+      seq
+        if b3 follow=-
+         then
+          seq
+            block b5
+         else
+          seq
+            block b4
+     else
+      seq
+        block b2

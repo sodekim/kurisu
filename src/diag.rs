@@ -373,6 +373,11 @@ pub(crate) fn dump_cfg(method: &MethodInfo, cfg: &Cfg) -> String {
 fn term_text(term: &Term) -> String {
     match term {
         Term::Goto(target) => format!("goto b{}", target.0),
+        Term::Branch {
+            cond,
+            if_true,
+            if_false,
+        } => format!("branch v{} -> b{} else b{}", cond.0, if_true.0, if_false.0),
         Term::Return(Some(value)) => format!("return v{}", value.0),
         Term::Return(None) => "return".to_string(),
         Term::Throw(value) => format!("throw v{}", value.0),
@@ -524,6 +529,7 @@ fn value_op_text(op: &ValueOp) -> String {
 fn unop_name(op: UnOpKind) -> &'static str {
     match op {
         UnOpKind::Neg => "neg",
+        UnOpKind::Not => "not",
     }
 }
 
@@ -561,6 +567,27 @@ fn dump_region_node(out: &mut String, arena: &RegionArena, region: &Region, dept
             let _ = writeln!(out, "{indent}seq");
             for child in children {
                 if let Some(region) = arena.get(*child) {
+                    dump_region_node(out, arena, region, depth + 1);
+                }
+            }
+        }
+        Region::If {
+            branch,
+            then_,
+            else_,
+            follow,
+        } => {
+            let follow = follow
+                .map(|block| format!("b{}", block.0))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(out, "{indent}if b{} follow={}", branch.0, follow);
+            let _ = writeln!(out, "{indent} then");
+            if let Some(region) = arena.get(*then_) {
+                dump_region_node(out, arena, region, depth + 1);
+            }
+            if let Some(else_) = else_ {
+                let _ = writeln!(out, "{indent} else");
+                if let Some(region) = arena.get(*else_) {
                     dump_region_node(out, arena, region, depth + 1);
                 }
             }
@@ -663,6 +690,16 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
         Stmt::Expr(expr) => {
             let _ = writeln!(out, "{indent}expr");
             dump_expr(out, body, expr, depth + 1);
+        }
+        Stmt::If { cond, then_, else_ } => {
+            let _ = writeln!(out, "{indent}if");
+            dump_expr(out, body, cond, depth + 1);
+            let _ = writeln!(out, "{indent}then");
+            dump_stmt(out, body, then_, depth + 1);
+            if let Some(else_) = else_ {
+                let _ = writeln!(out, "{indent}else");
+                dump_stmt(out, body, else_, depth + 1);
+            }
         }
         Stmt::MonitorEnter(expr) => {
             let _ = writeln!(out, "{indent}monitor-enter");
@@ -825,6 +862,12 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
         ExprKind::Length(value) => {
             let _ = writeln!(out, "{indent}length  ty={ty}  bci={}", expr.bci);
             dump_expr(out, body, value, depth + 1);
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            let _ = writeln!(out, "{indent}ternary  ty={ty}  bci={}", expr.bci);
+            dump_expr(out, body, cond, depth + 1);
+            dump_expr(out, body, then_, depth + 1);
+            dump_expr(out, body, else_, depth + 1);
         }
     }
 }

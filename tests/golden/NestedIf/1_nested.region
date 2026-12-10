@@ -1,0 +1,22 @@
+region nested (int, int) -> int access=static  regions=15 labels=0
+  seq
+    if b1 follow=b8
+     then
+      seq
+        if b5 follow=-
+         then
+          seq
+            block b7
+         else
+          seq
+            block b6
+     else
+      seq
+        if b2 follow=-
+         then
+          seq
+            block b4
+         else
+          seq
+            block b3
+    block b8

@@ -170,7 +170,24 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
                     )?;
                     continue;
                 }
-                let structured = structure::structure(&cfg);
+                let structured = match structure::structure(&cfg) {
+                    Ok(structured) => structured,
+                    Err(error) => {
+                        stub_method(
+                            &class,
+                            method,
+                            index,
+                            error.code,
+                            error.bci,
+                            error.message,
+                            &mut bodies,
+                            &mut stubs,
+                            &mut stats,
+                            &mut collected,
+                        )?;
+                        continue;
+                    }
+                };
                 if let Err(error) = lambda::lower(&mut cfg) {
                     stub_method(
                         &class,

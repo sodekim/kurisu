@@ -61,6 +61,16 @@ pub(crate) enum BinOpKind {
     Shl,
     Shr,
     UShr,
+    /// Comparison predicates. They only appear as `If` conditions and as
+    /// operands of the short-circuit operators, never as statement values.
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    LogicalAnd,
+    LogicalOr,
 }
 
 impl BinOpKind {
@@ -77,6 +87,14 @@ impl BinOpKind {
             BinOpKind::Shl => "<<",
             BinOpKind::Shr => ">>",
             BinOpKind::UShr => ">>>",
+            BinOpKind::Eq => "==",
+            BinOpKind::Ne => "!=",
+            BinOpKind::Lt => "<",
+            BinOpKind::Le => "<=",
+            BinOpKind::Gt => ">",
+            BinOpKind::Ge => ">=",
+            BinOpKind::LogicalAnd => "&&",
+            BinOpKind::LogicalOr => "||",
         }
     }
 
@@ -93,6 +111,14 @@ impl BinOpKind {
             BinOpKind::Shl => "shl",
             BinOpKind::Shr => "shr",
             BinOpKind::UShr => "ushr",
+            BinOpKind::Eq => "eq",
+            BinOpKind::Ne => "ne",
+            BinOpKind::Lt => "lt",
+            BinOpKind::Le => "le",
+            BinOpKind::Gt => "gt",
+            BinOpKind::Ge => "ge",
+            BinOpKind::LogicalAnd => "logical-and",
+            BinOpKind::LogicalOr => "logical-or",
         }
     }
 }
@@ -100,6 +126,28 @@ impl BinOpKind {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum UnOpKind {
     Neg,
+    Not,
+}
+
+/// JVM conditional branch predicates. `target` is the branch-taken edge.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CondKind {
+    Eq,
+    Ne,
+    Lt,
+    Ge,
+    Gt,
+    Le,
+    ICmpEq,
+    ICmpNe,
+    ICmpLt,
+    ICmpGe,
+    ICmpGt,
+    ICmpLe,
+    ACmpEq,
+    ACmpNe,
+    IsNull,
+    NonNull,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -276,8 +324,11 @@ pub(crate) enum Instr {
     MonitorExit,
     Return,
     Throw,
-    Branch,
-    Goto,
+    Branch {
+        kind: CondKind,
+        target: i32,
+    },
+    Goto(i32),
     Switch,
     Jsr,
     Ret,

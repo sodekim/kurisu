@@ -16,9 +16,10 @@ use cafebabe::{
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
-    parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, Constant,
-    EnclosingMethod, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry,
-    LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, TypeRef, UnOpKind,
+    parse_field_descriptor, AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, CondKind,
+    Constant, EnclosingMethod, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind,
+    LocalVarEntry, LocalVarTypeEntry, MethodDescriptor, MethodInfo, SignatureRef, TypeRef,
+    UnOpKind,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
@@ -214,7 +215,7 @@ fn convert_instructions(
             .unwrap_or(code_len);
         let len = next.saturating_sub(*offset) as u32;
         let pc = *offset as u32;
-        let op = convert_opcode(opcode)?;
+        let op = resolve_jump(convert_opcode(opcode)?, pc)?;
         out.push(Instruction { pc, len, op });
     }
     Ok(out)
@@ -417,23 +418,23 @@ fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
         | Opcode::Areturn
         | Opcode::Return => Instr::Return,
         Opcode::Athrow => Instr::Throw,
-        Opcode::Ifeq(_)
-        | Opcode::Ifne(_)
-        | Opcode::Iflt(_)
-        | Opcode::Ifge(_)
-        | Opcode::Ifgt(_)
-        | Opcode::Ifle(_)
-        | Opcode::IfIcmpeq(_)
-        | Opcode::IfIcmpne(_)
-        | Opcode::IfIcmplt(_)
-        | Opcode::IfIcmpge(_)
-        | Opcode::IfIcmpgt(_)
-        | Opcode::IfIcmple(_)
-        | Opcode::IfAcmpeq(_)
-        | Opcode::IfAcmpne(_)
-        | Opcode::Ifnull(_)
-        | Opcode::Ifnonnull(_) => Instr::Branch,
-        Opcode::Goto(_) => Instr::Goto,
+        Opcode::Ifeq(target) => branch(CondKind::Eq, *target),
+        Opcode::Ifne(target) => branch(CondKind::Ne, *target),
+        Opcode::Iflt(target) => branch(CondKind::Lt, *target),
+        Opcode::Ifge(target) => branch(CondKind::Ge, *target),
+        Opcode::Ifgt(target) => branch(CondKind::Gt, *target),
+        Opcode::Ifle(target) => branch(CondKind::Le, *target),
+        Opcode::IfIcmpeq(target) => branch(CondKind::ICmpEq, *target),
+        Opcode::IfIcmpne(target) => branch(CondKind::ICmpNe, *target),
+        Opcode::IfIcmplt(target) => branch(CondKind::ICmpLt, *target),
+        Opcode::IfIcmpge(target) => branch(CondKind::ICmpGe, *target),
+        Opcode::IfIcmpgt(target) => branch(CondKind::ICmpGt, *target),
+        Opcode::IfIcmple(target) => branch(CondKind::ICmpLe, *target),
+        Opcode::IfAcmpeq(target) => branch(CondKind::ACmpEq, *target),
+        Opcode::IfAcmpne(target) => branch(CondKind::ACmpNe, *target),
+        Opcode::Ifnull(target) => branch(CondKind::IsNull, *target),
+        Opcode::Ifnonnull(target) => branch(CondKind::NonNull, *target),
+        Opcode::Goto(target) => Instr::Goto(*target),
         Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => Instr::Switch,
         Opcode::Jsr(_) => Instr::Jsr,
         Opcode::Ret(_) => Instr::Ret,
@@ -441,6 +442,31 @@ fn convert_opcode(opcode: &Opcode<'_>) -> Result<Instr, DiagError> {
             Instr::Unsupported("reserved opcode")
         }
     })
+}
+
+fn resolve_jump(op: Instr, pc: u32) -> Result<Instr, DiagError> {
+    let resolve = |target: i32| -> Result<i32, DiagError> {
+        let target = i64::from(pc) + i64::from(target);
+        i32::try_from(target).map_err(|_| {
+            DiagError::new(
+                crate::diag::Stage::Classfile,
+                crate::diag::DiagCode::InvalidClassfile,
+                format!("branch at pc {pc} resolves outside the code array"),
+            )
+        })
+    };
+    Ok(match op {
+        Instr::Branch { kind, target } => Instr::Branch {
+            kind,
+            target: resolve(target)?,
+        },
+        Instr::Goto(target) => Instr::Goto(resolve(target)?),
+        other => other,
+    })
+}
+
+fn branch(kind: CondKind, target: i32) -> Instr {
+    Instr::Branch { kind, target }
 }
 
 fn load(slot: u16, ty: TypeRef) -> Instr {

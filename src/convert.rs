@@ -13,6 +13,7 @@ use crate::ir::value::{CtorHead, EffectMask, LocalId, Value, ValueArena, ValueId
 enum Plan {
     Inline,
     Materialize,
+    Phi,
     Emit,
     Drop,
 }
@@ -37,6 +38,23 @@ pub(crate) fn convert(
         stmts.push(Stmt::CtorCall {
             target: head.target,
             args,
+        });
+    }
+    for id in 0..converter.values.values.len() {
+        if converter.plans.get(id) != Some(&Plan::Phi) {
+            continue;
+        }
+        let value = &converter.values.values[id];
+        let local = converter
+            .temps
+            .get(id)
+            .copied()
+            .flatten()
+            .ok_or_else(|| internal("phi without a target local"))?;
+        stmts.push(Stmt::VarDecl {
+            local,
+            ty: value.ty,
+            init: None,
         });
     }
     if !arena.regions.is_empty() {
@@ -98,10 +116,17 @@ impl<'a> Converter<'a> {
             for arg in &value.args {
                 push_use(&mut use_bcis, *arg, value.bci);
             }
+            if let ValueOp::Phi(args) = &value.op {
+                for (_, arg) in args {
+                    push_use(&mut use_bcis, *arg, value.bci);
+                }
+            }
         }
         for block in &cfg.blocks {
             match &block.term {
-                Term::Return(Some(value)) | Term::Throw(value) => {
+                Term::Return(Some(value))
+                | Term::Throw(value)
+                | Term::Branch { cond: value, .. } => {
                     push_use(&mut use_bcis, *value, block.end_pc);
                 }
                 _ => {}
@@ -154,6 +179,13 @@ impl<'a> Converter<'a> {
             let value = &self.values.values[id];
             let uses = self.uses.get(id).copied().unwrap_or(0);
             let plan = match &value.op {
+                ValueOp::Phi(_) => {
+                    if uses == 0 {
+                        Plan::Drop
+                    } else {
+                        Plan::Phi
+                    }
+                }
                 ValueOp::LocalPut(_)
                 | ValueOp::FieldPut { .. }
                 | ValueOp::ArrayStore
@@ -189,7 +221,7 @@ impl<'a> Converter<'a> {
                 _ => Plan::Materialize,
             };
             self.plans[id] = plan;
-            if plan == Plan::Materialize {
+            if matches!(plan, Plan::Materialize | Plan::Phi) {
                 self.materialize(id);
             }
         }
@@ -256,7 +288,12 @@ impl<'a> Converter<'a> {
             .get(id.0 as usize)
             .copied()
             .flatten()
-            .filter(|_| self.plans.get(id.0 as usize) == Some(&Plan::Materialize))
+            .filter(|_| {
+                matches!(
+                    self.plans.get(id.0 as usize),
+                    Some(Plan::Materialize | Plan::Phi)
+                )
+            })
         {
             let ty = self.values.values[id.0 as usize].ty;
             return Ok(Expr::new(
@@ -370,7 +407,7 @@ impl<'a> Converter<'a> {
     }
 
     fn emit_region(
-        &self,
+        &mut self,
         region_id: crate::ir::RegionId,
         arena: &RegionArena,
         out: &mut Vec<Stmt>,
@@ -386,6 +423,12 @@ impl<'a> Converter<'a> {
                 Ok(())
             }
             Region::Block(block) => self.emit_block(*block, out),
+            Region::If {
+                branch,
+                then_,
+                else_,
+                follow: _,
+            } => self.emit_if(*branch, *then_, *else_, arena, out),
             Region::Return(value) => {
                 let expr = match value {
                     Some(value) => Some(self.expr(*value)?),
@@ -401,10 +444,115 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn emit_block(&self, block_id: BlockId, out: &mut Vec<Stmt>) -> Result<(), DiagError> {
+    fn emit_if(
+        &mut self,
+        branch: BlockId,
+        then_: crate::ir::RegionId,
+        else_: Option<crate::ir::RegionId>,
+        arena: &RegionArena,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        let Some(block) = self.cfg.block(branch) else {
+            return Err(internal("missing if branch block"));
+        };
+        let Term::Branch {
+            cond,
+            if_true,
+            if_false,
+        } = block.term.clone()
+        else {
+            return Err(internal("if region does not start at a branch"));
+        };
+        self.emit_block_values(branch, out)?;
+        self.emit_edge_assignments(branch, out)?;
+        let then_entry = self.region_entry(then_, arena)?;
+        let mut condition = self.expr(cond)?;
+        if then_entry == if_false {
+            condition = Expr::new(
+                ExprKind::UnOp {
+                    op: crate::model::UnOpKind::Not,
+                    value: Box::new(condition.clone()),
+                },
+                condition.ty,
+                condition.bci,
+            );
+        } else if then_entry != if_true {
+            return Err(internal("if arm does not match a branch edge"));
+        }
+        let mut then_stmts = Vec::new();
+        self.emit_region(then_, arena, &mut then_stmts)?;
+        let else_stmts = match else_ {
+            Some(region) => {
+                let mut stmts = Vec::new();
+                self.emit_region(region, arena, &mut stmts)?;
+                Some(Box::new(Stmt::Seq(stmts)))
+            }
+            None => None,
+        };
+        out.push(Stmt::If {
+            cond: condition,
+            then_: Box::new(Stmt::Seq(then_stmts)),
+            else_: else_stmts,
+        });
+        Ok(())
+    }
+
+    fn region_entry(
+        &self,
+        region_id: crate::ir::RegionId,
+        arena: &RegionArena,
+    ) -> Result<BlockId, DiagError> {
+        let Some(region) = arena.get(region_id) else {
+            return Err(internal("missing region"));
+        };
+        match region {
+            Region::Block(block) => Ok(*block),
+            Region::Seq(children) => children
+                .first()
+                .ok_or_else(|| internal("empty region seq"))
+                .and_then(|child| self.region_entry(*child, arena)),
+            Region::If { branch, .. } => Ok(*branch),
+            Region::Return(_) | Region::Throw(_) => {
+                Err(internal("terminal region cannot be an if arm"))
+            }
+        }
+    }
+
+    fn emit_block(&mut self, block_id: BlockId, out: &mut Vec<Stmt>) -> Result<(), DiagError> {
         let Some(block) = self.cfg.block(block_id) else {
             return Err(internal("missing block"));
         };
+        self.emit_block_values(block_id, out)?;
+        self.emit_edge_assignments(block_id, out)?;
+        match &block.term {
+            Term::Return(value) => {
+                let expr = match value {
+                    Some(value) => Some(self.expr(*value)?),
+                    None => None,
+                };
+                out.push(Stmt::Return(expr));
+            }
+            Term::Throw(value) => out.push(Stmt::Throw(self.expr(*value)?)),
+            Term::Goto(_) => {}
+            Term::Branch { cond, .. } => {
+                // Degenerate `if_true == if_false` is a Seq in the Region
+                // tree. Keep the condition's evaluation by emitting an empty
+                // `if` rather than dropping a possibly effectful test.
+                out.push(Stmt::If {
+                    cond: self.expr(*cond)?,
+                    then_: Box::new(Stmt::Empty),
+                    else_: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_block_values(
+        &mut self,
+        block_id: BlockId,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
         let mut ids: Vec<(u32, u32)> = self
             .values
             .values
@@ -421,7 +569,7 @@ impl<'a> Converter<'a> {
                 .get(id)
                 .ok_or_else(|| internal("missing value"))?;
             match self.plans.get(id.0 as usize).copied().unwrap_or(Plan::Drop) {
-                Plan::Inline | Plan::Drop => {}
+                Plan::Inline | Plan::Drop | Plan::Phi => {}
                 Plan::Materialize => {
                     let local = self
                         .temps
@@ -438,21 +586,46 @@ impl<'a> Converter<'a> {
                 Plan::Emit => self.emit_value(id, value, out)?,
             }
         }
-        match &block.term {
-            Term::Return(value) => {
-                let expr = match value {
-                    Some(value) => Some(self.expr(*value)?),
-                    None => None,
+        Ok(())
+    }
+
+    fn emit_edge_assignments(
+        &mut self,
+        block_id: BlockId,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), DiagError> {
+        let Some(block) = self.cfg.block(block_id) else {
+            return Err(internal("missing block"));
+        };
+        let mut successors: Vec<BlockId> = block.succ.iter().copied().collect();
+        successors.sort_unstable();
+        successors.dedup();
+        for successor in successors {
+            for (id, value) in self.values.values.iter().enumerate() {
+                if value.def_block != successor {
+                    continue;
+                }
+                if self.plans.get(id) != Some(&Plan::Phi) {
+                    continue;
+                }
+                let ValueOp::Phi(args) = &value.op else {
+                    continue;
                 };
-                out.push(Stmt::Return(expr));
-            }
-            Term::Throw(value) => out.push(Stmt::Throw(self.expr(*value)?)),
-            Term::Goto(target) => {
-                return Err(DiagError::new(
-                    Stage::Convert,
-                    DiagCode::Unrepresentable,
-                    format!("straight-line block ends in goto b{}", target.0),
-                ))
+                let incoming = args
+                    .iter()
+                    .find(|(pred, _)| *pred == block_id)
+                    .map(|(_, value)| *value)
+                    .ok_or_else(|| internal("phi is missing an incoming edge"))?;
+                let local = self
+                    .temps
+                    .get(id)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| internal("phi has no target local"))?;
+                out.push(Stmt::Assign {
+                    target: LValue::Local(local),
+                    value: self.expr(incoming)?,
+                });
             }
         }
         Ok(())

@@ -1,0 +1,31 @@
+body orElse (int, int) -> int access=static
+  seq
+    decl x5.0 : int
+    if
+      binop logical-or  ty=boolean  bci=1
+        binop gt  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+        binop gt  ty=boolean  bci=5
+          local x1.0  ty=int  bci=4
+          const 0  ty=int  bci=5
+    then
+      seq
+        decl x2.0 : int
+          const 1  ty=int  bci=8
+        decl x3.0 : int
+          local x2.0  ty=int  bci=10
+        assign x5.0
+          local x3.0  ty=int  bci=10
+    else
+      seq
+        decl x2.1 : int
+          const 2  ty=int  bci=13
+        decl x4.0 : int
+          local x2.1  ty=int  bci=14
+        assign x5.0
+          local x4.0  ty=int  bci=14
+    decl x2.2 : int
+      local x5.0  ty=int  bci=15
+    return
+      local x2.2  ty=int  bci=15

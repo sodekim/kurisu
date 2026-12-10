@@ -16,8 +16,7 @@ pub(crate) struct Body {
     pub vars: VarTable,
 }
 
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // `Empty` and the leaf statement forms land with control flow.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Stmt {
     Seq(Vec<Stmt>),
     VarDecl {
@@ -34,6 +33,11 @@ pub(crate) enum Stmt {
         args: Vec<Expr>,
     },
     Expr(Expr),
+    If {
+        cond: Expr,
+        then_: Box<Stmt>,
+        else_: Option<Box<Stmt>>,
+    },
     MonitorEnter(Expr),
     MonitorExit(Expr),
     Return(Option<Expr>),
@@ -41,8 +45,7 @@ pub(crate) enum Stmt {
     Empty,
 }
 
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // `Local` targets are produced by `coalesce`/compound assignment.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LValue {
     Local(LocalId),
     Field {
@@ -58,14 +61,14 @@ pub(crate) enum LValue {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Expr {
     pub kind: ExprKind,
     pub ty: TypeVarId,
     pub bci: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ExprKind {
     Const(Constant),
     Local(LocalId),
@@ -110,6 +113,11 @@ pub(crate) enum ExprKind {
         ty: TypeRef,
     },
     Length(Box<Expr>),
+    Ternary {
+        cond: Box<Expr>,
+        then_: Box<Expr>,
+        else_: Box<Expr>,
+    },
 }
 
 impl Expr {

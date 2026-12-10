@@ -3,6 +3,8 @@
 //! `PassReport` already read the single source of truth.
 
 mod names;
+mod short_circuit;
+mod ternary;
 
 use crate::diag::{PassReport, PassStats};
 use crate::ir::Body;
@@ -67,6 +69,8 @@ pub(crate) fn pipeline(body: &mut Body, ctx: &dyn Ctx) -> PassReport {
     for pass in PassId::ALL {
         let stats = match pass {
             PassId::Names => names::run(body, ctx),
+            PassId::ShortCircuit => short_circuit::run(body, ctx),
+            PassId::Ternary => ternary::run(body, ctx),
             // Registered but owned by later milestones; a no-op is the honest
             // shape until the corresponding pass is implemented.
             _ => PassStats::default(),
