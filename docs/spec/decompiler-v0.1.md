@@ -78,7 +78,12 @@ bitflags = "2.13.2"
 
 [dev-dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11.3"          # T2 manifest/tree checksums only
 toml = "1.2.3"
+
+[workspace]
+members = ["vendor/cafebabe"]
+default-members = [".", "vendor/cafebabe"]
 
 [patch.crates-io]
 cafebabe = { path = "vendor/cafebabe" }
@@ -91,7 +96,8 @@ cafebabe = { path = "vendor/cafebabe" }
 - **smallvec**：IR 的 `SmallVec` 形状（`Block.succ/pred`、`Value.args`）。
 - **cesu8**：`Constant::String` 的 `StringBytes` 解码；解码失败回退 `Unrepresentable`，不 `unwrap`。
 - **bitflags**：`model::AccessFlags` 与 `EffectMask`。允许 cafebabe 自带 `bitflags 1.3.2` 与直接依赖 `2.13.2` 共存；不为了省一次编译改版本。
-- **不引入 `anyhow`、`clap`、`rayon`、`serde_json`**：库返回 `DiagError`；CLI 手写参数解析；v0.1 单线程；dev 只加 `serde`/`toml` 读 manifest/baseline。
+- **不引入 `anyhow`、`clap`、`rayon`、`serde_json`**：库返回 `DiagError`；CLI 手写参数解析；v0.1 单线程；dev 只加 `serde`/`toml` 读 manifest/baseline，另加 `sha2` 校验 T2 的 manifest 归档与 class 树（§9.4、附录 D）。
+- **`[workspace]`** 只包含根 crate 与 `vendor/cafebabe`，让 `cargo test --workspace` 同时覆盖 vendor 补丁测试；不改变“单 crate”的公开面。
 - `[profile.release]` 保持默认 `panic = "unwind"`；不设 `abort`。panic 在 CLI 边界 `catch_unwind` 兜底（§7.5）。
 
 ### 3.2 工具链
@@ -352,6 +358,7 @@ bytes
    理由：流水线有 `nest`/`lambda`/`types` 三个 stage，但枚举没有对应项；`NestUnresolved`、lambda 诊断与 `TypeSolveDiverged` 目前无 stage 可写。`Stage` 顺序按流水线：`Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pass, Inits, Emit`。
 3. **`src/ir/CONTRACT.md` §8.8 golden 路径**：`<method>.java` 与“一个 Unit 一个 .java”冲突；改为 `.ir` 按方法（带方法表索引），`.java` 按输出单元（`<Root>.java`）。
 4. **ADR 0011 §7/§8 的引用点延伸**（Q12 确认，不改 21 条决策）：输入类体内引用局部/匿名类（无 `InnerClasses` 自条目、`inner_name == None`，如 `Outer$1`）时，该方法级 `NestUnresolved`（error，4）；该类型出现在签名/字段类型里则类级 `EmitFailed`（5）。`src/emit/CONTRACT.md` §3.3/§6 同步补这一句。
+5. **ADR 0009 的 synchronized 锁身份**（施工记录 #31）：§5.9 的“三处 lock 同一 `LocalId`”按上文修正为“同一锁对象；enter 与 saved 初始化同值，exit/handler 用同一 saved `LocalId`”。不改折叠条件。
 
 除此之外不改契约；ADR 0008/0009/0010/0011/0012 要求的形状已经在两份契约里，施工时按契约执行，不重开。
 
@@ -493,8 +500,8 @@ coalesce → try_resources → finally → synchronized → names
 - 优先级：机器码 handler（TWR suppression/primary、synchronized 出口）→ finally → typed catch → catch-all。
 - `structure` 只建 `Try` 边界；body 不被 covered 裁剪；handler 入口不进 body；`follow` 取 covered 出口局部 ipdom。
 - `finally` 五条全满足才折：单 catch-all、handler 体 `F + throw(t)`、`F` 正常完成、每个终结符前有同构复制体、预算内；否则保留 `catch (Throwable t) { F; throw t; }`。abrupt finally 不折。
-- `synchronized` 折叠条件：`saved` 单定义、所有使用点都是 monitor、body 每个终结符前有 `MonitorExit(saved)`、catch 体恰两条、三处 lock 同一 `LocalId`。
-- TWR 认 A（javac 7/8）与 B（JDK 9+ `--release 8`）两形态；四项齐才合成 `try (R r = init)`；缺一项整体脱糖，不认半套；`$closeResource` 不认。
+- `synchronized` 折叠条件：`saved` 单定义、所有使用点都是 monitor、body 每个终结符前有 `MonitorExit(saved)`、catch 体恰两条；`saved` 的初始化表达式与 `MonitorEnter` 操作数是同一个值，body/catch 的所有 exit 都是 `MonitorExit(saved)`。**勘误（ADR 0009 施工记录 #31）**：javac 的 `dup; astore saved; monitorenter` 让 enter 用原值、exit 用 saved 副本，因此“三处 lock 同一 `LocalId`”不可实现；三处指同一锁对象，enter 与 saved 初始化同值，exit 与 handler 用 `saved` 的同一 `LocalId`。
+- TWR 认 A（javac 7/8）与 B（JDK 9+ `--release 8`）两形态；四项齐才合成 `try (R r = init)`；缺一项整体脱糖，不认半套；`$closeResource` 不认。**实现边界（ADR 0013 §3）**：v0.1 只折单资源 A/B；多资源嵌套 A 形态的外层 cleanup 与内层 primary 交叉时保留脱糖形态，单资源 A/B 与 TWR+finally 有 T0/T1 覆盖。
 - 合成 pass 顺序 TWR → finally → synchronized；外层用户 catch/finally 在内层 `Try` 外，必要时扁平化。
 - 回退地板：catch/finally/TWR 识别失败一律脱糖，不拒绝；只有 `TryOverlap`（structure）与 `SyncUnpaired`（pass）方法级拒绝。
 
@@ -891,6 +898,7 @@ v0.1 成品实现、开 PR、合并 main、性能打磨、真实语料全量跑�
 | [0010 有界复制](../adr/0010-bounded-copy-value-ownership.md) | 值随块克隆、`def_block` 归属、`Phi` 补项、非 `Phi` 槽位拒绝、预算口径、`CopyRejected`。 |
 | [0011 嵌套类与合成成员](../adr/0011-nested-class-synthetic-members.md) | 成员嵌套输入宿主壳、`this$k` → `Outer.this`、`access$`/`$SwitchMap` 拒绝、局部/匿名输入类级失败。 |
 | [0012 构造器与初始化](../adr/0012-constructor-initialization.md) | `inits` 阶段、显式 `CtorCall`、字段初值、final 覆盖、enum header、访问器构造器、`CtorUnrepresentable`。 |
+| [0013 v0.1 施工勘误](../adr/0013-v0.1-implementation-erratum.md) | 加法 IR 形状（`ForEach`/`ArrayInit`/`Caught`/`LocalPut`）、Try 不变量松弛、D/finally/TWR 回退边界。 |
 
 ## 14. 决策落点矩阵
 

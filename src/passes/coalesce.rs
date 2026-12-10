@@ -130,9 +130,8 @@ fn merge(
     }
     if let Some(info) = body.vars.get_mut(keep) {
         info.range = representative.range;
-        if info.name.is_none() {
-            info.name = representative.name.clone();
-        }
+        // `names` is the only writer of `VarInfo.name` (ADR 0006); coalescing
+        // moves identities and ranges, never names.
         let id = info.ty;
         if let Some(var) = body.types.vars.get_mut(id.0 as usize) {
             var.resolved = Some(ty);

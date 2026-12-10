@@ -171,7 +171,7 @@ exit = 4
 code = "Unrepresentable"
 
 [[case]]
-name = "CtorHeadOpaque"
+name = "CtorHeadLambda"
 kind = "semantic"
 src = "java/CtorHeadOpaque/CtorHeadOpaque.java"
 main = "demo.CtorHeadOpaque"
@@ -203,6 +203,69 @@ kind = "semantic"
 src = "java/ArraysVarargs/ArraysVarargs.java"
 main = "demo.ArraysVarargs"
 stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "GenericBridge"
+kind = "semantic"
+src = "java/GenericBridge/GenericBridge.java"
+main = "demo.GenericBridge"
+stdout = "java/GenericBridge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryResourcesFinally"
+kind = "semantic"
+src = "java/TryResourcesFinally/TryResourcesFinally.java"
+main = "demo.TryResourcesFinally"
+stdout = "java/TryResourcesFinally/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FallbackDuplication"
+kind = "semantic"
+src = "java/FallbackDuplication/FallbackDuplication.java"
+main = "demo.FallbackDuplication"
+stdout = "java/FallbackDuplication/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FallbackDispatcher"
+kind = "semantic"
+src = "java/FallbackDispatcher/FallbackDispatcher.java"
+main = "demo.FallbackDispatcher"
+stdout = "java/FallbackDispatcher/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "AnnotationsEdge"
+kind = "semantic"
+src = "java/AnnotationsEdge/AnnotationsEdge.java"
+main = "demo.AnnotationsEdge"
+stdout = "java/AnnotationsEdge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "GenericsEdge"
+kind = "semantic"
+src = "java/GenericsEdge/GenericsEdge.java"
+main = "demo.GenericsEdge"
+stdout = "java/GenericsEdge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryFinallyLoop"
+kind = "semantic"
+src = "java/TryFinallyLoop/TryFinallyLoop.java"
+main = "demo.TryFinallyLoop"
+stdout = "java/TryFinallyLoop/expected.txt"
 exit = 0
 code = ""
 

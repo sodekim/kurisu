@@ -26,12 +26,10 @@ pub(crate) struct ClassDecl {
     pub flags: AccessFlags,
     pub super_: Option<ClassRef>,
     pub interfaces: Vec<ClassRef>,
-    #[allow(dead_code)]
     pub signature: Option<SignatureRef>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<MethodDecl>,
     pub static_init: Option<Body>,
-    #[allow(dead_code)]
     pub inner: Vec<ClassDecl>,
 }
 
@@ -53,7 +51,6 @@ pub(crate) struct MethodDecl {
     pub info: Arc<MethodInfo>,
     pub body: Option<Body>,
     pub elided_params: u8,
-    #[allow(dead_code)]
     pub enum_header: bool,
     pub stub: Option<DiagCode>,
 }

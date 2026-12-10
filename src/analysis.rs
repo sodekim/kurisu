@@ -386,12 +386,10 @@ pub(crate) fn split(
         mapped.id = old_to_new[index];
         let is_target = block.id == request.target;
         let is_from = block.id == request.from;
-        let value_map = if is_target {
-            Some(clone_of.as_slice())
-        } else {
-            None
-        };
-        mapped.term = remap_term(&block.term, &old_to_new, value_map);
+        // The original block keeps its own values. Only the clone's
+        // terminator reads the cloned values; remapping both made the latch
+        // reuse the preheader copy's condition (D produced a stale loop test).
+        mapped.term = remap_term(&block.term, &old_to_new, None);
         if is_from {
             redirect_term(&mut mapped.term, request.target, clone);
         }

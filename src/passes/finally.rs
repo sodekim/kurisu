@@ -150,6 +150,15 @@ fn try_fold(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
         stats.skipped = stats.skipped.saturating_add(1);
         return;
     }
+    // javac prefixes a copy of `F` to every return/break/continue. When the
+    // copy writes a local that the terminator path observes (for example a
+    // loop-exit phi materialized before `break`), stripping the copy would
+    // make that observation read the pre-finally value. Keep the desugared
+    // form instead: it is already valid Java and preserves the order.
+    if has_abrupt(body) && writes_any_local(&finally) {
+        stats.skipped = stats.skipped.saturating_add(1);
+        return;
+    }
     let mut trimmed_body = body.as_ref().clone();
     if !terminators_covered(&trimmed_body, &finally, vars)
         || !strip_copies(&mut trimmed_body, &finally, vars, true)
@@ -270,6 +279,101 @@ fn has_abrupt(stmt: &Stmt) -> bool {
         }
         Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
         _ => false,
+    }
+}
+
+fn writes_any_local(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(writes_local)
+}
+
+fn writes_local(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Seq(stmts) => stmts.iter().any(writes_local),
+        Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(writes_local_expr),
+        Stmt::Assign { target, value, .. } => {
+            matches!(target, LValue::Local(_))
+                || writes_local_lvalue(target)
+                || writes_local_expr(value)
+        }
+        Stmt::CtorCall { args, .. } => args.iter().any(writes_local_expr),
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => writes_local_expr(expr),
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => writes_local_expr(expr),
+        Stmt::Synchronized { lock, body } => writes_local_expr(lock) || writes_local(body),
+        Stmt::If { cond, then_, else_ } => {
+            writes_local_expr(cond)
+                || writes_local(then_)
+                || else_.as_ref().is_some_and(|else_| writes_local(else_))
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            writes_local_expr(selector)
+                || cases.iter().any(|case| case.body.iter().any(writes_local))
+                || default
+                    .as_ref()
+                    .is_some_and(|default| writes_local(default))
+        }
+        Stmt::While { cond, body } => writes_local_expr(cond) || writes_local(body),
+        Stmt::DoWhile { body, cond } => writes_local(body) || writes_local_expr(cond),
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            init.iter().chain(update.iter()).any(writes_local)
+                || cond.as_ref().is_some_and(writes_local_expr)
+                || writes_local(body)
+        }
+        Stmt::ForEach { iterable, body, .. } => writes_local_expr(iterable) || writes_local(body),
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            resources.iter().any(|r| writes_local_expr(&r.init))
+                || writes_local(body)
+                || catches.iter().any(|c| writes_local(&c.body))
+                || finally_.as_ref().is_some_and(|f| writes_local(f))
+        }
+        Stmt::Labeled { body, .. } => writes_local(body),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => false,
+    }
+}
+
+fn writes_local_lvalue(target: &LValue) -> bool {
+    match target {
+        LValue::Local(_) => true,
+        LValue::Field { target, .. } => target.as_ref().is_some_and(writes_local_expr),
+        LValue::Array { array, index } => writes_local_expr(array) || writes_local_expr(index),
+    }
+}
+
+fn writes_local_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::FieldGet { target, .. } => target.as_deref().is_some_and(writes_local_expr),
+        ExprKind::ArrayLoad { array, index } => {
+            writes_local_expr(array) || writes_local_expr(index)
+        }
+        ExprKind::Invoke { args, .. } => args.iter().any(writes_local_expr),
+        ExprKind::NewArray { dims, .. } => dims.iter().any(writes_local_expr),
+        ExprKind::ArrayInit { values, .. } => values.iter().any(writes_local_expr),
+        ExprKind::Cast { value, .. } | ExprKind::UnOp { value, .. } => writes_local_expr(value),
+        ExprKind::BinOp { lhs, rhs, .. } => writes_local_expr(lhs) || writes_local_expr(rhs),
+        ExprKind::InstanceOf { value, .. } | ExprKind::Length(value) => writes_local_expr(value),
+        ExprKind::Ternary { cond, then_, else_ } => {
+            writes_local_expr(cond) || writes_local_expr(then_) || writes_local_expr(else_)
+        }
+        ExprKind::Lambda { captures, .. } => captures.iter().any(writes_local_expr),
+        ExprKind::MethodRef { receiver, .. } => {
+            receiver.as_ref().is_some_and(|r| writes_local_expr(r))
+        }
+        ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
+            false
+        }
     }
 }
 

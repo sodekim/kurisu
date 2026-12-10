@@ -17,6 +17,8 @@ use std::process::{Command, Output};
 
 use kurisu::{decompile_with, Budget, Options};
 
+mod support;
+
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_kurisu"))
 }
@@ -45,23 +47,8 @@ fn assert_rejected(output: &Output, what: &str) {
     );
 }
 
-fn jdk_tool(tool: &str) -> PathBuf {
-    let test_binary = if cfg!(windows) {
-        format!("{tool}.exe")
-    } else {
-        tool.to_string()
-    };
-    if let Some(home) = env::var_os("JAVA_HOME") {
-        let candidate = PathBuf::from(home).join("bin").join(&test_binary);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from(test_binary)
-}
-
 fn compile_fixture(name: &str, main: &str, classes: &Path) -> Vec<u8> {
-    let javac = jdk_tool("javac");
+    let javac = support::jdk_tool("javac");
     let version = Command::new(&javac)
         .arg("-version")
         .output()

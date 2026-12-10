@@ -30,32 +30,8 @@ public class TryResources {
     static int withCatch(byte[] data) {
         int v4;
         try {
-            java.io.InputStream in = (java.io.InputStream) new java.io.ByteArrayInputStream(data);
-            Object v2 = null;
-            try {
+            try (java.io.InputStream in = (java.io.InputStream) new java.io.ByteArrayInputStream(data)) {
                 v4 = in.read();
-                if (!(in == null)) {
-                    if (v2 == null) {
-                        in.close();
-                    } else {
-                        try {
-                            in.close();
-                        } catch (Throwable v6) {
-                            ((Throwable) v2).addSuppressed(v6);
-                        }
-                    }
-                }
-            } catch (Throwable v5) {
-                Throwable v3 = v5;
-                if (in == null) {
-                } else {
-                    if (v2 == null) {
-                        in.close();
-                    } else {
-                        in.close();
-                    }
-                }
-                throw v5;
             }
         } catch (java.io.IOException e) {
             return -1;

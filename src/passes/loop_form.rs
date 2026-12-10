@@ -181,25 +181,28 @@ fn try_collection_foreach(items: &mut Vec<Stmt>, index: usize, stats: &mut PassS
         return false;
     };
     let Stmt::VarDecl {
-        init: Some(init), ..
+        local: element,
+        ty: element_ty,
+        init: Some(init),
     } = element_decl
     else {
         return false;
     };
-    let Some((next_ty, rewritten_init)) = replace_next(init, *iterator) else {
+    if used_after(items, index + 1, *element) {
         return false;
-    };
-    let mut first = element_decl.clone();
-    if let Stmt::VarDecl { init, .. } = &mut first {
-        *init = Some(rewritten_init);
     }
-    let mut remaining = vec![first];
-    remaining.extend(body_items.iter().skip(1).cloned());
+    if replace_next(init, *iterator).is_none() {
+        return false;
+    }
+    // Keep the element local as the enhanced-for variable. That preserves the
+    // LVTT declaration (`for (T item : ...)`) instead of exposing the erased
+    // `Iterator.next()` type and adding a cast inside the body.
+    let remaining: Vec<Stmt> = body_items.iter().skip(1).cloned().collect();
     let body = Stmt::Seq(remaining);
     let iterable = receiver.clone();
     let foreach = Stmt::ForEach {
-        local: *iterator,
-        ty: next_ty,
+        local: *element,
+        ty: *element_ty,
         iterable,
         body: Box::new(body),
     };

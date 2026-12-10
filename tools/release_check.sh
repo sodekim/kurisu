@@ -78,7 +78,7 @@ else
 fi
 
 rm -rf "$WORK/five"
-run_code 5 "class-level failure exits 5" -o "$WORK/five" corpus/edge/classes/javac8/edge/TypeAnnotation.class
+run_code 5 "class-level failure exits 5" -o "$WORK/five" 'corpus/edge/classes/javac8/edge/Anonymous$1.class' 
 if [ ! -s "$WORK/stdout" ] && ! find "$WORK/five" -name '*.java' 2>/dev/null | grep -q .; then
   record 0 "exit 5 writes no stdout and no file"
 else
