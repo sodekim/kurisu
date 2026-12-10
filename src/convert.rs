@@ -583,7 +583,6 @@ impl<'a> Converter<'a> {
                 else {
                     return Err(internal("while header is not a branch"));
                 };
-                self.emit_block_values(header, out)?;
                 let body_entry = self.region_entry(body, arena)?;
                 let cond = if body_entry == if_true {
                     self.expr(cond)?
@@ -593,13 +592,41 @@ impl<'a> Converter<'a> {
                     return Err(internal("while body does not match a header edge"));
                 };
                 let saved = self.declared.clone();
-                let mut stmts = Vec::new();
-                let result = self.emit_region(body, arena, &mut stmts);
+                let mut header_stmts = Vec::new();
+                self.emit_block_values(header, &mut header_stmts)?;
+                if header_stmts.is_empty() {
+                    let mut stmts = Vec::new();
+                    let result = self.emit_region(body, arena, &mut stmts);
+                    self.declared = saved;
+                    result?;
+                    out.push(Stmt::While {
+                        cond,
+                        body: Box::new(Stmt::Seq(stmts)),
+                    });
+                    return Ok(());
+                }
+                // A javac header can carry statements before its condition.
+                // Keep them inside the loop and spell the exit as a guard so
+                // they still run on every iteration.
+                let condition_bci = cond.bci;
+                let guard = Stmt::If {
+                    cond: negate(cond),
+                    then_: Box::new(Stmt::Break(None)),
+                    else_: None,
+                };
+                header_stmts.push(guard);
+                let result = self.emit_region(body, arena, &mut header_stmts);
                 self.declared = saved;
                 result?;
+                let ty = self.types.add_resolved(crate::model::TypeRef::boolean());
+                let always = Expr::new(
+                    ExprKind::Const(crate::model::Constant::Boolean(true)),
+                    ty,
+                    condition_bci,
+                );
                 out.push(Stmt::While {
-                    cond,
-                    body: Box::new(Stmt::Seq(stmts)),
+                    cond: always,
+                    body: Box::new(Stmt::Seq(header_stmts)),
                 });
                 Ok(())
             }
