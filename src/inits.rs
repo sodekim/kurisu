@@ -1706,4 +1706,61 @@ mod tests {
         let mut unit = unit(decl);
         fold(&mut unit).expect("Object has no head");
     }
+
+    /// ADR 0012 §8 with §6: a refused enum constructor keeps its head as the
+    /// placeholder body, and `inits` still normalizes it. A degraded enum
+    /// reduces `super(Enum)` to `super()`; a simple enum drops it.
+    #[test]
+    fn a_refused_enum_constructor_still_normalizes_its_head() {
+        let mut degraded = class(
+            vec![],
+            vec![ctor(
+                "<init>",
+                "(Ljava/lang/String;II)V",
+                body(vec![super_call(vec![local(1), local(2)])]),
+                Some(DiagCode::Unrepresentable),
+            )],
+        );
+        degraded.flags = AccessFlags::PUBLIC | AccessFlags::FINAL | AccessFlags::ENUM;
+        degraded.super_ = Some(class_ref("java/lang/Enum"));
+        let mut degraded_unit = unit(degraded);
+        fold(&mut degraded_unit).expect("fold");
+        let Stmt::Seq(stmts) = &degraded_unit.root.methods[0]
+            .body
+            .as_ref()
+            .expect("body")
+            .root
+        else {
+            panic!("seq")
+        };
+        assert!(
+            matches!(&stmts[0], Stmt::CtorCall { target: CtorTarget::Super, args } if args.is_empty()),
+            "the degraded enum prints `super()`: {stmts:?}"
+        );
+
+        let mut simple = ctor(
+            "<init>",
+            "(Ljava/lang/String;II)V",
+            body(vec![super_call(vec![local(1), local(2)])]),
+            Some(DiagCode::Unrepresentable),
+        );
+        simple.enum_header = true;
+        let mut simple_decl = class(vec![], vec![simple]);
+        simple_decl.flags = AccessFlags::PUBLIC | AccessFlags::ENUM;
+        simple_decl.super_ = Some(class_ref("java/lang/Enum"));
+        let mut simple_unit = unit(simple_decl);
+        fold(&mut simple_unit).expect("fold");
+        let Stmt::Seq(stmts) = &simple_unit.root.methods[0]
+            .body
+            .as_ref()
+            .expect("body")
+            .root
+        else {
+            panic!("seq")
+        };
+        assert!(
+            stmts.is_empty(),
+            "a simple enum has no explicit head: {stmts:?}"
+        );
+    }
 }
