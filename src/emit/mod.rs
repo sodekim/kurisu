@@ -1,7 +1,10 @@
 //! Output-unit assembly and the only syntax emission point.
 
+mod enum_guard;
 pub(crate) mod name_table;
 mod render;
+
+pub(crate) use enum_guard::{refuse_degraded_enum_switches, RefusedSwitch};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -42,7 +45,7 @@ pub(crate) fn prepare(
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
     let mut input = prepare_root(class, nest, synth, bodies, &mut diags)?;
-    let refused = close_references(class, &mut input);
+    let refused = close_references(class, &mut input)?;
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -70,7 +73,18 @@ pub(crate) fn prepare(
 /// A dangling reference replaces that method's body with a placeholder; the
 /// `static {}` initializer has no placeholder form, so it is a class-level
 /// `EmitFailed` instead.
-pub(crate) fn close_references(class: &ClassFile, decl: &mut ClassDecl) -> Vec<(usize, DiagError)> {
+///
+/// The walk covers every method body and `decl.static_init`. It does **not** yet
+/// cover `decl.initializer` (an inlined anonymous class's post-`super(...)`
+/// statements) or local/anonymous declarations held inside a body: those are
+/// built by `local_class`, which runs after `prepare`, so checking them here
+/// would look at an incomplete tree. The unit-level guard takes that over in
+/// [#68](https://github.com/sodekim/kurisu/issues/68) (see
+/// `src/emit/CONTRACT.md` §6).
+pub(crate) fn close_references(
+    class: &ClassFile,
+    decl: &mut ClassDecl,
+) -> Result<Vec<(usize, DiagError)>, DiagError> {
     // A reference is only dangling when the *classfile* declares the member
     // and the plan dropped it: an inherited member is spelled with the
     // subclass as its owner by javac and compiles either way.
@@ -109,6 +123,23 @@ pub(crate) fn close_references(class: &ClassFile, decl: &mut ClassDecl) -> Vec<(
         methods.insert((method.info.name.to_string(), method.info.desc.to_string()));
     }
     methods.extend(compiler_made_methods);
+    if let Some(body) = &decl.static_init {
+        if let Some(what) = dangling_reference(
+            body,
+            &class.this_class,
+            (&declared_fields, &declared_methods),
+            (&fields, &methods),
+        ) {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!(
+                    "the static initializer of {} references {what}, which the plan does not declare",
+                    class.this_class.source_name()
+                ),
+            ));
+        }
+    }
     let mut rejected = Vec::new();
     for method in &mut decl.methods {
         let Some(body) = &method.body else {
@@ -137,7 +168,7 @@ pub(crate) fn close_references(class: &ClassFile, decl: &mut ClassDecl) -> Vec<(
             ));
         }
     }
-    rejected
+    Ok(rejected)
 }
 
 /// The first member reference `body` makes to `class` that no declaration
@@ -238,7 +269,7 @@ pub(crate) fn prepare_unit(
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
     let mut root = prepare_root(class, nest, synth, bodies, &mut diags)?;
-    let refused = close_references(class, &mut root);
+    let refused = close_references(class, &mut root)?;
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -283,7 +314,7 @@ pub(crate) fn prepare_unit(
             &mut diags,
         )?;
         apply_stubs_to(&mut decl, member.stubs);
-        let refused = close_references(member.class, &mut decl);
+        let refused = close_references(member.class, &mut decl)?;
         if !refused.is_empty() {
             rejected.insert(member.class.this_class.clone(), refused);
         }
@@ -342,7 +373,7 @@ pub(crate) fn prepare_local_decl(
         &mut diags,
     )?;
     apply_stubs_to(&mut decl, stubs);
-    let rejected = close_references(class, &mut decl);
+    let rejected = close_references(class, &mut decl)?;
     // javac's constructor Signature omits the synthetic capture parameters;
     // leaving it in would make the printed header disagree with the
     // descriptor, so local/anonymous constructors fall back to the descriptor.
@@ -2329,6 +2360,52 @@ mod tests {
                 .iter()
                 .any(|method| &*method.info.name == "access$000"),
             "the dropped accessor is never declared"
+        );
+    }
+
+    /// B4: the reference closure also walks the lifted `<clinit>`. A static
+    /// initializer has no placeholder form, so a dangling reference there is a
+    /// class-level `EmitFailed` and the class gets no output at all.
+    #[test]
+    fn a_static_initializer_referencing_a_dropped_accessor_fails_the_class() {
+        let class = sample_class(
+            Vec::new(),
+            vec![
+                method("<clinit>", "()V", AccessFlags::STATIC),
+                method(
+                    "access$000",
+                    "()I",
+                    AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+                ),
+            ],
+        );
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let static_init = Body {
+            root: Stmt::Seq(vec![Stmt::Expr(Expr::new(
+                ExprKind::Invoke {
+                    kind: InvokeKind::Static,
+                    owner: ClassRef::new("demo/T"),
+                    name: Arc::from("access$000"),
+                    desc: MethodDescriptor::parse("()I").expect("descriptor"),
+                    args: Vec::new(),
+                },
+                int,
+                0,
+            ))]),
+            types,
+            vars: VarTable::default(),
+        };
+        let bodies = vec![Some(static_init), None];
+        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies) {
+            Ok(_) => panic!("a dangling static initializer cannot be written"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, DiagCode::EmitFailed);
+        assert!(
+            error.message.contains("static initializer"),
+            "the message names the initializer: {}",
+            error.message
         );
     }
 

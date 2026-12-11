@@ -794,6 +794,63 @@ fn a_cross_class_enum_switch_is_restored_and_its_holder_never_appears() {
     );
 }
 
+/// M1c B1, ADR 0021 §10: an enum this run writes as a degraded `final class`
+/// must not take `case CONST:` labels. Both switch shapes are covered: one in a
+/// member class of the enum (same output unit) and one in its own class (the
+/// cross-unit case).
+#[test]
+fn a_degraded_enum_refuses_the_restored_switch() {
+    let work = work_dir("enum-switch-degraded");
+    let classes = compile_sources(&work, &fixture_dir("EnumSwitchDegraded").join("src"));
+    // The holder exists, so the switch really reads a map (the restoration is
+    // possible in principle, and only the degraded enum form forbids it).
+    assert!(
+        classes.join("demo/Color$1.class").is_file(),
+        "javac must have produced the holder classfile"
+    );
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 4, "{}", batch.summary);
+    assert!(batch.summary.degraded == 0, "{}", batch.summary);
+    let codes: Vec<&str> = batch
+        .candidates
+        .iter()
+        .flat_map(|candidate| {
+            candidate
+                .report
+                .iter()
+                .flat_map(|report| report.methods.iter())
+                .filter_map(|method| method.stub.map(|code| code.as_str()))
+        })
+        .collect();
+    assert!(
+        codes
+            .iter()
+            .filter(|code| **code == "EnumSwitchUnresolved")
+            .count()
+            == 2,
+        "both switches must be refused: {codes:?}"
+    );
+    let tree = read_tree(&out);
+    for (relative, bytes) in &tree {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(
+            !text.contains("case RED") && !text.contains("case GREEN"),
+            "{relative} must not restore a case label of a degraded enum:\n{text}"
+        );
+        assert!(
+            !text.contains("$SwitchMap$"),
+            "{relative} must not print the map field:\n{text}"
+        );
+    }
+    // The degraded enum itself still prints as a `final class`, and the whole
+    // tree still compiles: that is exactly why the labels had to go.
+    let color = fs::read_to_string(out.join("demo/Color.java")).expect("enum source");
+    assert!(color.contains("public final class Color {"), "{color}");
+    let recompiled = recompile(&work, &out);
+    assert_recompile_contract(&out, &recompiled);
+}
+
 /// M1c, ADR 0022 §6: a map that is not restorable but is a real declaration of
 /// this run keeps the int switch and its field, and the class is degraded.
 #[test]
