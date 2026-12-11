@@ -945,10 +945,7 @@ fn drive_output_unit(
             &mut collected,
             refused_by_class.get(&class.this_class),
         );
-        sync_decl_stubs(
-            find_decl(&unit_ir.root, &class.this_class),
-            &mut stubs,
-        );
+        sync_decl_stubs(find_decl(&unit_ir.root, &class.this_class), &mut stubs);
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
         let report = drive::build_report(&class, &stats, &stubs, passes);
@@ -1700,8 +1697,12 @@ mod tests {
     #[test]
     fn a_late_declaration_stub_reaches_a_built_report() {
         let class = class_with_code(&[true, true, false]);
-        let mut report =
-            drive::build_report(&class, &[None, None, None], &[None, None, None], empty_passes());
+        let mut report = drive::build_report(
+            &class,
+            &[None, None, None],
+            &[None, None, None],
+            empty_passes(),
+        );
         assert_eq!(report.totals.placeholders, 0);
 
         let decl = decl_with_stub(&class, 1, Some(DiagCode::CtorUnrepresentable));
@@ -1739,8 +1740,7 @@ mod tests {
     #[test]
     fn a_late_declaration_stub_on_a_bodyless_method_stays_out_of_the_total() {
         let class = class_with_code(&[true, false]);
-        let mut report =
-            drive::build_report(&class, &[None, None], &[None, None], empty_passes());
+        let mut report = drive::build_report(&class, &[None, None], &[None, None], empty_passes());
         let decl = decl_with_stub(&class, 1, Some(DiagCode::EmitFailed));
         sync_report_stubs(Some(&decl), &mut report);
         assert_eq!(report.methods[1].stub, Some(DiagCode::EmitFailed));

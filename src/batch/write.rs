@@ -6,10 +6,10 @@
 //! and a target path that the file system maps onto a file this run already
 //! wrote is a `WriteFailed` that keeps the first writer.
 
-use std::fs;
-use std::path::{Path, PathBuf};
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::ClassRef;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// The single ordering key of the write plan: the output root's internal name
 /// in byte order (ADR 0024 §5). A standalone fallback root carries the host
@@ -434,7 +434,10 @@ mod tests {
         assert_eq!(error.path, target);
         assert!(writer.writes().is_empty());
         assert!(
-            fs::read_dir(&outside).expect("outside dir").next().is_none(),
+            fs::read_dir(&outside)
+                .expect("outside dir")
+                .next()
+                .is_none(),
             "nothing may be written through the junction"
         );
     }
