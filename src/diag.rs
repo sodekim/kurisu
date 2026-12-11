@@ -186,6 +186,10 @@ pub enum DiagCode {
     PoolCodeFetchExceeded,
     HierarchyTruncated,
     HierarchyCycle,
+    // v0.2 batch codes (spec §7.5; ADR 0015/0017/0019).
+    MissingHost,
+    WriteFailed,
+    InternalPanic,
 }
 
 impl DiagCode {
@@ -226,6 +230,9 @@ impl DiagCode {
             DiagCode::PoolCodeFetchExceeded => "PoolCodeFetchExceeded",
             DiagCode::HierarchyTruncated => "HierarchyTruncated",
             DiagCode::HierarchyCycle => "HierarchyCycle",
+            DiagCode::MissingHost => "MissingHost",
+            DiagCode::WriteFailed => "WriteFailed",
+            DiagCode::InternalPanic => "InternalPanic",
         }
     }
 
@@ -245,7 +252,19 @@ impl DiagCode {
                 | DiagCode::DuplicateClass
                 | DiagCode::UnsupportedVersion
                 | DiagCode::EntryUnreadable
+                | DiagCode::MissingHost
+                | DiagCode::WriteFailed
+                | DiagCode::InternalPanic
         )
+    }
+
+    /// Degraded forms (ADR 0015 §9, ADR 0022 §10). M1a produces none of them:
+    /// the member fold either restores `this$k` or keeps it with
+    /// `SugarDiverged`, and the standalone fallback, kept-accessor and
+    /// kept-switch-map codes arrive with `local_class`, `accessors` and
+    /// `enum_switch` (M1b/M1c).
+    pub(crate) fn is_degraded(self) -> bool {
+        false
     }
 
     /// Exit code this code contributes when it is a method/class verdict.
@@ -261,7 +280,11 @@ impl DiagCode {
             | DiagCode::Unrepresentable
             | DiagCode::EmitFailed => 4,
             DiagCode::CtorUnrepresentable => 5,
-            DiagCode::UnsupportedVersion | DiagCode::EntryUnreadable => 6,
+            DiagCode::UnsupportedVersion
+            | DiagCode::EntryUnreadable
+            | DiagCode::MissingHost
+            | DiagCode::InternalPanic => 6,
+            DiagCode::WriteFailed => 7,
             _ => 0,
         }
     }

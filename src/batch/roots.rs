@@ -1,0 +1,369 @@
+//! Root selection: which classfile owns a `.java` file and which member
+//! classes fold into it (spec §5.3, ADR 0015 §1, ADR 0022 §1).
+//!
+//! M1a covers top-level and member classes. Local and anonymous classes belong
+//! to `local_class` (M1b): they are neither output nor diagnosed here, and a
+//! unit that holds nothing else is an empty unit (exit 3).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::batch::write::order_key;
+use crate::classfile;
+use crate::diag::{DiagCode, DiagError, Stage};
+use crate::input::{sniff::invalid, CandidateState, InputDiag, InputUnit};
+use crate::model::{self, AccessFlags, ClassFile, ClassRef, TypeRef};
+
+/// What a classfile's own shape makes of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// `$SwitchMap$…` holder (ADR 0022 §1): indexed, never a candidate, never
+    /// an output root, never counted in any summary column.
+    Holder,
+    /// Local or anonymous class; `local_class` owns it (M1b).
+    Deferred,
+    /// Member class; `chain` is outermost-first and ends with the class.
+    Member(Vec<ClassRef>),
+    TopLevel,
+}
+
+/// One `.java` file to produce.
+pub(crate) struct PlannedUnit {
+    pub(crate) root: ClassRef,
+    /// Member classes folded into the root's `inner`, in fold order
+    /// (internal-name byte order).
+    pub(crate) members: Vec<ClassRef>,
+    /// Output file relative to the output root, `/` separated.
+    pub(crate) file: String,
+}
+
+pub(crate) struct UnitPlan {
+    /// Output units in processing and write order: output-root internal-name
+    /// byte order (ADR 0024 §5).
+    pub(crate) units: Vec<PlannedUnit>,
+    /// Candidates whose host chain is not in the unit; the value is the first
+    /// missing host.
+    pub(crate) missing_host: BTreeMap<ClassRef, ClassRef>,
+    /// Classes this milestone does not attempt: holders and local/anonymous
+    /// classes. They are not candidates, so they stay out of every count.
+    pub(crate) skipped: BTreeSet<ClassRef>,
+    /// Candidates whose classfile did not parse, with the reason.
+    pub(crate) broken: BTreeMap<ClassRef, DiagError>,
+    /// Unit location of every attemptable candidate.
+    pub(crate) locations: BTreeMap<ClassRef, String>,
+    /// Entry-scoped diagnostics (`MisplacedClass`) per attemptable candidate.
+    pub(crate) entry_diags: BTreeMap<ClassRef, Vec<InputDiag>>,
+    /// Candidates that enter the summary (ADR 0017 §3): every entry that
+    /// survived enumeration except duplicates, holders and local/anonymous
+    /// classes.
+    pub(crate) candidates: usize,
+}
+
+/// Classify every ready candidate, then resolve roots and host chains. The
+/// plan is built before any class body is decompiled (spec §3.4).
+pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
+    let mut shapes: BTreeMap<ClassRef, Shape> = BTreeMap::new();
+    let mut locations: BTreeMap<ClassRef, String> = BTreeMap::new();
+    let mut entry_diags: BTreeMap<ClassRef, Vec<InputDiag>> = BTreeMap::new();
+    let mut broken: BTreeMap<ClassRef, DiagError> = BTreeMap::new();
+    for candidate in unit.candidates() {
+        if candidate.state != CandidateState::Ready {
+            continue;
+        }
+        let Some(class) = candidate.class.clone() else {
+            continue;
+        };
+        let Some(bytes) = unit.candidate_bytes(&candidate.location) else {
+            broken.insert(
+                class,
+                DiagError::new(
+                    Stage::Input,
+                    DiagCode::EntryUnreadable,
+                    format!("{} disappeared after enumeration", candidate.location),
+                ),
+            );
+            continue;
+        };
+        match classfile::parse(&bytes) {
+            Ok(parsed) => {
+                locations.insert(class.clone(), candidate.location.clone());
+                if !candidate.diags.is_empty() {
+                    entry_diags.insert(class.clone(), candidate.diags.clone());
+                }
+                shapes.insert(class.clone(), classify(&parsed));
+            }
+            Err(error) => {
+                broken.insert(class, error);
+            }
+        }
+    }
+
+    let mut skipped = BTreeSet::new();
+    let mut missing_host = BTreeMap::new();
+    let mut members: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
+
+    // `shapes` iterates in internal-name byte order, so member lists and the
+    // output unit list are both ordered without a second sort.
+    for (class, shape) in &shapes {
+        match shape {
+            Shape::Holder | Shape::Deferred => {
+                skipped.insert(class.clone());
+            }
+            Shape::TopLevel => {}
+            Shape::Member(chain) => match host_of(chain, &shapes) {
+                Host::Present(root) => {
+                    members.entry(root).or_default().push(class.clone());
+                }
+                Host::Deferred => {
+                    // A member of a local/anonymous class is as far out of
+                    // reach as its host; `local_class` takes both (M1b).
+                    skipped.insert(class.clone());
+                }
+                Host::Missing(host) => {
+                    missing_host.insert(class.clone(), host);
+                }
+            },
+        }
+    }
+
+    let mut units = Vec::new();
+    for (class, shape) in &shapes {
+        if *shape != Shape::TopLevel {
+            continue;
+        }
+        units.push(PlannedUnit {
+            root: class.clone(),
+            members: members.remove(class).unwrap_or_default(),
+            file: format!("{}.java", class.as_str()),
+        });
+    }
+    // One ordering key for the write plan (ADR 0024 §5).
+    units.sort_by(|left, right| order_key(&left.root).cmp(order_key(&right.root)));
+
+    let mut candidates = 0;
+    for candidate in unit.candidates() {
+        match candidate.state {
+            CandidateState::Duplicate => {}
+            CandidateState::UnsupportedVersion | CandidateState::BrokenHeader => candidates += 1,
+            CandidateState::Ready => {
+                let Some(class) = candidate.class.as_ref() else {
+                    candidates += 1;
+                    continue;
+                };
+                if !skipped.contains(class) {
+                    candidates += 1;
+                }
+            }
+        }
+    }
+    if candidates == 0 {
+        return Err(invalid(
+            "input contains no classes that can become an output unit",
+        ));
+    }
+
+    Ok(UnitPlan {
+        units,
+        missing_host,
+        skipped,
+        broken,
+        locations,
+        entry_diags,
+        candidates,
+    })
+}
+
+enum Host {
+    Present(ClassRef),
+    Deferred,
+    Missing(ClassRef),
+}
+
+/// Walk the host chain outward-in. Every link but the class itself must be in
+/// the unit: the top link as a top-level class, the rest as members.
+fn host_of(chain: &[ClassRef], shapes: &BTreeMap<ClassRef, Shape>) -> Host {
+    let Some((root, links)) = chain.split_first() else {
+        return Host::Missing(ClassRef::new(""));
+    };
+    if links.is_empty() {
+        return Host::Missing(root.clone());
+    }
+    for (index, link) in chain.iter().enumerate().take(chain.len() - 1) {
+        match shapes.get(link) {
+            Some(Shape::TopLevel) if index == 0 => {}
+            Some(Shape::Member(_)) if index > 0 => {}
+            Some(Shape::Deferred) => return Host::Deferred,
+            _ => return Host::Missing(link.clone()),
+        }
+    }
+    Host::Present(root.clone())
+}
+
+fn classify(class: &ClassFile) -> Shape {
+    if is_switch_map_holder(class) {
+        return Shape::Holder;
+    }
+    let nest = model::nest_plan(class);
+    if nest.local_or_anonymous {
+        return Shape::Deferred;
+    }
+    if nest.is_member() {
+        return Shape::Member(nest.chain.iter().map(|level| level.class.clone()).collect());
+    }
+    Shape::TopLevel
+}
+
+/// ADR 0022 §1: synthetic, no interfaces, `Object` superclass, no `<init>`,
+/// only `<clinit>` among methods, and every field a synthetic `[I`
+/// `$SwitchMap$…`. javac's extra `EnclosingMethod`/`InnerClasses` entry is the
+/// expected shape but not part of the verdict.
+pub(crate) fn is_switch_map_holder(class: &ClassFile) -> bool {
+    let flags = class.access;
+    if !flags.contains(AccessFlags::SYNTHETIC)
+        || flags.contains(AccessFlags::INTERFACE)
+        || flags.contains(AccessFlags::ENUM)
+        || flags.contains(AccessFlags::ANNOTATION)
+    {
+        return false;
+    }
+    if class.super_class.as_ref().map(ClassRef::as_str) != Some("java/lang/Object")
+        || !class.interfaces.is_empty()
+    {
+        return false;
+    }
+    if class.fields.is_empty() {
+        return false;
+    }
+    let int_array = TypeRef::Array(Box::new(TypeRef::int()), 1);
+    if !class.fields.iter().all(|field| {
+        field.flags.contains(AccessFlags::SYNTHETIC)
+            && field.name.starts_with("$SwitchMap$")
+            && field.desc == int_array
+    }) {
+        return false;
+    }
+    class
+        .methods
+        .iter()
+        .all(|method| &*method.name == "<clinit>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FieldInfo, MethodDescriptor, MethodInfo};
+    use std::sync::Arc;
+
+    fn method(name: &str) -> Arc<MethodInfo> {
+        Arc::new(MethodInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from(name),
+            desc: MethodDescriptor::parse("()V").expect("test descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: None,
+        })
+    }
+
+    fn holder(fields: Vec<Arc<FieldInfo>>, methods: Vec<Arc<MethodInfo>>) -> ClassFile {
+        ClassFile {
+            major: 52,
+            access: AccessFlags::SYNTHETIC,
+            this_class: ClassRef::new("demo/Outer$1"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            signature: None,
+            fields,
+            methods,
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    fn switch_map_field(name: &str, desc: TypeRef) -> Arc<FieldInfo> {
+        Arc::new(FieldInfo {
+            flags: AccessFlags::SYNTHETIC | AccessFlags::STATIC,
+            name: Arc::from(name),
+            desc,
+            signature: None,
+            constant: None,
+        })
+    }
+
+    #[test]
+    fn switch_map_holder_needs_every_condition() {
+        let int_array = TypeRef::Array(Box::new(TypeRef::int()), 1);
+        let real = holder(
+            vec![switch_map_field("$SwitchMap$demo$E", int_array.clone())],
+            vec![method("<clinit>")],
+        );
+        assert!(is_switch_map_holder(&real));
+
+        // A non-synthetic look-alike is an ordinary class.
+        let mut plain = real.clone();
+        plain.access = AccessFlags::empty();
+        assert!(!is_switch_map_holder(&plain));
+
+        // An `<init>` means the class has source form.
+        let with_init = holder(
+            vec![switch_map_field("$SwitchMap$demo$E", int_array.clone())],
+            vec![method("<clinit>"), method("<init>")],
+        );
+        assert!(!is_switch_map_holder(&with_init));
+
+        // A field outside the `$SwitchMap$` set disqualifies it.
+        let mixed = holder(
+            vec![
+                switch_map_field("$SwitchMap$demo$E", int_array.clone()),
+                switch_map_field("other", int_array),
+            ],
+            vec![method("<clinit>")],
+        );
+        assert!(!is_switch_map_holder(&mixed));
+    }
+
+    #[test]
+    fn host_chain_requires_the_whole_chain_in_the_unit() {
+        let outer = ClassRef::new("p/Outer");
+        let inner = ClassRef::new("p/Outer$Inner");
+        let deep = ClassRef::new("p/Outer$Inner$Deep");
+        let mut shapes = BTreeMap::new();
+        shapes.insert(outer.clone(), Shape::TopLevel);
+        shapes.insert(
+            inner.clone(),
+            Shape::Member(vec![outer.clone(), inner.clone()]),
+        );
+
+        // A member of a member resolves through the whole chain.
+        let chain = vec![outer.clone(), inner.clone(), deep];
+        match host_of(&chain, &shapes) {
+            Host::Present(root) => assert_eq!(root, outer),
+            _ => panic!("the complete chain must resolve"),
+        }
+
+        // The immediate host is in the unit but the top-level one is not.
+        let mut without_outer = BTreeMap::new();
+        without_outer.insert(
+            inner.clone(),
+            Shape::Member(vec![outer.clone(), inner.clone()]),
+        );
+        match host_of(&[outer.clone(), inner.clone()], &without_outer) {
+            Host::Missing(host) => assert_eq!(host, outer),
+            _ => panic!("a missing top-level host must be reported"),
+        }
+
+        // A member of a local class waits for `local_class` (M1b).
+        let mut local_root = BTreeMap::new();
+        local_root.insert(outer.clone(), Shape::Deferred);
+        match host_of(&[outer, inner], &local_root) {
+            Host::Deferred => {}
+            _ => panic!("a member of a local class is deferred too"),
+        }
+    }
+
+    #[test]
+    fn unit_file_follows_the_package_path() {
+        let class = ClassRef::new("demo/Outer");
+        assert_eq!(format!("{}.java", class.as_str()), "demo/Outer.java");
+    }
+}

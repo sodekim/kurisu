@@ -22,11 +22,123 @@ pub(crate) struct EmitOutput {
     pub diags: Vec<DiagError>,
 }
 
+/// The single-class entry (v0.1 semantics): a top-level input is its own root,
+/// a member input is flattened into a host shell.
 pub(crate) fn prepare(
     class: &ClassFile,
     nest: &NestPlan,
     bodies: &[Option<Body>],
 ) -> Result<Unit, DiagError> {
+    let mut diags = Vec::new();
+    let input = prepare_root(class, nest, bodies, &mut diags)?;
+    let mut root = if nest.is_member() {
+        prepare_host_shell(nest, input)?
+    } else {
+        input
+    };
+    let real = BTreeSet::from([class.this_class.clone()]);
+    wire_unit_refs(&mut root, class, nest, bodies, &real)?;
+    Ok(Unit {
+        package: class.package().map(Arc::from),
+        root,
+        diags,
+    })
+}
+
+/// One member class folded into an output unit (spec §5.3, ADR 0015 §1).
+pub(crate) struct MemberDecl<'a> {
+    pub(crate) class: &'a ClassFile,
+    pub(crate) nest: &'a NestPlan,
+    pub(crate) bodies: &'a [Option<Body>],
+    pub(crate) stubs: &'a [Option<DiagCode>],
+}
+
+/// Batch assembly: one top-level root plus every member class of the input
+/// unit folded into its `inner`. Never synthesises a host shell (ADR 0015 §1);
+/// a member whose host is absent never reaches this function.
+pub(crate) fn prepare_unit(
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+    stubs: &[Option<DiagCode>],
+    members: &[MemberDecl<'_>],
+) -> Result<Unit, DiagError> {
+    let mut diags = Vec::new();
+    let mut root = prepare_root(class, nest, bodies, &mut diags)?;
+    apply_stubs_to(&mut root, stubs);
+    let mut sources = vec![RefSource {
+        nest,
+        refs: collect_unit_refs(class, bodies),
+    }];
+    for member in members {
+        if member.nest.local_or_anonymous {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!(
+                    "{} is a local or anonymous class; folding it belongs to local_class (M1b)",
+                    member.class.this_class.source_name()
+                ),
+            ));
+        }
+        check_class_signature(member.class)?;
+        if member.nest.parent_is_member_inner {
+            return Err(DiagError::new(
+                Stage::Inits,
+                DiagCode::CtorUnrepresentable,
+                format!(
+                    "{} extends a non-static member class; only expr.super(...) is legal",
+                    member.class.this_class.source_name()
+                ),
+            ));
+        }
+        let static_writes = collect_static_writes(member.class, member.bodies);
+        let enum_mode = enum_mode(member.class, member.bodies);
+        let referenced = collect_field_references(member.class, member.bodies);
+        let mut decl = prepare_input_class(
+            member.class,
+            member.nest,
+            member.bodies,
+            enum_mode,
+            &static_writes,
+            &referenced,
+            &mut diags,
+        )?;
+        apply_stubs_to(&mut decl, member.stubs);
+        insert_member(&mut root, decl, member.nest)?;
+        sources.push(RefSource {
+            nest: member.nest,
+            refs: collect_unit_refs(member.class, member.bodies),
+        });
+    }
+    for source in &sources {
+        let names: Vec<String> = source.refs.types.iter().cloned().collect();
+        for name in names {
+            ensure_member_stub(&mut root, &ClassRef::new(name.as_str()), source.nest)?;
+        }
+    }
+    let mut real: BTreeSet<ClassRef> = BTreeSet::from([class.this_class.clone()]);
+    for member in members {
+        real.insert(member.class.this_class.clone());
+    }
+    for source in &sources {
+        apply_unit_refs(&mut root, source.nest, &source.refs, &real)?;
+    }
+    Ok(Unit {
+        package: class.package().map(Arc::from),
+        root,
+        diags,
+    })
+}
+
+/// The guards and member selection shared by both entries; the host-shell and
+/// unit-reference wiring stay outside because they differ per entry.
+fn prepare_root(
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+    diags: &mut Vec<DiagError>,
+) -> Result<ClassDecl, DiagError> {
     if nest.local_or_anonymous {
         return Err(DiagError::new(
             Stage::Emit,
@@ -45,30 +157,55 @@ pub(crate) fn prepare(
             ),
         ));
     }
-    let mut diags = Vec::new();
     let static_writes = collect_static_writes(class, bodies);
     let enum_mode = enum_mode(class, bodies);
     let referenced = collect_field_references(class, bodies);
-    let input = prepare_input_class(
+    prepare_input_class(
         class,
         nest,
         bodies,
         enum_mode,
         &static_writes,
         &referenced,
-        &mut diags,
-    )?;
-    let mut root = if nest.is_member() {
-        prepare_host_shell(nest, input)?
-    } else {
-        input
-    };
-    wire_unit_refs(&mut root, class, nest, bodies)?;
-    Ok(Unit {
-        package: class.package().map(Arc::from),
-        root,
         diags,
-    })
+    )
+}
+
+/// Attach one member declaration at its host, replacing a stub of the same
+/// name so a member is never declared twice.
+fn insert_member(root: &mut ClassDecl, decl: ClassDecl, nest: &NestPlan) -> Result<(), DiagError> {
+    let Some(level) = nest.chain.len().checked_sub(2) else {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            "member class without a host chain",
+        ));
+    };
+    let parent_name = nest.chain[level].class.clone();
+    let Some(parent) = find_class_mut(root, parent_name.as_str()) else {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            format!(
+                "host {} is not part of the output unit",
+                parent_name.as_str()
+            ),
+        ));
+    };
+    match parent
+        .inner
+        .iter()
+        .position(|inner| inner.name == decl.name)
+    {
+        Some(index) => parent.inner[index] = decl,
+        None => parent.inner.push(decl),
+    }
+    Ok(())
+}
+
+struct RefSource<'a> {
+    nest: &'a NestPlan,
+    refs: UnitRefs,
 }
 
 /// ADR 0011 §7/§8 extension: a local/anonymous type in a signature or field
@@ -246,18 +383,33 @@ fn prepare_host_shell(nest: &NestPlan, input: ClassDecl) -> Result<ClassDecl, Di
     Ok(root)
 }
 
+/// Placeholder reasons travel beside the bodies: `prepare` picks `MethodDecl`s by
+/// classfile index, so the stub code has to be copied in afterwards.
+pub(crate) fn apply_stubs(unit: &mut Unit, class: &ClassFile, stubs: &[Option<DiagCode>]) {
+    if let Some(decl) = find_class_mut(&mut unit.root, class.this_class.as_str()) {
+        apply_stubs_to(decl, stubs);
+    }
+}
+
+pub(crate) fn apply_stubs_to(decl: &mut ClassDecl, stubs: &[Option<DiagCode>]) {
+    for method in &mut decl.methods {
+        method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+    }
+}
+
 fn wire_unit_refs(
     root: &mut ClassDecl,
     class: &ClassFile,
     nest: &NestPlan,
     bodies: &[Option<Body>],
+    real: &BTreeSet<ClassRef>,
 ) -> Result<(), DiagError> {
     let refs = collect_unit_refs(class, bodies);
     let type_refs: Vec<String> = refs.types.iter().cloned().collect();
     for name in type_refs {
         ensure_member_stub(root, &ClassRef::new(name.as_str()), nest)?;
     }
-    apply_unit_refs(root, class, nest, &refs)
+    apply_unit_refs(root, nest, &refs, real)
 }
 
 fn shell_class(level: &NestLevel, outermost: bool) -> ClassDecl {
@@ -677,17 +829,20 @@ fn ensure_member_stub(
     Ok(())
 }
 
+/// Declare the shapes a body reaches but the unit does not own. `real` are the
+/// classes this unit declares with their own classfile: their members come from
+/// the classfile, never from a stub (ADR 0015 §1).
 fn apply_unit_refs(
     root: &mut ClassDecl,
-    class: &ClassFile,
     nest: &NestPlan,
     refs: &UnitRefs,
+    real: &BTreeSet<ClassRef>,
 ) -> Result<(), DiagError> {
     for ((owner, name, desc, is_static), desc_ty) in &refs.fields {
         let Some(decl) = find_class_mut(root, owner) else {
             continue;
         };
-        if decl.name == class.this_class {
+        if real.contains(&decl.name) {
             continue;
         }
         if decl.flags.contains(AccessFlags::INTERFACE) {
@@ -719,7 +874,7 @@ fn apply_unit_refs(
         let Some(decl) = find_class_mut(root, owner) else {
             continue;
         };
-        if decl.name == class.this_class || decl.flags.contains(AccessFlags::INTERFACE) {
+        if real.contains(&decl.name) || decl.flags.contains(AccessFlags::INTERFACE) {
             continue;
         }
         if decl
@@ -753,7 +908,7 @@ fn apply_unit_refs(
         let Some(decl) = find_class_mut(root, owner) else {
             continue;
         };
-        if decl.name == class.this_class || decl.flags.contains(AccessFlags::INTERFACE) {
+        if real.contains(&decl.name) || decl.flags.contains(AccessFlags::INTERFACE) {
             continue;
         }
         let visible_owner = ClassRef::new(owner.as_str());

@@ -3,6 +3,7 @@
 pub mod diag;
 
 mod analysis;
+mod batch;
 mod classfile;
 mod classpool;
 mod cli;
@@ -22,6 +23,7 @@ mod structure;
 mod test_support;
 mod types;
 
+pub use batch::{decompile_unit, BatchOutput, CandidateReport, Summary, UnitVerdict};
 pub use diag::{
     Budget, DiagCode, DiagError, FallbackLevel, PassReport, PassStats, Stage, StructureStats,
 };
@@ -30,8 +32,8 @@ pub use drive::{
     PassId, Report, Totals,
 };
 
-/// Binary entry point. The CLI lives in the library because the transitional
-/// unit driver needs crate-internal input/pool types; `batch` (M1) takes this
-/// over and this re-export goes away.
-#[doc(hidden)]
+/// Command-line entry point used by the `kurisu` binary: parses `argv`
+/// (without the program name) and returns the process exit code. The surface is
+/// `Vec<String> -> u8`, so it leaks no crate-internal type; the binary's `main`
+/// only adds the top-level panic guard (spec §7).
 pub use cli::run as run_cli;

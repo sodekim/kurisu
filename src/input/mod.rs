@@ -74,7 +74,12 @@ pub(crate) struct InputUnit {
     index: BTreeMap<ClassRef, String>,
     unit_diags: Vec<InputDiag>,
     skipped: Vec<String>,
+    #[allow(dead_code)] // reported through the unit-level diagnostic; read by tests
     multi_release_ignored: bool,
+    /// Bytes read while enumerating the unit, keyed by location. The batch
+    /// driver takes them instead of re-reading the entry (follow-up from M0);
+    /// taking also drops them, so peak memory is the unit payload once.
+    entry_bytes: BTreeMap<String, Rc<Vec<u8>>>,
     bytes: Rc<UnitBytes>,
 }
 
@@ -108,13 +113,12 @@ impl InputUnit {
     /// `skipped` count for the batch summary (ADR 0017 §3): `module-info`,
     /// `package-info` and dropped duplicate entries. Multi-release entries are
     /// not counted here.
-    #[allow(dead_code)]
     pub(crate) fn skipped_entries(&self) -> usize {
         self.skipped.len()
     }
 
     /// True when the unit contains `META-INF/versions/**` entries.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // asserted by the unit tests
     pub(crate) fn multi_release_ignored(&self) -> bool {
         self.multi_release_ignored
     }
@@ -123,9 +127,24 @@ impl InputUnit {
         UnitSource::new(Rc::clone(&self.bytes), Rc::new(self.index.clone()))
     }
 
-    /// Bytes of a unit-owned class, read on demand.
-    pub(crate) fn bytes_of(&self, location: &str) -> SourceResult {
-        self.bytes.read(location)
+    /// Bytes of one enumerated entry, as read during enumeration. `None` when
+    /// the entry could not be read then, or after the batch driver consumed
+    /// (and freed) them.
+    pub(crate) fn take_entry_bytes(&mut self, location: &str) -> Option<Rc<Vec<u8>>> {
+        self.entry_bytes.remove(location)
+    }
+
+    /// The same bytes without consuming them; root selection reads headers of
+    /// every candidate before the driver takes them (spec §3.4).
+    pub(crate) fn candidate_bytes(&self, location: &str) -> Option<Rc<Vec<u8>>> {
+        self.entry_bytes.get(location).cloned()
+    }
+
+    /// Test-only: how often the container handle was read (enumeration counts
+    /// its own reads, a driver re-read would add more).
+    #[cfg(test)]
+    pub(crate) fn container_reads(&self) -> usize {
+        self.bytes.reads()
     }
 
     fn build_dir(path: &Path) -> Result<Self, DiagError> {
@@ -253,6 +272,7 @@ fn assemble(
     let mut unit_diags = Vec::new();
     let mut skipped = Vec::new();
     let mut multi_release_ignored = false;
+    let mut entry_bytes = BTreeMap::new();
     let mut candidates = Vec::new();
     for (location, read) in raw {
         if is_multi_release(&location) {
@@ -270,49 +290,56 @@ fn assemble(
             continue;
         }
         match read {
-            SourceResult::Hit(raw) => match classfile::header(&raw) {
-                Ok(header) => {
-                    let mut diags = Vec::new();
-                    let mut state = CandidateState::Ready;
-                    if header.major != 52 {
-                        state = CandidateState::UnsupportedVersion;
-                        diags.push(InputDiag {
-                            code: DiagCode::UnsupportedVersion,
-                            subject: header.this_class.as_str().to_string(),
-                            message: format!("{location} has major {}, expected 52", header.major),
-                        });
-                    } else if kind != InputKind::ClassFile {
-                        let expected = format!("{}.class", header.this_class.as_str());
-                        if expected != location {
+            SourceResult::Hit(raw) => {
+                let raw = Rc::new(raw);
+                match classfile::header(&raw) {
+                    Ok(header) => {
+                        let mut diags = Vec::new();
+                        let mut state = CandidateState::Ready;
+                        if header.major != 52 {
+                            state = CandidateState::UnsupportedVersion;
                             diags.push(InputDiag {
-                                code: DiagCode::MisplacedClass,
+                                code: DiagCode::UnsupportedVersion,
                                 subject: header.this_class.as_str().to_string(),
                                 message: format!(
-                                    "entry {location} declares {}, writing it as {}",
-                                    header.this_class.as_str(),
-                                    expected
+                                    "{location} has major {}, expected 52",
+                                    header.major
                                 ),
                             });
+                        } else if kind != InputKind::ClassFile {
+                            let expected = format!("{}.class", header.this_class.as_str());
+                            if expected != location {
+                                diags.push(InputDiag {
+                                    code: DiagCode::MisplacedClass,
+                                    subject: header.this_class.as_str().to_string(),
+                                    message: format!(
+                                        "entry {location} declares {}, writing it as {}",
+                                        header.this_class.as_str(),
+                                        expected
+                                    ),
+                                });
+                            }
                         }
+                        candidates.push(Candidate {
+                            location: location.clone(),
+                            class: Some(header.this_class),
+                            state,
+                            diags,
+                        });
                     }
-                    candidates.push(Candidate {
-                        location,
-                        class: Some(header.this_class),
-                        state,
-                        diags,
-                    });
+                    Err(error) => candidates.push(Candidate {
+                        location: location.clone(),
+                        class: None,
+                        state: CandidateState::BrokenHeader,
+                        diags: vec![InputDiag {
+                            code: DiagCode::InvalidClassfile,
+                            subject: location.clone(),
+                            message: error.message,
+                        }],
+                    }),
                 }
-                Err(error) => candidates.push(Candidate {
-                    location: location.clone(),
-                    class: None,
-                    state: CandidateState::BrokenHeader,
-                    diags: vec![InputDiag {
-                        code: DiagCode::InvalidClassfile,
-                        subject: location,
-                        message: error.message,
-                    }],
-                }),
-            },
+                entry_bytes.insert(location, raw);
+            }
             SourceResult::Error(failure) => candidates.push(Candidate {
                 location: location.clone(),
                 class: None,
@@ -409,6 +436,7 @@ fn assemble(
         unit_diags,
         skipped,
         multi_release_ignored,
+        entry_bytes,
         bytes,
     })
 }
@@ -725,6 +753,53 @@ mod tests {
             unit.source().bytes(&ClassRef::new("p/A")),
             SourceResult::Hit(_)
         ));
+    }
+
+    #[test]
+    fn candidates_reuse_the_bytes_read_at_enumeration() {
+        let dir = scratch("input/reuse-dir");
+        write_class(&dir, "p/A.class", "p/A");
+        let original = fs::read(dir.join("p/A.class")).expect("read class");
+        let mut unit = build_dir(&dir);
+        let reads = unit.container_reads();
+        assert_eq!(reads, 1, "enumeration reads each entry once");
+
+        // Changing the entry behind the unit must not change its answer: the
+        // driver gets the bytes enumeration already read (M0 follow-up).
+        fs::write(dir.join("p/A.class"), b"changed on disk").expect("rewrite class");
+        let bytes = unit
+            .take_entry_bytes("p/A.class")
+            .expect("enumerated bytes");
+        assert_eq!(&*bytes, &original);
+        assert_eq!(unit.container_reads(), reads, "no second read");
+        assert!(
+            unit.take_entry_bytes("p/A.class").is_none(),
+            "an entry is handed out once, then freed"
+        );
+    }
+
+    #[test]
+    fn jar_candidate_bytes_do_not_go_through_the_container() {
+        let dir = scratch("input/reuse-jar");
+        let path = dir.join("unit.jar");
+        write_zip(&path, &[("p/A.class", &class_bytes("p/A", 52))]);
+        let mut unit = build_jar(&path);
+        assert_eq!(
+            unit.container_reads(),
+            0,
+            "the jar is read while enumerating"
+        );
+        let bytes = unit
+            .take_entry_bytes("p/A.class")
+            .expect("enumerated bytes");
+        assert_eq!(&*bytes, &class_bytes("p/A", 52));
+        assert_eq!(unit.container_reads(), 0, "taking is not a read");
+        let _ = unit.source().bytes(&ClassRef::new("p/A"));
+        assert_eq!(
+            unit.container_reads(),
+            1,
+            "only the pool's lazy lookup reads again"
+        );
     }
 
     #[test]
