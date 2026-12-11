@@ -10,6 +10,8 @@
 
 ```text
 classfile ──► model ──► ir
+input ──────► classfile + model + diag
+classpool ──► input + classfile + model + diag   # 来源抽象在 input::source；池不看 ir/emit/passes
 lift ───────► model + ir + diag
 nest ───────► model + ir + diag
 analysis ───► ir
@@ -24,7 +26,9 @@ diag ───────► ir
 main ───────► 全部
 ```
 
-- `classfile`：`cafebabe` 适配、vendor 补丁、`model::CodeView` 构造。不暴露 `cafebabe` 类型给上层。
+- `classfile`：`cafebabe` 适配、vendor 补丁、`model::CodeView` 构造、输入枚举用的 `header`（只解析到 `this_class`）。不暴露 `cafebabe` 类型给上层。
+- `input`：输入单元（嗅探、枚举、排序、同名、跳过、`-cp` 校验）与 `ClassSource`/`UnitSource`/`ClasspathSource`；不建 IR。
+- `classpool`：来源链、四态查找、run 级负缓存、元数据/code 两条 LRU、输出单元级预算、`HierarchyWalker`、`PoolView`（`Ctx` 的唯一产品实现）。
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。构造器另先提取 `CtorHead`（§3.2/§3.5）。
@@ -676,32 +680,53 @@ pub struct BlockResult {
 
 ## 6. Ctx
 
-`model` 定义 `Ctx`，`ir`/`passes`/`emit` 只通过它取类级元数据。
+`model` 定义 `Ctx`，`ir`/`passes`/`emit` 只通过它取类级元数据。v0.2 起 `Ctx` 是**类池视图**：`this` 走驱动持有的完整 classfile，其余类走池里的元数据；方法体只能经 `method_code` 取（ADR 0016 §5）。
 
 ```rust
-pub trait Ctx {
+pub(crate) trait Ctx {
     fn this_class(&self) -> &ClassRef;
-    fn source_level(&self) -> u32;                  // 固定 52
-    fn super_class(&self) -> Option<&ClassRef>;
-    fn interfaces(&self) -> &[ClassRef];
+    fn source_level(&self) -> u32;                                  // 固定 52
+    fn class_ref(&self, internal_name: &str) -> ClassRef;
+    fn super_class(&self, class: &ClassRef) -> Option<ClassRef>;
+    fn interfaces(&self, class: &ClassRef) -> Vec<ClassRef>;
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags>;
     fn field(&self, owner: &ClassRef, name: &str, desc: &TypeRef) -> Option<FieldInfo>;
     fn method(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
-    fn package_of(&self, class: &ClassRef) -> &str;
-    fn class_ref(&self, internal_name: &str) -> ClassRef;
+    fn package_of(&self, class: &ClassRef) -> String;
+    fn method_code(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> CodeLookup;
 }
+
+pub(crate) enum CodeLookup {
+    Found(Arc<CodeView>),       // 方法存在且有 Code
+    NoCode,                     // 方法存在，但 abstract/native
+    Unresolved(CodeUnresolved), // 类或方法不可用
+}
+
+pub(crate) enum CodeUnresolved {
+    ClassAbsent,
+    ClassFailed(Failure),
+    MethodMissing,
+    Budget(BudgetKind),
+}
+
+pub(crate) enum Failure { InvalidClassfile, TooLarge, Io }
+pub(crate) enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 ```
 
 约定：
 
-- 外部类信息未知时返回 `None`；调用者必须显式处理，不得假定 classpath。
+- 类级查询带 `class` 参数并返回 **owned 快照**（`Option<ClassRef>` / `Vec<ClassRef>` / `Option<FieldInfo>` / `Option<MethodInfo>` / `Option<EnclosingInfo>` / `String`）；`this_class`/`source_level`/`class_ref` 保留。不得从缓存里借出引用。
+- 外部类信息未知时返回 `None` / 空；调用者必须显式处理，不得假定 classpath。
 - `class_ref` 负责 intern；相同 internal name 返回相等的 `ClassRef`。
 - `source_level` 固定 `52`；emit 不得输出 Java 9+ 语法。
+- `Ctx` 只查 `owner` 本身，**不自动沿父类找成员**；继承遍历只经 `classpool::HierarchyWalker`，预算与防环因此只有一处。
+- `MethodInfo.code` 只为 `this` 填充；池返回的 `MethodInfo` 恒 `code: None`。需要兄弟类方法体必须走 `method_code`，并用 `CodeLookup` 区分「类缺失 / 字节不可用 / 无 Code / 方法不存在 / 预算耗尽」；不得用裸 `Option` 表达。
+- 产品实现只有 `classpool::PoolView`（`this` + 池视图）；测试 fake 继续实现 `Ctx`（`#[cfg(test)]` 下 `ClassFile` 的 this-only 视图就是 fake）。
 - lambda 的 SAM 名与签名来自 bootstrap 参数（`invokedName`、`samMethodType`、`instantiatedMethodType`），不需要 `Ctx` 查询；原 `sam` 方法已删除。
-- 所有 pass/emit 接收 `&dyn Ctx`，测试用 fake 实现。
+- 所有 pass/emit 接收 `&dyn Ctx`。
 
 ## 7. 错误与预算
 
@@ -727,11 +752,35 @@ pub struct Budget {
     pub max_type_rounds: u32,          // 8
     pub max_sugar_rounds: u32,         // 8
     pub max_inline_cost: u32,          // 8
+
+    // 输出单元级池预算（ADR 0016 §7；按输出单元重置，纯计数）
+    pub max_external_class_loads: usize,   // 2048：-cp 首次解析的类数
+    pub max_sibling_code_fetches: usize,   // 256：经池取 code 的查询次数（缓存命中也计）
+    pub max_external_class_bytes: usize,   // 16 MiB：单个 -cp entry 解压后字节数
+    pub max_hierarchy_nodes: usize,        // 256：一次 HierarchyWalker 访问的节点数
+    pub meta_cache_capacity: usize,        // 4096：Loaded 元数据 LRU 容量
+    pub code_cache_capacity: usize,        // 8：CodeView LRU 容量
 }
 
 pub struct BudgetCursor {
     pub visits_left: usize,   // visit_base + visit_per_block * n
     pub work_left: usize,     // work_base + work_per_block * n
+}
+
+/// 每个输出单元新建一次、处理完即丢（ADR 0016 §4/§7）。
+pub(crate) struct PoolCursor {
+    external_loads_left: usize,       // max_external_class_loads
+    sibling_code_fetches_left: usize, // max_sibling_code_fetches
+    unavailable: BTreeMap<ClassRef, BudgetKind>, // 本单元内的临时负缓存
+}
+
+impl PoolCursor {
+    pub(crate) fn new(budget: &Budget) -> Self;
+    pub(crate) fn take_external_load(&mut self) -> bool;  // false = 预算耗尽
+    pub(crate) fn refund_external_load(&mut self);        // Failed 不消耗 load 预算
+    pub(crate) fn take_code_fetch(&mut self) -> bool;
+    pub(crate) fn cached_unavailable(&self, class: &ClassRef) -> Option<BudgetKind>;
+    pub(crate) fn mark_unavailable(&mut self, class: &ClassRef, kind: BudgetKind);
 }
 
 impl Budget {
@@ -747,7 +796,9 @@ pub struct DiagError {
     pub message: String,
 }
 
-pub enum Stage { Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pass, Inits, Emit }
+pub enum Stage {
+    Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit,
+}
 
 pub enum DiagCode {
     InvalidClassfile,
@@ -773,6 +824,19 @@ pub enum DiagCode {
     Unrepresentable,
     CtorUnrepresentable,
     EmitFailed,
+    // v0.2 输入单元与类池（spec §7.5）
+    MisplacedClass,
+    DuplicateClass,
+    UnsupportedMultiRelease,
+    UnsupportedEntry,
+    UnsupportedVersion,
+    EntryUnreadable,
+    ExternalClassInvalid,
+    ExternalClassTooLarge,
+    PoolLoadExceeded,
+    PoolCodeFetchExceeded,
+    HierarchyTruncated,
+    HierarchyCycle,
 }
 
 pub struct PassStats {
@@ -901,8 +965,27 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | `SugarDiverged` | warn | 0 |
 | `NestUnresolved` | error | 4 |
 | `CtorUnrepresentable` | error | 5 |
+| `MisplacedClass` | warn | 0 |
+| `DuplicateClass` | error | 0（保留项已写出） |
+| `UnsupportedMultiRelease` | warn | 0 |
+| `UnsupportedEntry` | warn | 0 |
+| `UnsupportedVersion` | error | 6（批次；单类沿用 `InvalidClassfile` + 3） |
+| `EntryUnreadable` | error | 6 |
+| `ExternalClassInvalid` | warn | 0 |
+| `ExternalClassTooLarge` | warn | 0 |
+| `PoolLoadExceeded` | warn | 0 |
+| `PoolCodeFetchExceeded` | warn | 0 |
+| `HierarchyTruncated` | warn | 0 |
+| `HierarchyCycle` | warn | 0 |
 
 新增码必须同时进本节枚举与本表，否则算契约缺口。
+
+### 7.3 v0.2 输入与池的落点
+
+- `Stage::Input` 承载单元级与条目级诊断（输入识别、枚举、跳过、`-cp` 校验）；`Stage::Pool` 承载池诊断。`Stage` 顺序为 `Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit`，与严重度/退出码无关，只影响 dump 与调试显示。
+- 池诊断按 `(code, name)` 去重排序后并入该输出单元的诊断；元数据探测本身不产生诊断（ADR 0016 §9）。
+- 预算字段的作用域是**输出单元**：`PoolCursor` 每个输出单元新建一次；`Unavailable` 只在该单元内负缓存，`Absent`/`Failed` 是 run 级负缓存且不淘汰。
+- 批次退出码（0/4/6/7、`7 > 6 > 4 > 0`）与 summary 行由批次层聚合，不改 `Output::exit_code()` 对单类的语义；M0 的过渡实现只做 0/4/5。
 
 - `StructureStats` 是每方法统计；语料聚合由 T2 报告负责，回退率的分母是“有 `Code` 的方法”。
 - `fallback_level` 取该方法用到的最高级别；`escape_edges` 不计入回退率。

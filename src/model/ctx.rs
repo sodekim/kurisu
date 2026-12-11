@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::model::{
-    AccessFlags, ClassFile, ClassRef, FieldInfo, MethodDescriptor, MethodInfo, TypeRef,
+    AccessFlags, ClassRef, CodeView, FieldInfo, MethodDescriptor, MethodInfo, TypeRef,
 };
 
 /// Enclosing information for nested-class name resolution. `name` is the
@@ -15,24 +15,74 @@ pub(crate) struct EnclosingInfo {
     pub name: Option<Arc<str>>,
 }
 
+/// Why a source could not turn a class name into metadata (ADR 0016 §4).
+///
+/// `InvalidClassfile` covers bytes that are not a parsable major-52 classfile,
+/// `TooLarge` an external entry beyond `max_external_class_bytes`, and `Io` a
+/// read that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Failure {
+    InvalidClassfile,
+    TooLarge,
+    Io,
+}
+
+/// Which output-unit pool budget stopped a lookup (ADR 0016 §4/§7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BudgetKind {
+    ExternalLoads,
+    SiblingCodeFetches,
+}
+
+/// Why a method body could not be handed out. A bare `Option` cannot tell
+/// "class missing" from "method has no code" from "budget exhausted", and the
+/// callers need that difference (ADR 0016 §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum CodeUnresolved {
+    ClassAbsent,
+    ClassFailed(Failure),
+    MethodMissing,
+    Budget(BudgetKind),
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) enum CodeLookup {
+    /// The method exists and has a `Code` attribute.
+    Found(Arc<CodeView>),
+    /// The method exists but is abstract/native, so it has no body.
+    NoCode,
+    /// The owner class or the method was not available.
+    Unresolved(CodeUnresolved),
+}
+
 #[allow(dead_code)] // the fake `Ctx` and full metadata queries land with later stages
 pub(crate) trait Ctx {
     fn this_class(&self) -> &ClassRef;
     fn source_level(&self) -> u32;
-    fn super_class(&self) -> Option<&ClassRef>;
-    fn interfaces(&self) -> &[ClassRef];
+    fn class_ref(&self, internal_name: &str) -> ClassRef;
+    fn super_class(&self, class: &ClassRef) -> Option<ClassRef>;
+    fn interfaces(&self, class: &ClassRef) -> Vec<ClassRef>;
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags>;
     fn field(&self, owner: &ClassRef, name: &str, desc: &TypeRef) -> Option<FieldInfo>;
     fn method(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
-    fn package_of(&self, class: &ClassRef) -> &str;
-    fn class_ref(&self, internal_name: &str) -> ClassRef;
+    fn package_of(&self, class: &ClassRef) -> String;
+    /// Method body by owner/name/descriptor. `this` answers from the complete
+    /// classfile the pipeline is processing; every other class goes through the
+    /// pool and needs a code fetch (ADR 0016 §5).
+    fn method_code(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> CodeLookup;
 }
 
-#[allow(dead_code)]
-impl Ctx for ClassFile {
+/// Test double: the v0.1 "this only" view. Product code has exactly one `Ctx`
+/// implementation (`classpool::PoolView`); module tests keep building a bare
+/// classfile and expect every other class to be unknown.
+#[cfg(test)]
+impl Ctx for crate::model::ClassFile {
     fn this_class(&self) -> &ClassRef {
         &self.this_class
     }
@@ -41,12 +91,24 @@ impl Ctx for ClassFile {
         52
     }
 
-    fn super_class(&self) -> Option<&ClassRef> {
-        self.super_class.as_ref()
+    fn class_ref(&self, internal_name: &str) -> ClassRef {
+        ClassRef::new(internal_name)
     }
 
-    fn interfaces(&self) -> &[ClassRef] {
-        &self.interfaces
+    fn super_class(&self, class: &ClassRef) -> Option<ClassRef> {
+        if class == &self.this_class {
+            self.super_class.clone()
+        } else {
+            None
+        }
+    }
+
+    fn interfaces(&self, class: &ClassRef) -> Vec<ClassRef> {
+        if class == &self.this_class {
+            self.interfaces.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags> {
@@ -108,87 +170,20 @@ impl Ctx for ClassFile {
         self.enclosing(class).is_some()
     }
 
-    fn package_of(&self, _class: &ClassRef) -> &str {
-        // v0.1 only needs the package of the input class while assembling a
-        // unit; `Unit.package` carries it. External package queries are not
-        // used by the straight-line skeleton.
-        ""
+    fn package_of(&self, class: &ClassRef) -> String {
+        class.package().unwrap_or_default()
     }
 
-    fn class_ref(&self, internal_name: &str) -> ClassRef {
-        ClassRef::new(internal_name)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::model::{AccessFlags, ClassFile, Constant, FieldInfo, MethodDescriptor, MethodInfo};
-
-    fn sample_class() -> ClassFile {
-        let field = Arc::new(FieldInfo {
-            flags: AccessFlags::STATIC | AccessFlags::FINAL,
-            name: Arc::from("VALUE"),
-            desc: TypeRef::int(),
-            signature: None,
-            constant: Some(Constant::Int(3)),
-        });
-        let method = Arc::new(MethodInfo {
-            flags: AccessFlags::PUBLIC | AccessFlags::STATIC,
-            name: Arc::from("main"),
-            desc: MethodDescriptor::parse("([Ljava/lang/String;)V").expect("descriptor"),
-            signature: None,
-            exceptions: Vec::new(),
-            code: None,
-        });
-        ClassFile {
-            major: 52,
-            access: AccessFlags::PUBLIC,
-            signature: None,
-            this_class: ClassRef::new("demo/Sample"),
-            super_class: Some(ClassRef::new("java/lang/Object")),
-            interfaces: vec![ClassRef::new("java/lang/Runnable")],
-            fields: vec![field],
-            methods: vec![method],
-            inner_classes: Vec::new(),
-            enclosing: None,
-            source_file: None,
+    fn method_code(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> CodeLookup {
+        if owner != &self.this_class {
+            return CodeLookup::Unresolved(CodeUnresolved::ClassAbsent);
         }
-    }
-
-    #[test]
-    fn class_metadata_queries_are_stable() {
-        let class = sample_class();
-        assert_eq!(class.this_class().as_str(), "demo/Sample");
-        assert_eq!(class.source_level(), 52);
-        assert_eq!(
-            class.super_class().map(ClassRef::as_str),
-            Some("java/lang/Object")
-        );
-        assert_eq!(class.interfaces().len(), 1);
-        assert!(class
-            .class_flags(&ClassRef::new("demo/Sample"))
-            .is_some_and(|flags| flags.contains(AccessFlags::PUBLIC)));
-        assert!(class
-            .field(&ClassRef::new("demo/Sample"), "VALUE", &TypeRef::int())
-            .is_some_and(|field| matches!(field.constant, Some(Constant::Int(3)))));
-        assert!(class
-            .method(
-                &ClassRef::new("demo/Sample"),
-                "main",
-                &MethodDescriptor::parse("([Ljava/lang/String;)V").expect("descriptor")
-            )
-            .is_some());
-        assert!(class
-            .ctor(
-                &ClassRef::new("demo/Sample"),
-                &MethodDescriptor::parse("()V").expect("descriptor")
-            )
-            .is_none());
-        assert!(!class.is_nested(&ClassRef::new("demo/Sample")));
-        assert_eq!(class.class_ref("demo/Other").as_str(), "demo/Other");
-        assert!(class.enclosing(&ClassRef::new("demo/Sample")).is_none());
+        match self.method_info(name, desc) {
+            None => CodeLookup::Unresolved(CodeUnresolved::MethodMissing),
+            Some(method) => match &method.code {
+                Some(code) => CodeLookup::Found(Arc::new(code.clone())),
+                None => CodeLookup::NoCode,
+            },
+        }
     }
 }

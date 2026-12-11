@@ -13,6 +13,7 @@ use bitflags::bitflags;
 
 pub(crate) use constant::{format_constant, Constant};
 pub(crate) use ctx::Ctx;
+pub(crate) use ctx::{BudgetKind, CodeLookup, CodeUnresolved, EnclosingInfo, Failure};
 pub(crate) use descriptor::{
     parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
 };

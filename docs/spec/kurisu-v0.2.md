@@ -196,7 +196,8 @@ pub fn decompile_unit(input: &Path, opts: &Options) -> Result<BatchOutput, DiagE
 pub struct Options {
     pub budget: Budget,
     pub dump: Option<DumpRequest>,
-    pub out: Option<PathBuf>,   // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub out: Option<PathBuf>,        // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub classpath: Vec<PathBuf>,     // -cp，CLI 顺序即优先级；默认空
 }
 impl Default for Options { /* Budget::default() + dump: None + out: None */ }
 
@@ -228,6 +229,7 @@ pub struct Summary {
 
 - `Err(DiagError)` 只表示**单元级/输出根预检/类级**失败：单元构建失败、`-cp` 无效、输出根不可写、单类的类级失败。方法级占位仍在 `Ok` 的 `diags` 里。
 - `decompile_unit` **必须**给 `Options.out`；缺失是调用方违约（库层返回 `Err`，不是 CLI 的退出 2）。单类入口忽略 `out`。
+- `Options.classpath` 是 §3.3 的勘误补漏：`decompile_unit(input, opts)` 没有第二个参数，`-cp` 只能挂在 `Options` 上；单类入口同样读它（未给 `-cp` 时输出与 v0.1 逐字节相同）。
 - `decompile_unit` 与 CLI 共用同一条「临时文件 + rename」写盘路径与同一份写出计划（ADR 0024 §5）；`writes` 只含**成功写出**的文件，写失败不进列表（失败由 `CandidateReport.failure = Some(WriteFailed)` 与 `failed` 计数表达）。
 - `summary` 的六个计数就是 ADR 0017 §3 的定义；CLI 只负责把它渲染成 stderr 末行，不另算一份。
 - `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑。CLI 的 `--dump` 仍只服务单类。
