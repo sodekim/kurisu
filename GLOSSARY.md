@@ -144,6 +144,20 @@ _Avoid_: this$0 字段、外部引用
 javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；输出丢弃，调用点丢掉标记参数后指向真实构造器。
 _Avoid_: 合成构造器、桥接构造器
 
+### 输入单元
+
+**输入单元 (InputUnit)**:
+一次调用里由单个位置参数给出的类容器，形态为 classfile、目录或 jar；它全量枚举要反编译的类并给出确定顺序，记录被跳过的条目与原因，回答「反编译谁」。
+_Avoid_: 输入集、source、classpath unit
+
+**输入单元形态 (InputKind)**:
+**输入单元**的三种形态 classfile / 目录 / jar；宿主壳合成只对 classfile 形态生效，目录与 jar 形态永不合成。
+_Avoid_: 输入类型、source kind
+
+**类来源 (ClassSource)**:
+解析链上有序的字节提供者，即**输入单元**或某个 `-cp` 条目；按类名取字节，回答「字节从哪来」。
+_Avoid_: classpath、loader、解析器
+
 ### 输出契约
 
 **输出单元 (Unit)**:
