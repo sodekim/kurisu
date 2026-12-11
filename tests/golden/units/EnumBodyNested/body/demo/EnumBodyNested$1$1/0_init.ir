@@ -1,0 +1,7 @@
+body <init> (demo.EnumBodyNested.1) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.EnumBodyNested.1.1.this$0 : demo.EnumBodyNested.1
+      local x0.0  ty=demo.EnumBodyNested.1.1  bci=0
+      local x1.0  ty=demo.EnumBodyNested.1  bci=1
+    return

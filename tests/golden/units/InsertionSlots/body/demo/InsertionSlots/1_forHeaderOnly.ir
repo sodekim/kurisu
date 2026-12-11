@@ -1,0 +1,25 @@
+body forHeaderOnly (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    for
+      init
+        decl x2.0 : int
+          invoke virtual demo.InsertionSlots.1Tally.value() -> int  ty=int  bci=10
+            invoke special demo.InsertionSlots.1Tally.<init>(int) -> void  ty=demo.InsertionSlots.1Tally  bci=7
+              new demo.InsertionSlots.1Tally  ty=demo.InsertionSlots.1Tally  bci=2
+              local x0.0  ty=int  bci=6
+      cond
+        unop not  ty=boolean  bci=17
+          binop ge  ty=boolean  bci=17
+            local x2.0  ty=int  bci=14
+            const 12  ty=int  bci=15
+      step
+        assign x2.0 op=add
+          const 1  ty=int  bci=24
+      body
+        seq
+          assign x1.0 op=add
+            local x2.0  ty=int  bci=21
+    return
+      local x1.0  ty=int  bci=30

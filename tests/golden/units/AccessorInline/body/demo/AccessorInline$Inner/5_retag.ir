@@ -1,0 +1,5 @@
+body retag (java.lang.String) -> void access=-
+  seq
+    assign field static demo.AccessorInline.tag : java.lang.String
+      local x1.0  ty=java.lang.String  bci=0
+    return

@@ -1,0 +1,7 @@
+body <init> (demo.CaptureUnused, int) -> void access=-
+  seq
+    ctor-call this
+      local x1.0  ty=demo.CaptureUnused  bci=1
+      const 0  ty=int  bci=2
+      local x2.0  ty=int  bci=3
+    return

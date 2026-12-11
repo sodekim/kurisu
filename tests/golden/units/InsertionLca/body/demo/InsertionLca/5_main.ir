@@ -1,0 +1,60 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x2.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=12
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
+        const "L"  ty=java.lang.String  bci=10
+    decl x3.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=24
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=19
+          local x2.0  ty=java.lang.StringBuilder  bci=12
+          invoke static demo.InsertionLca.pick(int) -> int  ty=int  bci=16
+            const 0  ty=int  bci=15
+        const ","  ty=java.lang.String  bci=22
+    decl x4.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=36
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=31
+          local x3.0  ty=java.lang.StringBuilder  bci=24
+          invoke static demo.InsertionLca.pick(int) -> int  ty=int  bci=28
+            const 1  ty=int  bci=27
+        const ","  ty=java.lang.String  bci=34
+    decl x5.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=48
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=43
+          local x4.0  ty=java.lang.StringBuilder  bci=36
+          invoke static demo.InsertionLca.pick(int) -> int  ty=int  bci=40
+            const 2  ty=int  bci=39
+        const ","  ty=java.lang.String  bci=46
+    decl x6.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=60
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=55
+          local x5.0  ty=java.lang.StringBuilder  bci=48
+          invoke static demo.InsertionLca.guard(int) -> int  ty=int  bci=52
+            const -1  ty=int  bci=51
+        const ","  ty=java.lang.String  bci=58
+    decl x7.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=72
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=67
+          local x6.0  ty=java.lang.StringBuilder  bci=60
+          invoke static demo.InsertionLca.branch(int) -> int  ty=int  bci=64
+            const 2  ty=int  bci=63
+        const ","  ty=java.lang.String  bci=70
+    decl x8.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=85
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=80
+          local x7.0  ty=java.lang.StringBuilder  bci=72
+          invoke static demo.InsertionLca.branch(int) -> int  ty=int  bci=77
+            const -2  ty=int  bci=75
+        const ","  ty=java.lang.String  bci=83
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=98
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=95
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=92
+            local x8.0  ty=java.lang.StringBuilder  bci=85
+            invoke static demo.InsertionLca.loop(int) -> int  ty=int  bci=89
+              const 3  ty=int  bci=88
+    return

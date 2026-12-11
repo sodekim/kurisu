@@ -2,7 +2,6 @@
 //! same-package top-level classes, and the whole output tree recompiles once
 //! with `javac 8` (ADR 0015, ADR 0019 §5, spec §10-M1).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +9,8 @@ use std::process::Command;
 use kurisu::{decompile_unit, DiagCode, Options, UnitVerdict};
 
 mod support;
+
+use support::units::{materialize, Variant};
 
 const UNITS: &[(&str, u32)] = &[
     ("FoldLocal", 0),
@@ -50,12 +51,6 @@ const UNITS: &[(&str, u32)] = &[
     ("TypesMerge", 0),
 ];
 
-fn fixture_dir(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/units")
-        .join(name)
-}
-
 fn work_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/unit-tests")
@@ -63,99 +58,6 @@ fn work_dir(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("cannot create work dir: {error}"));
     dir
-}
-
-fn source_files(root: &Path, out: &mut Vec<PathBuf>) {
-    for entry in
-        fs::read_dir(root).unwrap_or_else(|error| panic!("read {}: {error}", root.display()))
-    {
-        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
-        let path = entry.path();
-        if path.is_dir() {
-            source_files(&path, out);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("java") {
-            out.push(path);
-        }
-    }
-}
-
-fn compile_sources(work: &Path, source_root: &Path) -> PathBuf {
-    let javac = support::javac8();
-    support::verify_jdk8(&javac);
-    let classes = work.join("classes");
-    fs::create_dir_all(&classes).expect("classes dir");
-    let mut files = Vec::new();
-    source_files(source_root, &mut files);
-    files.sort();
-    let mut command = Command::new(&javac);
-    command
-        .args([
-            "-J-Duser.language=en",
-            "-encoding",
-            "UTF-8",
-            "-g",
-            "-source",
-            "8",
-            "-target",
-            "8",
-            "-d",
-        ])
-        .arg(&classes);
-    for file in &files {
-        command.arg(file);
-    }
-    let output = command
-        .output()
-        .unwrap_or_else(|error| panic!("cannot run javac: {error}"));
-    assert!(
-        output.status.success(),
-        "javac failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    classes
-}
-
-fn jar_classes(work: &Path, classes: &Path) -> PathBuf {
-    let jar = work.join("unit.jar");
-    let output = Command::new(support::jdk_tool("jar"))
-        .arg("cf")
-        .arg(&jar)
-        .arg("-C")
-        .arg(classes)
-        .arg(".")
-        .output()
-        .unwrap_or_else(|error| panic!("cannot run jar: {error}"));
-    assert!(
-        output.status.success(),
-        "jar failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    jar
-}
-
-fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let mut files = BTreeMap::new();
-    fn walk(root: &Path, current: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
-        for entry in fs::read_dir(current).unwrap_or_else(|error| panic!("read: {error}")) {
-            let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
-            let path = entry.path();
-            if path.is_dir() {
-                walk(root, &path, files);
-            } else if path.extension().and_then(|ext| ext.to_str()) == Some("java") {
-                let relative = path
-                    .strip_prefix(root)
-                    .expect("under root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                files.insert(
-                    relative,
-                    fs::read(&path).unwrap_or_else(|error| panic!("read: {error}")),
-                );
-            }
-        }
-    }
-    walk(root, root, &mut files);
-    files
 }
 
 fn decompile(input: &Path, out: &Path) -> kurisu::BatchOutput {
@@ -173,7 +75,7 @@ fn recompile(work: &Path, out: &Path) -> PathBuf {
     let _ = fs::remove_dir_all(&recompiled);
     fs::create_dir_all(&recompiled).expect("recompiled dir");
     let mut sources = Vec::new();
-    let tree = read_tree(out);
+    let tree = support::units::read_tree(out);
     for relative in tree.keys() {
         sources.push(out.join(relative));
     }
@@ -205,7 +107,7 @@ fn recompile(work: &Path, out: &Path) -> PathBuf {
 /// standalone fallback class is a real top-level class (no `EnclosingMethod`,
 /// `SourceFile` naming its own file).
 fn assert_recompile_contract(out: &Path, recompiled: &Path) {
-    let tree = read_tree(out);
+    let tree = support::units::read_tree(out);
     for relative in tree.keys() {
         let stem = relative.strip_suffix(".java").expect("a source file");
         let class_file = recompiled.join(format!("{stem}.class"));
@@ -258,7 +160,7 @@ struct InsertionSlots {
 
 fn insertion_slots(work_name: &str) -> InsertionSlots {
     let work = work_dir(work_name);
-    let classes = compile_sources(&work, &fixture_dir("InsertionSlots").join("src"));
+    let classes = materialize("InsertionSlots", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -313,10 +215,10 @@ fn every_unit_passes_the_whole_tree_gate() {
     let java = support::java8();
     for (name, expected_degraded) in UNITS {
         let work = work_dir(name);
-        let source_root = fixture_dir(name).join("src");
-        let classes = compile_sources(&work, &source_root);
+        let fixture = materialize(name, &work);
+        let classes = fixture.classes.clone();
         let input = if *name == "JarTree" {
-            jar_classes(&work, &classes)
+            fixture.input(Variant::Jar).to_path_buf()
         } else {
             classes.clone()
         };
@@ -348,7 +250,11 @@ fn every_unit_passes_the_whole_tree_gate() {
         let out2 = work.join("out2");
         let batch2 = decompile(&input, &out2);
         assert_eq!(batch.writes, batch2.writes, "{name}: write list");
-        assert_eq!(read_tree(&out), read_tree(&out2), "{name}: second run");
+        assert_eq!(
+            support::units::read_tree(&out),
+            support::units::read_tree(&out2),
+            "{name}: second run"
+        );
 
         assert_unit_golden(name, &out);
         let recompiled = recompile(&work, &out);
@@ -374,8 +280,8 @@ fn assert_unit_golden(unit: &str, out: &Path) {
         "{unit}: the unit golden directory {} is missing",
         golden.display()
     );
-    let actual = read_tree(out);
-    let expected = read_tree(&golden);
+    let actual = support::units::read_tree(out);
+    let expected = support::units::read_tree(&golden);
     assert_eq!(
         actual.keys().collect::<Vec<_>>(),
         expected.keys().collect::<Vec<_>>(),
@@ -395,7 +301,7 @@ fn assert_unit_golden(unit: &str, out: &Path) {
 #[test]
 fn a_static_host_passes_slot_zero_as_a_parameter() {
     let work = work_dir("static-capture");
-    let classes = compile_sources(&work, &fixture_dir("FoldStatic").join("src"));
+    let classes = materialize("FoldStatic", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -413,7 +319,7 @@ fn a_static_host_passes_slot_zero_as_a_parameter() {
 #[test]
 fn a_local_class_is_declared_in_the_lowest_common_block() {
     let work = work_dir("insertion-lca");
-    let classes = compile_sources(&work, &fixture_dir("InsertionLca").join("src"));
+    let classes = materialize("InsertionLca", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -481,7 +387,7 @@ fn a_local_class_in_a_resource_initializer_is_declared_before_the_try() {
 #[test]
 fn an_anonymous_class_in_a_for_header_still_inlines() {
     let work = work_dir("anon-for-header");
-    let classes = compile_sources(&work, &fixture_dir("AnonHeader").join("src"));
+    let classes = materialize("AnonHeader", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -505,7 +411,7 @@ fn an_anonymous_class_in_a_for_header_still_inlines() {
 #[test]
 fn an_anonymous_class_of_a_member_base_drops_the_enclosing_instance() {
     let work = work_dir("anon-member-base");
-    let classes = compile_sources(&work, &fixture_dir("AnonMemberBase").join("src"));
+    let classes = materialize("AnonMemberBase", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -521,7 +427,7 @@ fn an_anonymous_class_of_a_member_base_drops_the_enclosing_instance() {
 #[test]
 fn an_anonymous_class_of_a_local_base_is_promoted_with_it() {
     let work = work_dir("anon-local-base");
-    let classes = compile_sources(&work, &fixture_dir("AnonLocalBase").join("src"));
+    let classes = materialize("AnonLocalBase", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -563,7 +469,7 @@ fn an_anonymous_class_of_a_local_base_is_promoted_with_it() {
 #[test]
 fn a_lambda_host_promotes_the_whole_extends_chain() {
     let work = work_dir("lambda-promote");
-    let classes = compile_sources(&work, &fixture_dir("LambdaPromote").join("src"));
+    let classes = materialize("LambdaPromote", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -580,7 +486,7 @@ fn a_lambda_host_promotes_the_whole_extends_chain() {
 #[test]
 fn local_in_lambda_keeps_this_capture_and_reports_degraded() {
     let work = work_dir("lambda-detail");
-    let classes = compile_sources(&work, &fixture_dir("LocalInLambda").join("src"));
+    let classes = materialize("LocalInLambda", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0);
@@ -605,7 +511,7 @@ fn local_in_lambda_keeps_this_capture_and_reports_degraded() {
 #[test]
 fn capture_divergence_and_unused_capture_have_degraded_forms() {
     let work = work_dir("capture-detail");
-    let classes = compile_sources(&work, &fixture_dir("CaptureUnused").join("src"));
+    let classes = materialize("CaptureUnused", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0);
@@ -625,7 +531,7 @@ fn capture_divergence_and_unused_capture_have_degraded_forms() {
 #[test]
 fn a_local_class_without_its_host_is_unhosted() {
     let work = work_dir("missing-host");
-    let classes = compile_sources(&work, &fixture_dir("FoldLocal").join("src"));
+    let classes = materialize("FoldLocal", &work).classes;
     let unit = work.join("unit");
     fs::create_dir_all(&unit).expect("unit dir");
     let local = classes.join("demo/FoldLocal$1Local.class");
@@ -642,7 +548,7 @@ fn a_local_class_without_its_host_is_unhosted() {
 #[test]
 fn an_illegal_standalone_shape_is_a_class_failure() {
     let work = work_dir("illegal");
-    let classes = compile_sources(&work, &fixture_dir("NegativeIllegal").join("src"));
+    let classes = materialize("NegativeIllegal", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 6);
@@ -663,7 +569,7 @@ fn an_illegal_standalone_shape_is_a_class_failure() {
 #[test]
 fn a_failed_host_write_keeps_its_standalone_fallback_out() {
     let work = work_dir("host-write-failure");
-    let classes = compile_sources(&work, &fixture_dir("LocalInLambda").join("src"));
+    let classes = materialize("LocalInLambda", &work).classes;
     let out = work.join("out");
     fs::create_dir_all(&out).expect("out dir");
     fs::write(out.join("demo"), b"squatter").expect("squat package dir");
@@ -684,13 +590,13 @@ fn a_failed_host_write_keeps_its_standalone_fallback_out() {
 #[test]
 fn accessor_call_sites_inside_one_output_unit_are_inlined() {
     let work = work_dir("accessor-inline");
-    let classes = compile_sources(&work, &fixture_dir("AccessorInline").join("src"));
+    let classes = materialize("AccessorInline", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
     assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
     assert_eq!(
-        read_tree(&out).keys().collect::<Vec<_>>(),
+        support::units::read_tree(&out).keys().collect::<Vec<_>>(),
         vec!["demo/AccessorInline.java"],
         "a member class folds into its host; nothing else is written"
     );
@@ -724,7 +630,7 @@ fn accessor_call_sites_inside_one_output_unit_are_inlined() {
 #[test]
 fn a_standalone_class_keeps_its_accessor_under_a_helper_name() {
     let work = work_dir("accessor-kept");
-    let classes = compile_sources(&work, &fixture_dir("AccessorKept").join("src"));
+    let classes = materialize("AccessorKept", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -764,7 +670,7 @@ fn a_standalone_class_keeps_its_accessor_under_a_helper_name() {
 #[test]
 fn a_cross_class_enum_switch_is_restored_and_its_holder_never_appears() {
     let work = work_dir("enum-switch-cross");
-    let classes = compile_sources(&work, &fixture_dir("EnumSwitchCross").join("src"));
+    let classes = materialize("EnumSwitchCross", &work).classes;
     let holder = classes.join("demo/EnumSwitchCross$1.class");
     assert!(
         holder.is_file(),
@@ -786,7 +692,7 @@ fn a_cross_class_enum_switch_is_restored_and_its_holder_never_appears() {
             .any(|candidate| candidate.class.ends_with("$1")),
         "the holder is not a candidate"
     );
-    let tree = read_tree(&out);
+    let tree = support::units::read_tree(&out);
     assert!(
         !tree.keys().any(|file| file.ends_with("$1.java")),
         "the holder is never written: {:?}",
@@ -817,7 +723,7 @@ fn a_cross_class_enum_switch_is_restored_and_its_holder_never_appears() {
 #[test]
 fn a_degraded_enum_refuses_the_restored_switch() {
     let work = work_dir("enum-switch-degraded");
-    let classes = compile_sources(&work, &fixture_dir("EnumSwitchDegraded").join("src"));
+    let classes = materialize("EnumSwitchDegraded", &work).classes;
     // The holder exists, so the switch really reads a map (the restoration is
     // possible in principle, and only the degraded enum form forbids it).
     assert!(
@@ -847,7 +753,7 @@ fn a_degraded_enum_refuses_the_restored_switch() {
             == 2,
         "both switches must be refused: {codes:?}"
     );
-    let tree = read_tree(&out);
+    let tree = support::units::read_tree(&out);
     for (relative, bytes) in &tree {
         let text = String::from_utf8_lossy(bytes);
         assert!(
@@ -872,7 +778,7 @@ fn a_degraded_enum_refuses_the_restored_switch() {
 #[test]
 fn an_unrestorable_self_map_is_kept_and_reported_as_degraded() {
     let work = work_dir("enum-switch-kept");
-    let classes = compile_sources(&work, &fixture_dir("EnumSwitchKept").join("src"));
+    let classes = materialize("EnumSwitchKept", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
@@ -911,7 +817,7 @@ fn an_unrestorable_self_map_is_kept_and_reported_as_degraded() {
 #[test]
 fn a_holder_input_is_a_unit_error_or_a_class_failure() {
     let work = work_dir("holder-only");
-    let classes = compile_sources(&work, &fixture_dir("EnumSwitchCross").join("src"));
+    let classes = materialize("EnumSwitchCross", &work).classes;
     let holder = classes.join("demo/EnumSwitchCross$1.class");
     let bytes = fs::read(&holder).expect("holder bytes");
 
@@ -962,7 +868,7 @@ fn a_holder_input_is_a_unit_error_or_a_class_failure() {
 #[test]
 fn a_standalone_class_keeps_the_accessor_constructor_with_an_object_marker() {
     let work = work_dir("accessor-ctor");
-    let classes = compile_sources(&work, &fixture_dir("AccessorCtor").join("src"));
+    let classes = materialize("AccessorCtor", &work).classes;
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);

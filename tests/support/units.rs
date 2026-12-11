@@ -1,0 +1,705 @@
+//! Unit fixtures: materialization, packaging and tree walking, shared by the
+//! T1 unit golden harness (ADR 0024) and, later, the T0 cross-classfile matrix
+//! (ADR 0027).
+//!
+//! A **unit fixture** lives in `tests/fixtures/units/<Unit>/`:
+//!
+//! - `src/**/*.java` — compiled into the input unit;
+//! - `lib/**/*.java` — compiled into a `-cp` entry (only when present);
+//! - `unit.toml` — declares only what deviates from the defaults:
+//!   `variants` (`["dir", "jar", "jar-reverse"]`), `classpath` (`["lib"]`) and
+//!   `extra_entries` (empty; non-class noise such as `META-INF/MANIFEST.MF`).
+//!
+//! The fixture only describes the container, never the expectation: the golden
+//! tree is the only expected set (ADR 0024 §6). Everything is compiled and
+//! packed under a caller-provided work directory; no `.class` or `.jar` is
+//! checked in. A missing JDK 8 is a failure, never a skip (spec §9.6).
+
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde::Deserialize;
+
+use super::{javac8, verify_jdk8};
+
+/// Default `classpath` entries, relative to the fixture directory. An absent
+/// directory is not an error: it simply contributes no `-cp` entry.
+pub const DEFAULT_CLASSPATH: &[&str] = &["lib"];
+
+/// Default `variants`, in the order the harness exercises them.
+pub const DEFAULT_VARIANTS: [Variant; 3] = [Variant::Dir, Variant::Jar, Variant::JarReverse];
+
+/// The three input forms one unit fixture is materialized as (ADR 0024 §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Variant {
+    /// `InputKind::Dir`: the compiled classes directory itself.
+    Dir,
+    /// A jar whose entries follow internal-name byte order.
+    Jar,
+    /// The same jar with its entries reversed, to prove that the physical
+    /// entry order never reaches the output.
+    JarReverse,
+}
+
+impl Variant {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Variant::Dir => "dir",
+            Variant::Jar => "jar",
+            Variant::JarReverse => "jar-reverse",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "dir" => Some(Variant::Dir),
+            "jar" => Some(Variant::Jar),
+            "jar-reverse" => Some(Variant::JarReverse),
+            _ => None,
+        }
+    }
+}
+
+/// `unit.toml`: only the fields a fixture may deviate on (ADR 0024 §6).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitToml {
+    /// Input forms to exercise; default [`DEFAULT_VARIANTS`].
+    variants: Option<Vec<String>>,
+    /// `-cp` entries relative to the fixture; default [`DEFAULT_CLASSPATH`].
+    classpath: Option<Vec<String>>,
+    /// Non-class entries copied into the unit (dir and every jar), so a
+    /// fixture can prove they never change the output.
+    #[serde(default)]
+    extra_entries: Vec<String>,
+}
+
+/// One materialized unit fixture.
+pub struct Unit {
+    pub name: String,
+    /// `tests/fixtures/units/<Unit>`.
+    pub fixture: PathBuf,
+    /// The per-run scratch directory (`target/.../<Unit>`).
+    pub work: PathBuf,
+    /// The compiled `src` tree; also the `dir` variant.
+    pub classes: PathBuf,
+    /// Compiled `-cp` entries in declared order.
+    pub classpath: Vec<PathBuf>,
+    /// The input path of each declared variant, in declaration order.
+    pub variants: Vec<(Variant, PathBuf)>,
+    /// Non-class entries copied into `classes` (and thus every jar).
+    pub extra_entries: Vec<String>,
+}
+
+impl Unit {
+    /// The input path of one variant.
+    pub fn input(&self, variant: Variant) -> &Path {
+        &self
+            .variants
+            .iter()
+            .find(|(candidate, _)| *candidate == variant)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: variant {} is not materialized",
+                    self.name,
+                    variant.as_str()
+                )
+            })
+            .1
+    }
+
+    /// Every declared variant with its input path.
+    pub fn inputs(&self) -> impl Iterator<Item = (Variant, &Path)> {
+        self.variants
+            .iter()
+            .map(|(variant, path)| (*variant, path.as_path()))
+    }
+}
+
+/// `tests/fixtures/units/<Unit>`.
+pub fn fixture_dir(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/units")
+        .join(name)
+}
+
+/// Materialize one fixture into a fresh `work` directory.
+///
+/// `work` is wiped first, then filled with `classes/`, one `cp/<index>/` per
+/// compiled classpath directory and one jar per jar variant. Everything is
+/// derived from the fixture, so two runs of the same input are identical.
+pub fn materialize(name: &str, work: &Path) -> Unit {
+    let fixture = fixture_dir(name);
+    assert!(
+        fixture.is_dir(),
+        "{}: missing unit fixture {}",
+        name,
+        fixture.display()
+    );
+    let config = read_unit_toml(name, &fixture);
+    let variants = resolve_variants(name, &config);
+    let (classpath_entries, explicit) = match &config.classpath {
+        Some(entries) => (entries.clone(), true),
+        None => (
+            DEFAULT_CLASSPATH
+                .iter()
+                .map(|entry| entry.to_string())
+                .collect(),
+            false,
+        ),
+    };
+
+    reset_dir(work);
+    let classes = work.join("classes");
+    fs::create_dir_all(&classes)
+        .unwrap_or_else(|error| panic!("{}: cannot create {}: {error}", name, classes.display()));
+
+    let classpath = build_classpath(name, &fixture, work, &classpath_entries, explicit);
+    let sources = source_files(&fixture.join("src"));
+    assert!(
+        !sources.is_empty(),
+        "{}: {} holds no Java sources",
+        name,
+        fixture.join("src").display()
+    );
+    javac(name, &sources, &classes, &classpath);
+
+    for entry in &config.extra_entries {
+        copy_extra_entry(name, &fixture, &classes, entry);
+    }
+
+    let mut inputs = Vec::with_capacity(variants.len());
+    for variant in variants {
+        let path = match variant {
+            Variant::Dir => classes.clone(),
+            Variant::Jar => pack_jar(name, &classes, work, "unit.jar", false),
+            Variant::JarReverse => pack_jar(name, &classes, work, "unit-reverse.jar", true),
+        };
+        inputs.push((variant, path));
+    }
+
+    Unit {
+        name: name.to_string(),
+        fixture,
+        work: work.to_path_buf(),
+        classes,
+        classpath,
+        variants: inputs,
+        extra_entries: config.extra_entries,
+    }
+}
+
+fn resolve_variants(name: &str, config: &UnitToml) -> Vec<Variant> {
+    let declared = match &config.variants {
+        Some(declared) => declared,
+        None => return DEFAULT_VARIANTS.to_vec(),
+    };
+    let mut variants = Vec::with_capacity(declared.len());
+    for text in declared {
+        let variant = Variant::parse(text)
+            .unwrap_or_else(|| panic!("{name}: unknown variant {text:?}: dir|jar|jar-reverse"));
+        assert!(
+            !variants.contains(&variant),
+            "{name}: variant {} declared twice",
+            variant.as_str()
+        );
+        variants.push(variant);
+    }
+    assert!(!variants.is_empty(), "{name}: variants must not be empty");
+    variants
+}
+
+fn read_unit_toml(name: &str, fixture: &Path) -> UnitToml {
+    let path = fixture.join("unit.toml");
+    if !path.is_file() {
+        return UnitToml::default();
+    }
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: cannot read {}: {error}", name, path.display()));
+    toml::from_str(&text)
+        .unwrap_or_else(|error| panic!("{}: invalid {}: {error}", name, path.display()))
+}
+
+/// Compile each declared `-cp` directory. An explicit entry must exist; a
+/// default entry may be absent (that is how "no `-cp` at all" is spelled).
+fn build_classpath(
+    name: &str,
+    fixture: &Path,
+    work: &Path,
+    entries: &[String],
+    explicit: bool,
+) -> Vec<PathBuf> {
+    let mut classpath = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let path = fixture.join(entry);
+        if path.is_dir() {
+            let sources = source_files(&path);
+            if sources.is_empty() {
+                continue;
+            }
+            let destination = work.join("cp").join(index.to_string());
+            fs::create_dir_all(&destination).unwrap_or_else(|error| {
+                panic!("{}: cannot create {}: {error}", name, destination.display())
+            });
+            javac(name, &sources, &destination, &[]);
+            classpath.push(destination);
+        } else if path.is_file() {
+            let known = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("jar") || extension.eq_ignore_ascii_case("zip")
+                });
+            assert!(
+                known,
+                "{}: classpath entry {} must be a directory or a jar",
+                name,
+                path.display()
+            );
+            classpath.push(path);
+        } else {
+            assert!(
+                !explicit,
+                "{}: declared classpath entry {} does not exist",
+                name,
+                path.display()
+            );
+        }
+    }
+    classpath
+}
+
+fn copy_extra_entry(name: &str, fixture: &Path, classes: &Path, entry: &str) {
+    let source = fixture.join(entry);
+    assert!(
+        source.is_file(),
+        "{name}: extra entry {} must be a file in the fixture",
+        source.display()
+    );
+    assert!(
+        !entry.ends_with(".class"),
+        "{name}: extra entry {entry} must not be a class file"
+    );
+    let target = classes.join(entry);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", parent.display()));
+    }
+    fs::copy(&source, &target)
+        .unwrap_or_else(|error| panic!("{name}: cannot copy {}: {error}", source.display()));
+}
+
+/// Recursively collect `*.java` files under `root`, sorted by path bytes so the
+/// javac argument list is deterministic.
+pub fn source_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_sources(root, &mut files);
+    files.sort_by(|left, right| {
+        left.as_os_str()
+            .as_encoded_bytes()
+            .cmp(right.as_os_str().as_encoded_bytes())
+    });
+    files
+}
+
+fn collect_sources(current: &Path, files: &mut Vec<PathBuf>) {
+    let entries = match fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(error) => panic!("cannot read {}: {error}", current.display()),
+    };
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
+        let path = entry.path();
+        if path.is_dir() {
+            collect_sources(&path, files);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("java") {
+            files.push(path);
+        }
+    }
+}
+
+/// Compile `sources` with JDK 8 into `destination`, with `-cp classpath`.
+pub fn javac(name: &str, sources: &[PathBuf], destination: &Path, classpath: &[PathBuf]) {
+    let javac = javac8();
+    verify_jdk8(&javac);
+    fs::create_dir_all(destination)
+        .unwrap_or_else(|error| panic!("{name}: cannot create {}: {error}", destination.display()));
+    let mut command = Command::new(&javac);
+    command.args([
+        "-J-Duser.language=en",
+        "-encoding",
+        "UTF-8",
+        "-g",
+        "-source",
+        "8",
+        "-target",
+        "8",
+        "-d",
+    ]);
+    command.arg(destination);
+    if !classpath.is_empty() {
+        command.arg("-cp").arg(
+            std::env::join_paths(classpath)
+                .unwrap_or_else(|error| panic!("{name}: invalid classpath: {error}")),
+        );
+    }
+    for source in sources {
+        command.arg(source);
+    }
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{name}: cannot run {}: {error}", javac.display()));
+    assert!(
+        output.status.success(),
+        "{name}: javac failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// All files under `root` as `relative `/` path -> raw bytes`, sorted by path.
+pub fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut tree = BTreeMap::new();
+    if !root.is_dir() {
+        return tree;
+    }
+    walk_files(root, root, &mut tree);
+    tree
+}
+
+fn walk_files(root: &Path, current: &Path, tree: &mut BTreeMap<String, Vec<u8>>) {
+    let entries = match fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(error) => panic!("cannot read {}: {error}", current.display()),
+    };
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(root, &path, tree);
+        } else {
+            let relative = relative_path(root, &path);
+            let bytes = fs::read(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            tree.insert(relative, bytes);
+        }
+    }
+}
+
+/// The `/` separated path of `path` under `root`.
+pub fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or_else(|_| panic!("{} is not under {}", path.display(), root.display()))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Sorted relative file paths under `root` — the shape a golden holds.
+pub fn relative_files(root: &Path) -> Vec<String> {
+    read_tree(root).into_keys().collect()
+}
+
+/// Assert that `actual` and `expected` hold exactly the same files with exactly
+/// the same bytes. Both directions are checked, so an extra and a missing file
+/// are distinct failures.
+pub fn assert_same_tree(actual: &Path, expected: &Path, what: &str) {
+    let actual_tree = read_tree(actual);
+    let expected_tree = read_tree(expected);
+    let actual_paths: Vec<&String> = actual_tree.keys().collect();
+    let expected_paths: Vec<&String> = expected_tree.keys().collect();
+    assert_eq!(
+        actual_paths,
+        expected_paths,
+        "{what}: file sets differ\nactual root: {}\nexpected root: {}",
+        actual.display(),
+        expected.display()
+    );
+    for (relative, expected_bytes) in &expected_tree {
+        assert_eq!(
+            &actual_tree[relative],
+            expected_bytes,
+            "{what}: {relative} differs from {}",
+            expected.join(relative).display()
+        );
+    }
+}
+
+/// Assert the output contract for one source file: UTF-8 without BOM, LF line
+/// endings and exactly one trailing LF (spec §1.3).
+pub fn assert_source_encoding(relative: &str, bytes: &[u8]) {
+    assert!(
+        !bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "{relative}: must not start with a UTF-8 BOM"
+    );
+    let text = std::str::from_utf8(bytes)
+        .unwrap_or_else(|error| panic!("{relative}: not valid UTF-8: {error}"));
+    assert!(
+        !text.contains('\r'),
+        "{relative}: line endings must be LF, not CRLF/CR"
+    );
+    assert!(
+        text.ends_with('\n') && !text.ends_with("\n\n"),
+        "{relative}: must end with exactly one LF"
+    );
+}
+
+/// Copy every file of `source` under `target`, preserving relative paths.
+pub fn copy_tree(source: &Path, target: &Path) {
+    for (relative, bytes) in read_tree(source) {
+        let path = target.join(&relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .unwrap_or_else(|error| panic!("cannot create {}: {error}", parent.display()));
+        }
+        fs::write(&path, bytes)
+            .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    }
+}
+
+/// The `kurisu` binary under test.
+pub fn kurisu() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_kurisu"))
+}
+
+/// Run the CLI with the given arguments.
+pub fn run_cli(args: &[&std::ffi::OsStr]) -> Output {
+    let binary = kurisu();
+    Command::new(&binary)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run {}: {error}", binary.display()))
+}
+
+/// Pack the files of `classes` into a jar with a fixed timestamp.
+///
+/// Entries are sorted by their `/` separated path bytes (which equal the
+/// internal-name bytes for class entries), or reversed with
+/// `reverse = true`; the jar's physical order is therefore a declaration, not
+/// a filesystem artifact. Stored (uncompressed) entries keep the writer small
+/// and need no extra dependency.
+pub fn pack_jar(
+    name: &str,
+    classes: &Path,
+    work: &Path,
+    file_name: &str,
+    reverse: bool,
+) -> PathBuf {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for (relative, bytes) in read_tree(classes) {
+        entries.push((relative, bytes));
+    }
+    assert!(
+        !entries.is_empty(),
+        "{name}: no entry to pack into {file_name}"
+    );
+    if reverse {
+        entries.reverse();
+    }
+    let path = work.join(file_name);
+    write_zip(&path, &entries)
+        .unwrap_or_else(|error| panic!("{name}: cannot write {}: {error}", path.display()));
+    path
+}
+
+fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in entries {
+        let crc = crc32(data);
+        let size = u32::try_from(data.len()).expect("entry size fits in u32");
+        let offset = u32::try_from(out.len()).expect("archive offset fits in u32");
+        let name_length = u16::try_from(name.len()).expect("entry name fits in u16");
+
+        push_u32(&mut out, 0x0403_4b50);
+        push_u16(&mut out, 20);
+        push_u16(&mut out, 0);
+        push_u16(&mut out, 0);
+        push_u16(&mut out, 0);
+        push_u16(&mut out, 0x0021);
+        push_u32(&mut out, crc);
+        push_u32(&mut out, size);
+        push_u32(&mut out, size);
+        push_u16(&mut out, name_length);
+        push_u16(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        push_u32(&mut central, 0x0201_4b50);
+        push_u16(&mut central, 20);
+        push_u16(&mut central, 20);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0x0021);
+        push_u32(&mut central, crc);
+        push_u32(&mut central, size);
+        push_u32(&mut central, size);
+        push_u16(&mut central, name_length);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0);
+        push_u16(&mut central, 0);
+        push_u32(&mut central, 0);
+        push_u32(&mut central, offset);
+        central.extend_from_slice(name.as_bytes());
+    }
+    let central_offset = u32::try_from(out.len()).expect("central directory offset fits in u32");
+    let central_size = u32::try_from(central.len()).expect("central directory size fits in u32");
+    let count = u16::try_from(entries.len()).expect("entry count fits in u16");
+    out.extend_from_slice(&central);
+    push_u32(&mut out, 0x0605_4b50);
+    push_u16(&mut out, 0);
+    push_u16(&mut out, 0);
+    push_u16(&mut out, count);
+    push_u16(&mut out, count);
+    push_u32(&mut out, central_size);
+    push_u32(&mut out, central_offset);
+    push_u16(&mut out, 0);
+    fs::write(path, out)
+}
+
+fn push_u16(buffer: &mut Vec<u8>, value: u16) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u32(buffer: &mut Vec<u8>, value: u32) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn reset_dir(path: &Path) {
+    let _ = fs::remove_dir_all(path);
+    fs::create_dir_all(path)
+        .unwrap_or_else(|error| panic!("cannot create {}: {error}", path.display()));
+}
+
+/// One `body ` section of a class dump, with the classfile method-table index
+/// it belongs to (ADR 0024 §3).
+#[derive(Clone, Debug)]
+pub struct BodySection {
+    /// Index in the class's own method table; overloads are told apart by it.
+    pub index: usize,
+    /// `method_file_stem` of the method name (`<init>` -> `init`).
+    pub method: String,
+    /// Section text, normalized to exactly one trailing LF.
+    pub text: String,
+}
+
+/// Split one candidate's `Options.dump = Body` artifact into its per-method
+/// sections, in method-table order.
+///
+/// The dump text is a projection of the same IR the `.java` comes from; the
+/// harness only slices it by the documented `body ` prefix. Every section is
+/// matched to the `Report` method it came from, and every method that produced
+/// a body section must be represented (a silent loss is a broken lock).
+pub fn body_sections(candidate: &kurisu::CandidateReport) -> Vec<BodySection> {
+    let Some(kurisu::Artifact::Dump { text, .. }) = candidate.dump.as_ref() else {
+        return Vec::new();
+    };
+    let Some(report) = candidate.report.as_ref() else {
+        return Vec::new();
+    };
+    let mut sections = Vec::new();
+    let mut cursor = 0usize;
+    for raw in split_sections(text, "body") {
+        let name = section_method_name(&raw).unwrap_or_else(|| {
+            panic!(
+                "{}: body dump section without a `body <name> (` header",
+                candidate.class
+            )
+        });
+        let mut found = None;
+        for (index, method) in report.methods.iter().enumerate().skip(cursor) {
+            // A placeholder and a code-less method never produce a body
+            // section; everything else is in method-table order.
+            if &*method.name == name && method.stub.is_none() && method.stats.is_some() {
+                found = Some(index);
+                break;
+            }
+        }
+        let index = found.unwrap_or_else(|| {
+            panic!(
+                "{}: no body-producing method matches dump section {name:?}",
+                candidate.class
+            )
+        });
+        cursor = index + 1;
+        sections.push(BodySection {
+            index,
+            method: method_file_stem(name),
+            text: raw,
+        });
+    }
+    let expected = report
+        .methods
+        .iter()
+        .filter(|method| method.stub.is_none() && method.stats.is_some())
+        .count();
+    assert_eq!(
+        sections.len(),
+        expected,
+        "{}: {} dump sections for {expected} body-producing methods",
+        candidate.class,
+        sections.len()
+    );
+    sections
+}
+
+/// Split a dump text into sections whose first line starts with `<kind> `.
+///
+/// Text before the first section (there is none for a body dump) is ignored;
+/// an empty dump produces no section at all.
+pub fn split_sections(text: &str, kind: &str) -> Vec<String> {
+    let prefix = format!("{kind} ");
+    let mut sections = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with(&prefix) {
+            if let Some(done) = current.take() {
+                sections.push(normalize_section(&done));
+            }
+            current = Some(line.to_string());
+        } else if let Some(buffer) = current.as_mut() {
+            buffer.push_str(line);
+        }
+    }
+    if let Some(done) = current {
+        sections.push(normalize_section(&done));
+    }
+    sections
+}
+
+fn normalize_section(raw: &str) -> String {
+    let mut text = raw.trim_end_matches('\n').to_string();
+    text.push('\n');
+    text
+}
+
+fn section_method_name(section: &str) -> Option<&str> {
+    let rest = section.strip_prefix("body ")?;
+    let end = rest.find(" (")?;
+    Some(&rest[..end])
+}
+
+/// v0.1's method-file stem: `<init>` becomes `init`, `<clinit>` becomes
+/// `clinit`, everything else is unchanged.
+pub fn method_file_stem(name: &str) -> String {
+    name.trim_matches(|ch| ch == '<' || ch == '>').to_string()
+}

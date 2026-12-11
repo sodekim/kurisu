@@ -1,0 +1,29 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyArgs.A : demo.EnumBodyArgs
+      invoke special demo.EnumBodyArgs.<init>(java.lang.String, int, int) -> void  ty=demo.EnumBodyArgs  bci=10
+        new demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=0
+        const "A"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+        invoke static demo.EnumBodyArgs.seed() -> int  ty=int  bci=7
+    assign field static demo.EnumBodyArgs.B : demo.EnumBodyArgs
+      invoke special demo.EnumBodyArgs.1.<init>(java.lang.String, int, int) -> void  ty=demo.EnumBodyArgs.1  bci=28
+        new demo.EnumBodyArgs.1  ty=demo.EnumBodyArgs.1  bci=16
+        const "B"  ty=java.lang.String  bci=20
+        const 1  ty=int  bci=22
+        binop add  ty=int  bci=27
+          invoke static demo.EnumBodyArgs.seed() -> int  ty=int  bci=23
+          const 1  ty=int  bci=26
+    assign field static demo.EnumBodyArgs.C : demo.EnumBodyArgs
+      invoke special demo.EnumBodyArgs.2.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyArgs.2  bci=41
+        new demo.EnumBodyArgs.2  ty=demo.EnumBodyArgs.2  bci=34
+        const "C"  ty=java.lang.String  bci=38
+        const 2  ty=int  bci=40
+    decl x1.0 : demo.EnumBodyArgs[]
+      arrayinit demo.EnumBodyArgs[]  ty=demo.EnumBodyArgs[]  bci=48
+        fieldget static demo.EnumBodyArgs.A : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=53
+        fieldget static demo.EnumBodyArgs.B : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=59
+        fieldget static demo.EnumBodyArgs.C : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=65
+    assign field static demo.EnumBodyArgs.$VALUES : demo.EnumBodyArgs[]
+      local x1.0  ty=demo.EnumBodyArgs[]  bci=48
+    return

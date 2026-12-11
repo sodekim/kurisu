@@ -1,0 +1,19 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyEmpty.A : demo.EnumBodyEmpty
+      invoke special demo.EnumBodyEmpty.1.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyEmpty.1  bci=7
+        new demo.EnumBodyEmpty.1  ty=demo.EnumBodyEmpty.1  bci=0
+        const "A"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+    assign field static demo.EnumBodyEmpty.B : demo.EnumBodyEmpty
+      invoke special demo.EnumBodyEmpty.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyEmpty  bci=20
+        new demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=13
+        const "B"  ty=java.lang.String  bci=17
+        const 1  ty=int  bci=19
+    decl x1.0 : demo.EnumBodyEmpty[]
+      arrayinit demo.EnumBodyEmpty[]  ty=demo.EnumBodyEmpty[]  bci=27
+        fieldget static demo.EnumBodyEmpty.A : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=32
+        fieldget static demo.EnumBodyEmpty.B : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=38
+    assign field static demo.EnumBodyEmpty.$VALUES : demo.EnumBodyEmpty[]
+      local x1.0  ty=demo.EnumBodyEmpty[]  bci=27
+    return

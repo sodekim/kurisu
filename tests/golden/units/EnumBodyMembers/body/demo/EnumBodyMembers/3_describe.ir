@@ -1,0 +1,4 @@
+body describe () -> java.lang.String access=-
+  seq
+    return
+      const "two"  ty=java.lang.String  bci=0

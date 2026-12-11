@@ -1,0 +1,5 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.FoldStatic.base : int
+      const 5  ty=int  bci=0
+    return

@@ -1,0 +1,14 @@
+body run (int) -> int access=static
+  seq
+    decl x1.0 : java.lang.Runnable
+      invoke special demo.FoldStatic.1.<init>(int) -> void  ty=demo.FoldStatic.1  bci=5
+        new demo.FoldStatic.1  ty=demo.FoldStatic.1  bci=0
+        local x0.0  ty=int  bci=4
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=10
+        local x1.0  ty=java.lang.Runnable  bci=9
+    return
+      invoke virtual demo.FoldStatic.1Local.value() -> int  ty=int  bci=23
+        invoke special demo.FoldStatic.1Local.<init>(int) -> void  ty=demo.FoldStatic.1Local  bci=20
+          new demo.FoldStatic.1Local  ty=demo.FoldStatic.1Local  bci=15
+          local x0.0  ty=int  bci=19

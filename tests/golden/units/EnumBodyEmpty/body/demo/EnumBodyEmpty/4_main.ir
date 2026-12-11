@@ -1,0 +1,42 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x5.0 : boolean
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=9
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual demo.EnumBodyEmpty.rank() -> int  ty=int  bci=6
+          fieldget static demo.EnumBodyEmpty.A : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=12
+        invoke virtual demo.EnumBodyEmpty.rank() -> int  ty=int  bci=18
+          fieldget static demo.EnumBodyEmpty.B : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=15
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    decl x4.0 : java.lang.Class
+      invoke virtual java.lang.Object.getClass() -> java.lang.Class  ty=java.lang.Class  bci=30
+        fieldget static demo.EnumBodyEmpty.A : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=27
+    assign x5.0
+      binop eq  ty=boolean  bci=39
+        local x4.0  ty=java.lang.Class  bci=30
+        invoke virtual java.lang.Object.getClass() -> java.lang.Class  ty=java.lang.Class  bci=36
+          fieldget static demo.EnumBodyEmpty.B : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=33
+    expr
+      invoke virtual java.io.PrintStream.println(boolean) -> void  ty=void  bci=47
+        local x3.0  ty=java.io.PrintStream  bci=24
+        local x5.0  ty=boolean  bci=47
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=50
+    expr
+      invoke virtual java.io.PrintStream.println(boolean) -> void  ty=void  bci=67
+        local x6.0  ty=java.io.PrintStream  bci=50
+        invoke virtual java.lang.String.startsWith(java.lang.String) -> boolean  ty=boolean  bci=64
+          invoke virtual java.lang.Class.getName() -> java.lang.String  ty=java.lang.String  bci=59
+            invoke virtual java.lang.Object.getClass() -> java.lang.Class  ty=java.lang.Class  bci=56
+              fieldget static demo.EnumBodyEmpty.A : demo.EnumBodyEmpty  ty=demo.EnumBodyEmpty  bci=53
+          const "demo.EnumBodyEmpty"  ty=java.lang.String  bci=62
+    return

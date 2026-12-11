@@ -1,0 +1,21 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyStaticOwner.A : demo.EnumBodyStaticOwner
+      invoke special demo.EnumBodyStaticOwner.1.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStaticOwner.1  bci=7
+        new demo.EnumBodyStaticOwner.1  ty=demo.EnumBodyStaticOwner.1  bci=0
+        const "A"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+    assign field static demo.EnumBodyStaticOwner.B : demo.EnumBodyStaticOwner
+      invoke special demo.EnumBodyStaticOwner.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStaticOwner  bci=20
+        new demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=13
+        const "B"  ty=java.lang.String  bci=17
+        const 1  ty=int  bci=19
+    decl x1.0 : demo.EnumBodyStaticOwner[]
+      arrayinit demo.EnumBodyStaticOwner[]  ty=demo.EnumBodyStaticOwner[]  bci=27
+        fieldget static demo.EnumBodyStaticOwner.A : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=32
+        fieldget static demo.EnumBodyStaticOwner.B : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=38
+    assign field static demo.EnumBodyStaticOwner.$VALUES : demo.EnumBodyStaticOwner[]
+      local x1.0  ty=demo.EnumBodyStaticOwner[]  bci=27
+    assign field static demo.EnumBodyStaticOwner.counter : int
+      const 1  ty=int  bci=45
+    return

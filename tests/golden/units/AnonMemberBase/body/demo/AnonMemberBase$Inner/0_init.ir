@@ -1,0 +1,7 @@
+body <init> (demo.AnonMemberBase, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.AnonMemberBase.Inner.seed : int
+      local x0.0  ty=demo.AnonMemberBase.Inner  bci=9
+      local x2.0  ty=int  bci=10
+    return

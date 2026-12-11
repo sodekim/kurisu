@@ -1,0 +1,10 @@
+body <init> (demo.LocalInLambda, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.LocalInLambda.1InLambda.this$0 : demo.LocalInLambda
+      local x0.0  ty=demo.LocalInLambda.1InLambda  bci=0
+      local x1.0  ty=demo.LocalInLambda  bci=1
+    assign field virtual demo.LocalInLambda.1InLambda.val$q : int
+      local x0.0  ty=demo.LocalInLambda.1InLambda  bci=5
+      local x2.0  ty=int  bci=6
+    return

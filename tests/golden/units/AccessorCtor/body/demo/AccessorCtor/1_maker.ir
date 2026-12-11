@@ -1,0 +1,13 @@
+body maker () -> java.util.function.Supplier access=-
+  seq
+    return
+      lambda params=[]  ty=java.util.function.Supplier  bci=1
+        capture
+          local x0.0  ty=demo.AccessorCtor  bci=0
+        body
+          seq
+            return
+              invoke virtual demo.AccessorCtor.1Maker.value() -> int  ty=java.lang.Integer  bci=8
+                invoke special demo.AccessorCtor.1Maker.<init>(demo.AccessorCtor) -> void  ty=demo.AccessorCtor.1Maker  bci=5
+                  new demo.AccessorCtor.1Maker  ty=demo.AccessorCtor.1Maker  bci=0
+                  local x0.0  ty=demo.AccessorCtor  bci=4

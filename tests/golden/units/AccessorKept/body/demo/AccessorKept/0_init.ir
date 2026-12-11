@@ -1,0 +1,10 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.AccessorKept.secret : int
+      local x0.0  ty=demo.AccessorKept  bci=4
+      const 41  ty=int  bci=5
+    assign field virtual demo.AccessorKept.label : java.lang.String
+      local x0.0  ty=demo.AccessorKept  bci=10
+      const "s"  ty=java.lang.String  bci=11
+    return
