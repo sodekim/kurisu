@@ -2,7 +2,7 @@
 
 状态：已接受（v0.2 规划，2026-12-11）。本 ADR 落定 [map #41](https://github.com/sodekim/kurisu/issues/41) 的票 [#48](https://github.com/sodekim/kurisu/issues/48)，输入是研究 [#42](../research/classpool.md) §6.4/§8、[ADR 0011](./0011-nested-class-synthetic-members.md)（v0.1 的 `access$`/`$SwitchMap` 拒绝与 `prepare` 过滤）、[ADR 0014](./0014-input-unit-model.md)（输入单元）、[ADR 0015](./0015-output-unit-local-anon.md)（输出单元与形态阶梯）、[ADR 0016](./0016-classpool-read-contract.md)（类池与 `method_code`）、[ADR 0008](./0008-lambda-invokedynamic.md)（lambda）、[ADR 0009](./0009-exception-synchronized-twr.md)（TWR），以及 `temurin-8.0.504+1` 与 `temurin-25.0.5+8.0.LTS --release 8` 的实测。本文只定形状、口径与落点，不实现；产品代码不在本票范围。
 
-不重开：ADR 0014 的输入单元模型、ADR 0015 的输出单元与形态阶梯、ADR 0016 的类池四态与预算、Java 8 / major 52、不自动发现 JDK、单类输入在**未给 `-cp`** 时逐字节保持 v0.1。研究 #42 的结论「`$SwitchMap`/`access$` 必须读兄弟类方法体，只有元数据不够」是本文的前提。
+不重开：ADR 0014 的输入单元模型、ADR 0015 的输出单元与形态阶梯、ADR 0016 的类池四态与预算、Java 8 / major 52、不自动发现 JDK、单类输入在**未给 `-cp`** 时逐字节保持 v0.1（唯一例外见 [ADR 0023](./0023-inheritance-type-boundary.md) §2 的三元/phi 两支类型不同的形状）。研究 #42 的结论「`$SwitchMap`/`access$` 必须读兄弟类方法体，只有元数据不够」是本文的前提。
 
 v0.1 把 `access$NNN` 调用点与 `$SwitchMap` 引用一律判成方法级 `NestUnresolved`（ADR 0011 §5/§7），`$deserializeLambda$` 丢弃 + `SugarDiverged`（ADR 0008）。v0.2 有了类池与同单元兄弟类，这三类合成成员第一次可以在**保语义**与**可编译**之间选档，而不是只有拒绝。本文把「还原、保留、拒绝」三档钉死，并把 `prepare` 的合成方法过滤从按名字改成引用闭包。
 

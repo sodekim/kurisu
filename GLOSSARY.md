@@ -73,8 +73,12 @@ interned 的二进制类名（`pkg/Outer$Inner`），**也承载数组描述符*
 _Avoid_: 类名、类型引用
 
 **继承遍历 (Hierarchy Walk)**:
-沿 `super_class` 与 `interfaces` 逐层访问祖先类的过程；受节点上限与防环约束，缺失的祖先按未知处理。
+沿 `super_class` 与 `interfaces` 逐层访问祖先类的过程；受节点上限与防环约束，缺失的祖先按未知处理。它只服务**子类型判定**与**公共上界**，不用于成员重解析。
 _Avoid_: 继承链解析、类型层次搜索
+
+**子类型判定 (Subtype Verdict)**:
+对「一个类能否赋值给另一个类」的三值回答：`Yes`（可证）、`No`（完整遍历后可证不成立）、`Unknown`（祖先缺失、截断或成环）；只有 `Yes` 才允许省略 **cast**。
+_Avoid_: 类型检查、is-a 判断
 
 **VarTable**:
 方法作用域内局部变量版本的表，以 **LocalId** 为键。
@@ -99,6 +103,18 @@ _Avoid_: 变量折叠、槽位回收
 **目标类型**:
 使用点（实参、赋值、返回、数组元素、三元支）要求值满足的类型；**cast** 只在值不能隐式转换时朝它插入。
 _Avoid_: 期望类型、推断类型
+
+**合并点 (Merge Point)**:
+条件表达式或栈 phi 汇合的位置；它的类型取自合并临时量或被赋值局部的 **TypeVar**（`StackMapTable` 或声明证据），不取任何一支。
+_Avoid_: 汇合点、join
+
+**公共上界 (Common Supertype)**:
+**合并点**在合并类型为 `Object`/`Unknown` 时选出的、可证的极小公共祖先；候选必须**可打印**，否则保留合并类型。
+_Avoid_: LUB、最小上界
+
+**可打印类型 (Printable Type)**:
+能从当前输出包写出源码名的类型：public 顶层、同包顶层，或按 `enclosing` 链可访问的嵌套类型；用于过滤**公共上界**候选。
+_Avoid_: 可访问类型、可见类型
 
 ### lambda 与 invokedynamic
 
