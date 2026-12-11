@@ -19,7 +19,7 @@ use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::value::ValueArena;
 use crate::lambda;
 use crate::lift;
-use crate::model::{ClassFile, Ctx, MethodHandleRef, MethodInfo};
+use crate::model::{ClassFile, Ctx, MethodHandleRef, MethodInfo, NestPlan};
 use crate::nest;
 use crate::passes;
 use crate::structure;
@@ -32,6 +32,9 @@ pub use crate::passes::PassId;
 pub struct Options {
     pub budget: Budget,
     pub dump: Option<DumpRequest>,
+    /// Output root for a batch run (spec §7.2). `decompile_unit` requires it;
+    /// the single-class entry ignores it because the CLI owns `-o` there.
+    pub out: Option<PathBuf>,
     /// `-cp` in command-line order: resolution priority, never an output root
     /// (spec §3.3 correction 1, ADR 0014 §6).
     pub classpath: Vec<PathBuf>,
@@ -63,24 +66,7 @@ impl Output {
     /// class-level diagnostics (the CLI passes the input file stem); a
     /// diagnostic with its own subject (pool lookups) keeps that subject.
     pub fn diagnostic_lines(&self, class_name: &str) -> Vec<String> {
-        self.diags
-            .iter()
-            .map(|diag| {
-                if let Some(subject) = diag.render_subject() {
-                    return diag.render_line(subject);
-                }
-                let subject = match diag.method_index() {
-                    Some(index) => self
-                        .report
-                        .methods
-                        .get(index)
-                        .map(|method| format!("{}{}", method.name, method.desc))
-                        .unwrap_or_else(|| class_name.to_string()),
-                    None => class_name.to_string(),
-                };
-                diag.render_line(&subject)
-            })
-            .collect()
+        diagnostic_lines(&self.diags, &self.report, class_name)
     }
 
     /// 0 when every diagnostic is a warning, 4 when a method-level error
@@ -92,6 +78,33 @@ impl Output {
             0
         }
     }
+}
+
+/// Diagnostics rendered in contract line format (spec §7.4). Shared by the
+/// single-class and batch entries so both print the same shape; a diagnostic
+/// with its own subject (pool lookups, input entries) keeps that subject.
+pub(crate) fn diagnostic_lines(
+    diags: &[DiagError],
+    report: &Report,
+    class_name: &str,
+) -> Vec<String> {
+    diags
+        .iter()
+        .map(|diag| {
+            if let Some(subject) = diag.render_subject() {
+                return diag.render_line(subject);
+            }
+            let subject = match diag.method_index() {
+                Some(index) => report
+                    .methods
+                    .get(index)
+                    .map(|method| format!("{}{}", method.name, method.desc))
+                    .unwrap_or_else(|| class_name.to_string()),
+                None => class_name.to_string(),
+            };
+            diag.render_line(&subject)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +145,7 @@ pub struct Totals {
 }
 
 #[derive(Clone, Default)]
-struct MethodIr {
+pub(crate) struct MethodIr {
     cfg: Option<Cfg>,
     values: Option<ValueArena>,
     types: Option<TypeTable>,
@@ -164,15 +177,16 @@ pub(crate) fn open_pool(
     Ok(ClassPool::new(unit, classpath, opts.budget))
 }
 
-/// One output unit's pipeline. `class` is the complete classfile held by the
-/// driver; every other class goes through `pool` (ADR 0016 §2/§5).
-pub(crate) fn decompile_class(
+/// One class's method pipeline: everything up to `prepare` (ADR 0016 §2/§5).
+/// The batch layer runs it once per class of an output unit and assembles the
+/// declarations itself; the single-class path feeds it straight into
+/// `prepare`.
+pub(crate) fn decompile_methods(
     class: &ClassFile,
     opts: &Options,
-    pool: &ClassPool,
-) -> Result<Output, DiagError> {
-    let view = PoolView::new(class, pool);
-    let nest = nest::plan(class);
+    view: &PoolView,
+    nest: &NestPlan,
+) -> Result<MethodOutcome, DiagError> {
     let accessors = collect_accessors(class, &opts.budget);
     let count = class.methods.len();
     let mut bodies: Vec<Option<Body>> = vec![None; count];
@@ -207,10 +221,10 @@ pub(crate) fn decompile_class(
             Ok(mut lifted) => {
                 collect_stage_diags(index, lifted.diags.clone(), &mut collected);
                 if &*method.name == "<init>"
-                    && !is_object_ctor(&view, method)
+                    && !is_object_ctor(view, method)
                     && lifted.ctor_head.is_none()
                 {
-                    return Err(ctor_failure(&view));
+                    return Err(ctor_failure(view));
                 }
                 let cfg = lifted.cfg;
                 if let Err(error) = nest::lower(
@@ -219,14 +233,14 @@ pub(crate) fn decompile_class(
                     method,
                     &mut lifted.values,
                     &mut lifted.ctor_head,
-                    &nest,
+                    nest,
                     &accessors,
                 ) {
                     if error.code == DiagCode::CtorUnrepresentable {
                         return Err(error);
                     }
                     stub_method(
-                        &view,
+                        view,
                         method,
                         index,
                         error.stage,
@@ -261,7 +275,7 @@ pub(crate) fn decompile_class(
                             } = *failure;
                             collect_stage_diags(index, structure_diags, &mut collected);
                             stub_method(
-                                &view,
+                                view,
                                 method,
                                 index,
                                 error.stage,
@@ -286,7 +300,7 @@ pub(crate) fn decompile_class(
                 collect_stage_diags(index, structured.diags.clone(), &mut collected);
                 let mut decompiler = LambdaBodies {
                     class,
-                    ctx: &view,
+                    ctx: view,
                     budget: &opts.budget,
                     depth: 0,
                 };
@@ -294,7 +308,7 @@ pub(crate) fn decompile_class(
                     lambda::lower(&mut values, class, &opts.budget, 0, &mut decompiler)
                 {
                     stub_method(
-                        &view,
+                        view,
                         method,
                         index,
                         error.stage,
@@ -327,12 +341,12 @@ pub(crate) fn decompile_class(
                             &mut collected,
                         );
                         let (report, pass_diags, after_body) =
-                            passes::pipeline(&mut body, &view, dump_after);
+                            passes::pipeline(&mut body, view, dump_after);
                         merge_passes(&mut pass_report, &report);
                         collect_stage_diags(index, pass_diags, &mut collected);
                         collect_stage_diags(
                             index,
-                            types::fine(&mut body, &method.desc, &view),
+                            types::fine(&mut body, &method.desc, view),
                             &mut collected,
                         );
                         stats[index] = Some(structured.stats.clone());
@@ -353,7 +367,7 @@ pub(crate) fn decompile_class(
                             let head = lifted
                                 .ctor_head
                                 .as_ref()
-                                .ok_or_else(|| ctor_failure(&view))?;
+                                .ok_or_else(|| ctor_failure(view))?;
                             let mut body = convert::ctor_stub_from_values(
                                 head,
                                 &values,
@@ -361,13 +375,13 @@ pub(crate) fn decompile_class(
                                 &lifted.vars,
                             )
                             .map_err(ctor_stub_error)?;
-                            passes::name_stub(&mut body, &view);
+                            passes::name_stub(&mut body, view);
                             bodies[index] = Some(body);
                             stubs[index] = Some(error.code);
                             stats[index] = Some(StructureStats::default());
                         } else {
                             stub_method(
-                                &view,
+                                view,
                                 method,
                                 index,
                                 error.stage,
@@ -395,13 +409,10 @@ pub(crate) fn decompile_class(
                 }
             }
             Err(error) => {
-                if &*method.name == "<init>" && !is_object_ctor(&view, method) {
-                    let head = error
-                        .ctor_head
-                        .as_ref()
-                        .ok_or_else(|| ctor_failure(&view))?;
+                if &*method.name == "<init>" && !is_object_ctor(view, method) {
+                    let head = error.ctor_head.as_ref().ok_or_else(|| ctor_failure(view))?;
                     let body =
-                        convert::ctor_stub(head, is_enum_class(&view)).map_err(ctor_stub_error)?;
+                        convert::ctor_stub(head, is_enum_class(view)).map_err(ctor_stub_error)?;
                     bodies[index] = Some(body);
                     stubs[index] = Some(error.code);
                     stats[index] = Some(StructureStats::default());
@@ -432,13 +443,36 @@ pub(crate) fn decompile_class(
             ),
         ));
     }
-    let mut unit = emit::prepare(class, &nest, &bodies)?;
-    if let Some(input) = find_class_mut(&mut unit.root, class.this_class.as_str()) {
-        for method in &mut input.methods {
-            method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
-        }
-    }
+    Ok(MethodOutcome {
+        bodies,
+        stubs,
+        stats,
+        irs,
+        collected,
+        passes: pass_report,
+    })
+}
+
+/// The single-class entry: one classfile in, one `.java` (or dump) out.
+pub(crate) fn decompile_class(
+    class: &ClassFile,
+    opts: &Options,
+    pool: &ClassPool,
+) -> Result<Output, DiagError> {
+    let view = PoolView::new(class, pool);
+    let nest = nest::plan(class);
+    let outcome = decompile_methods(class, opts, &view, &nest)?;
+    let mut unit = emit::prepare(class, &nest, &outcome.bodies)?;
+    emit::apply_stubs(&mut unit, class, &outcome.stubs);
     inits::fold(&mut unit)?;
+    let MethodOutcome {
+        bodies: _,
+        stubs,
+        stats,
+        irs,
+        mut collected,
+        passes,
+    } = outcome;
 
     let artifact = match opts.dump {
         Some(request) => Artifact::Dump {
@@ -461,8 +495,8 @@ pub(crate) fn decompile_class(
         collected.push((diag.method_index().unwrap_or(usize::MAX), diag.clone()));
     }
 
-    let report = build_report(class, &stats, &stubs, pass_report);
-    let mut diags = sort_diags(collected);
+    let report = build_report(class, &stats, &stubs, passes);
+    let mut diags = sort_collected_diags(collected);
     // Pool diagnostics belong to this output unit: deduplicated by (code, name)
     // and rendered after the method/class diagnostics (ADR 0016 §9).
     diags.extend(view.diagnostics());
@@ -471,6 +505,16 @@ pub(crate) fn decompile_class(
         diags,
         report,
     })
+}
+
+/// Per-class state the batch layer keeps while it assembles one output unit.
+pub(crate) struct MethodOutcome {
+    pub(crate) bodies: Vec<Option<Body>>,
+    pub(crate) stubs: Vec<Option<DiagCode>>,
+    pub(crate) stats: Vec<Option<StructureStats>>,
+    pub(crate) irs: Vec<MethodIr>,
+    pub(crate) collected: Vec<(usize, DiagError)>,
+    pub(crate) passes: PassReport,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -694,22 +738,7 @@ fn collect_accessors(
     accessors
 }
 
-fn find_class_mut<'a>(
-    root: &'a mut crate::ir::unit::ClassDecl,
-    name: &str,
-) -> Option<&'a mut crate::ir::unit::ClassDecl> {
-    if root.name.as_str() == name {
-        return Some(root);
-    }
-    for inner in &mut root.inner {
-        if let Some(found) = find_class_mut(inner, name) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn build_report(
+pub(crate) fn build_report(
     class: &ClassFile,
     stats: &[Option<StructureStats>],
     stubs: &[Option<DiagCode>],
@@ -783,7 +812,7 @@ fn dump_text(kind: DumpKind, class: &ClassFile, irs: &[MethodIr]) -> String {
     text
 }
 
-fn sort_diags(mut diags: Vec<(usize, DiagError)>) -> Vec<DiagError> {
+pub(crate) fn sort_collected_diags(mut diags: Vec<(usize, DiagError)>) -> Vec<DiagError> {
     diags.sort_by(|left, right| {
         (
             left.1.method.unwrap_or(usize::MAX),

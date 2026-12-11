@@ -42,6 +42,10 @@ pub(crate) trait ClassSource {
 /// Container handle for an input unit: a directory root or an open jar.
 pub(crate) struct UnitBytes {
     root: UnitRoot,
+    /// Test-only counter proving that a read goes through this handle (the
+    /// batch driver takes the bytes read while enumerating instead).
+    #[cfg(test)]
+    reads: std::cell::Cell<usize>,
 }
 
 enum UnitRoot {
@@ -58,24 +62,37 @@ impl UnitBytes {
     pub(crate) fn open_dir(root: &Path) -> Self {
         Self {
             root: UnitRoot::Dir(root.to_path_buf()),
+            #[cfg(test)]
+            reads: std::cell::Cell::new(0),
         }
     }
 
     pub(crate) fn open_zip(archive: ZipArchive<BufReader<fs::File>>) -> Self {
         Self {
             root: UnitRoot::Zip(RefCell::new(archive)),
+            #[cfg(test)]
+            reads: std::cell::Cell::new(0),
         }
     }
 
     pub(crate) fn open_memory(location: String, bytes: Vec<u8>) -> Self {
         Self {
             root: UnitRoot::Memory { location, bytes },
+            #[cfg(test)]
+            reads: std::cell::Cell::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.get()
     }
 
     /// Read one enumerated entry by its unit location (`p/A.class`, `/`
     /// separated).
     pub(crate) fn read(&self, location: &str) -> SourceResult {
+        #[cfg(test)]
+        self.reads.set(self.reads.get() + 1);
         match &self.root {
             UnitRoot::Dir(root) => read_path(&root.join(location)),
             UnitRoot::Zip(archive) => {

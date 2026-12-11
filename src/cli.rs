@@ -1,21 +1,20 @@
 //! Command-line surface (spec §7).
 //!
-//! The CLI lives in the library so the binary target stays a thin `main` that
-//! only forwards `argv`: recognising directory/jar inputs and driving each
-//! candidate needs crate-internal input/pool types. `batch` (M1) replaces the
-//! transitional unit loop below and this module moves back behind a public
-//! `decompile_unit`.
+//! The binary target stays a thin `main` that forwards `argv`; the CLI itself
+//! lives here because routing an input needs the content sniffer. Directory and
+//! jar inputs go through [`crate::batch`]: it owns root selection, the write
+//! plan, the summary line and the `7 > 6 > 4 > 0` aggregation. Single class
+//! files keep the v0.1 path byte for byte.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
-use crate::classfile;
-use crate::diag::{DiagCode, DiagError, Stage};
+use crate::batch;
+use crate::diag::DiagCode;
 use crate::drive::{self, Artifact, DumpKind, DumpRequest, Options, PassId};
-use crate::input::{self, sniff, CandidateState, ClassSource, InputKind};
+use crate::input::{sniff, InputKind};
 
 const HELP: &str = "Usage: kurisu [OPTIONS] <INPUT>
 
@@ -87,7 +86,7 @@ pub fn run(arguments: Vec<String>) -> u8 {
                 usage_error("--out is required for a directory or jar input");
                 return 2;
             }
-            run_unit(&cli, kind)
+            run_batch(&cli)
         }
     }
 }
@@ -168,128 +167,29 @@ fn run_single_class(cli: &Cli) -> u8 {
     }
 }
 
-/// Transitional unit driver (M0 only, not a public promise): every candidate is
-/// pushed through the v0.1 single-class pipeline with the unit as the first
-/// class source. Member/local/anonymous classes are not candidates yet, the
-/// output tree is not promised to recompile as a whole, and the exit code is the
-/// worst per-candidate result (5 > 4 > 0) until `batch` lands in M1.
-fn run_unit(cli: &Cli, kind: InputKind) -> u8 {
-    let Some(out) = cli.out.clone() else {
-        return 2;
-    };
-    let unit = match input::InputUnit::build(&cli.input, kind) {
-        Ok(unit) => unit,
-        Err(error) => {
-            eprintln!("{}", error.render_line(&file_basename(&cli.input)));
-            return 3;
-        }
-    };
-    for diag in unit.unit_diagnostics() {
-        eprintln!("{}", diag.render());
-    }
-    if let Err(message) = preflight_output_root(&out) {
-        eprintln!("kurisu: {message}");
-        return 3;
-    }
-
+/// Directory/jar input: one batch run, one summary line, no stdout (spec §7.2).
+fn run_batch(cli: &Cli) -> u8 {
     let mut options = Options::default();
     if let Some(limit) = cli.struct_limit {
         options.budget.max_struct_depth = limit;
     }
+    options.out = cli.out.clone();
     options.classpath = cli.classpath.clone();
-    let source: Rc<dyn ClassSource> = Rc::new(unit.source());
-    let pool = match drive::open_pool(&options, Some(source)) {
-        Ok(pool) => pool,
+    match batch::run(&cli.input, &options) {
+        Ok(run) => {
+            for line in &run.diags {
+                eprintln!("{line}");
+            }
+            eprintln!("kurisu: summary: {}", run.output.summary);
+            run.output.exit_code()
+        }
         Err(error) => {
+            // Unit-level failures (input, `-cp`, output-root preflight) stop
+            // before processing: no tree, no summary (ADR 0017 §1).
             eprintln!("{}", error.render_line(&file_basename(&cli.input)));
-            return 3;
+            3
         }
-    };
-
-    let mut worst = 0u8;
-    for candidate in unit.candidates() {
-        for diag in &candidate.diags {
-            eprintln!("{}", diag.render());
-        }
-        if candidate.state != CandidateState::Ready {
-            // Duplicates were dropped at enumeration; every other non-ready
-            // candidate has no output and counts as a failed class.
-            if candidate.state != CandidateState::Duplicate {
-                worst = worst.max(5);
-            }
-            continue;
-        }
-        let Some(class) = candidate.class.clone() else {
-            worst = worst.max(5);
-            continue;
-        };
-        let bytes = match unit.bytes_of(&candidate.location) {
-            input::SourceResult::Hit(bytes) => bytes,
-            other => {
-                let reason = match other {
-                    input::SourceResult::Miss => "entry disappeared after enumeration",
-                    _ => "entry could not be read",
-                };
-                eprintln!(
-                    "{}",
-                    DiagError::new(Stage::Input, DiagCode::EntryUnreadable, reason)
-                        .render_line(class.as_str())
-                );
-                worst = worst.max(5);
-                continue;
-            }
-        };
-        let class_file = match classfile::parse(&bytes) {
-            Ok(class_file) => class_file,
-            Err(error) => {
-                eprintln!("{}", error.render_line(class.as_str()));
-                worst = worst.max(5);
-                continue;
-            }
-        };
-        let output = match drive::decompile_class(&class_file, &options, &pool) {
-            Ok(output) => output,
-            Err(error) => {
-                eprintln!("{}", error.render_line(class.as_str()));
-                worst = worst.max(5);
-                continue;
-            }
-        };
-        for line in output.diagnostic_lines(class.as_str()) {
-            eprintln!("{line}");
-        }
-        match &output.artifact {
-            Artifact::Source {
-                text,
-                file_name,
-                package,
-            } => {
-                if let Err(error) = write_source(&out, package.as_deref(), file_name, text) {
-                    // M0 has no exit 7 yet; a write failure stops the batch the
-                    // way the v0.1 single-class writer does.
-                    eprintln!(
-                        "kurisu: cannot write {}: {}",
-                        display(&error.path),
-                        error.source
-                    );
-                    return 3;
-                }
-            }
-            Artifact::Dump { .. } => {}
-        }
-        worst = worst.max(output.exit_code());
     }
-    worst
-}
-
-fn preflight_output_root(out: &Path) -> Result<(), String> {
-    if let Err(error) = fs::create_dir_all(out) {
-        return Err(format!("cannot create {}: {error}", display(out)));
-    }
-    if !out.is_dir() {
-        return Err(format!("{} is not a directory", display(out)));
-    }
-    Ok(())
 }
 
 enum Parsed {
