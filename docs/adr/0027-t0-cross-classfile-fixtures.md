@@ -134,7 +134,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **汇总**：T0 断言 stderr 末行是 summary、键名与顺序固定；字段取值由 `summary` 字段声明时精确比较，缺省时只断言形状。原因是计数值取决于尚未存在的 fixture 组成与 v0.2 实现（例如匿名类编号、折叠后 `files` 与 `candidates` 的差），本票不写死猜测值；实现票首跑后填入，属于评审项。
 - 单文件 v0.1 case 的断言完全不变：仍是 `stdout` 文本、`code` 命中、exit 4/5 的旧口径，不引入 `B|`。
 
-### 6 矩阵：19 个正例 + 18 个负例
+### 6 矩阵：19 个正例 + 19 个负例
 
 **正例（exit 0/4）**：
 
@@ -182,6 +182,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | N16 | DirNoOut | `out = false` | 2 | 目录输入缺 `-o` |
 | N17 | DirDump | `-o` + `--dump=body` | 2 | 批次与 dump 互斥 |
 | N18 | CpNoValue | `-cp` 缺值 | 2 | 用法错误 |
+| N19 | EnumBodyUnhosted | `omit` 宿主 enum，只留常量体 | 6 | 每个 body 一条 `error[EnumConstantBodyUnhosted]`；`constant_body_host` 仍然认出它是 body，不是 `LocalClassUnhosted`（ADR 0021 §6） |
 
 刻意不做的构造型负例：`AccessorUnresolved`（要非 javac 的访问器形状）、`StandaloneIllegal`（要非法基类）、`EnumConstantHostUnsupported`（ADR 0021 已取代该形态）。`EnumSwitchUnresolved` 原先在此列，M4 收口补成 P19：它不需要摘 holder，只要 enum 本身走降级形态（用户静态初始化器即可），所以构造并不脆弱。
 
@@ -213,9 +214,9 @@ ADR 0017 §7 的码表只收了它自己引入的批次码；ADR 0015 §9 / ADR 
 
 ## 后果
 
-- 新增 `tests/fixtures/units/<Unit>/{src,lib,unit.toml}` 的跨 classfile 单元（P1–P18、N2/N7/N9–N14 所需的最小 unit；P5/P8/P12 的 `src` 可复用同一批宿主形状）、`tests/fixtures/probes/<Unit>.java`、`tests/support/units.rs`、`tests/t0_units.rs`。
-- `tests/fixtures/manifest.toml` 升 `schema = 2` 并落下 36 条 `[[unit]]` 声明（结构、退出码、`outputs`、诊断多重集、变更全部就位）；`tests/t0.rs` 的 schema 断言同步为 2。**`summary` 字段与 fixture 源码/期望文件暂缺**：前者依赖真实计数，后者依赖实现票按本文矩阵编写；缺 `summary` 时只断言 summary 行的形状。
-- 这 36 条声明在实现票落地前是「声明先行」的：`unit`/`stdout`/`identity` 指向的路径尚不存在，旧 harness 不读它们，所以不会误跑；实现票的第一件事是让全部路径可物化并把 `summary` 填齐。
+- 新增 `tests/fixtures/units/<Unit>/{src,lib,unit.toml}` 的跨 classfile 单元（P1–P19、N2/N7/N9–N14/N19 所需的最小 unit；P5/P8/P12 的 `src` 可复用同一批宿主形状）、`tests/fixtures/probes/<Unit>.java`、`tests/support/units.rs`、`tests/t0_units.rs`。
+- `tests/fixtures/manifest.toml` 升 `schema = 2` 并落下 38 条 `[[unit]]` 声明（结构、退出码、`outputs`、诊断多重集、变更全部就位）；`tests/t0.rs` 的 schema 断言同步为 2。**`summary` 字段与 fixture 源码/期望文件暂缺**：前者依赖真实计数，后者依赖实现票按本文矩阵编写；缺 `summary` 时只断言 summary 行的形状。
+- 这 38 条声明在实现票落地前是「声明先行」的：`unit`/`stdout`/`identity` 指向的路径尚不存在，旧 harness 不读它们，所以不会误跑；实现票的第一件事是让全部路径可物化并把 `summary` 填齐。
 - [#54](https://github.com/sodekim/kurisu/issues/54) 把本文的矩阵、声明面与语义门并进 v0.2 规格 §9.2 的替换文本；v0.1 的 §9.2 只描述单类 T0，不再改。
 - 产品代码不变；T0 的门失败一律归验证层，不新增产品退出码或诊断。
 - 实现票需要两个可测面：批次入口能返回逐类结果（供结构化诊断单测），以及写出计划（供 §8 的平台不变量）。两者 ADR 0017/0024 已要求，本文不重复定形状。

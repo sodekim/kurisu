@@ -57,6 +57,26 @@ fn render_class(
     diags: &mut Vec<DiagError>,
     captures: Option<&CaptureMap<'_>>,
 ) -> Result<(), DiagError> {
+    // `emit` walks the whole declaration tree; every diagnostic and every
+    // class-level refusal names the declaration it came from so the batch
+    // layer can route it to that candidate (spec §7.2). A nested class tags
+    // its own diagnostics first, so the outer call never overwrites it.
+    let start = diags.len();
+    let result = render_class_inner(class, table, indent, lines, diags, captures);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn render_class_inner(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    lines: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<(), DiagError> {
     if class.flags.contains(AccessFlags::MODULE) {
         return Err(DiagError::new(
             Stage::Emit,
@@ -336,6 +356,22 @@ fn render_enum_constants(
 /// instance initializer block, methods, member classes. No header, no
 /// constructor (ADR 0021 §2).
 fn render_constant_body_members(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    diags: &mut Vec<DiagError>,
+) -> Result<Vec<Vec<String>>, DiagError> {
+    // A constant body has no `render_class` call of its own: tag its
+    // diagnostics here, the same single-source rule as a rendered class.
+    let start = diags.len();
+    let result = render_constant_body_members_inner(class, table, indent, diags);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn render_constant_body_members_inner(
     class: &ClassDecl,
     table: &NameTable,
     indent: usize,

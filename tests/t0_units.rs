@@ -27,7 +27,7 @@ use serde::Deserialize;
 mod support;
 use support::units::{self, materialize_mutated, Mutation, Unit, Variant};
 
-/// The 19 positive + 18 negative rows of ADR 0027 §6, in declaration order.
+/// The 19 positive + 19 negative rows of ADR 0027 §6, in declaration order.
 const MATRIX: &[&str] = &[
     // Positive (exit 0/4).
     "FoldLocal",
@@ -60,6 +60,7 @@ const MATRIX: &[&str] = &[
     "OnlyHolder",
     "MissingHostMember",
     "MissingHostLocal",
+    "EnumBodyUnhosted",
     "Version53",
     "Truncated",
     "Cascade",

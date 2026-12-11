@@ -752,6 +752,19 @@ diagnostics = ["error[LocalClassUnhosted]"]
 [unit.mutate]
 omit = ["p/FoldLocal.class"]
 
+# ADR 0021 §6 (f): only the constant bodies are in the unit. `constant_body_host`
+# still identifies them structurally, so they are `EnumConstantBodyUnhosted`,
+# never `LocalClassUnhosted` (ADR 0027 N19).
+[[unit]]
+name = "EnumBodyUnhosted"
+unit = "units/EnumBody"
+exit = 6
+summary = "candidates=2 files=0 failed=2 skipped=0 placeholders=0 degraded=0"
+outputs = []
+diagnostics = ["error[EnumConstantBodyUnhosted]", "error[EnumConstantBodyUnhosted]"]
+[unit.mutate]
+omit = ["demo/EnumBody.class"]
+
 [[unit]]
 name = "Version53"
 unit = "units/Version53"

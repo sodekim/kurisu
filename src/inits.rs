@@ -21,6 +21,18 @@ pub(crate) fn fold(unit: &mut Unit) -> Result<(), DiagError> {
 }
 
 fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    // `inits` walks the whole declaration tree; every diagnostic and every
+    // class-level refusal names the declaration it came from so the batch
+    // layer can route it to that candidate (spec §7.2).
+    let start = diags.len();
+    let result = fold_class_inner(class, diags);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn fold_class_inner(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
     for inner in &mut class.inner {
         fold_class(inner, diags)?;
     }

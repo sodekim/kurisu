@@ -615,6 +615,37 @@ fn prepare_input_class(
     referenced: &BTreeSet<(String, String)>,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
+    // Every diagnostic `prepare` records for this class belongs to it, and so
+    // does a class-level refusal: the batch layer routes both by owner
+    // (spec §7.2).
+    let start = diags.len();
+    let result = prepare_input_class_inner(
+        class,
+        nest,
+        bodies,
+        synth,
+        enum_mode,
+        static_writes,
+        referenced,
+        diags,
+    );
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.this_class.clone());
+    }
+    result.map_err(|error| error.for_class(class.this_class.clone()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_input_class_inner(
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+    synth: &SyntheticPlan,
+    enum_mode: EnumMode,
+    static_writes: &BTreeSet<(String, String)>,
+    referenced: &BTreeSet<(String, String)>,
+    diags: &mut Vec<DiagError>,
+) -> Result<ClassDecl, DiagError> {
     let outer_name = nest.outer_level().map(|level| format!("this${level}"));
     let mut fields = Vec::new();
     for field in &class.fields {

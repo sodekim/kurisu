@@ -695,7 +695,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 | 层 | v0.2 范围 | 何时跑 | 门 |
 | --- | --- | --- | --- |
-| **T0** | v0.1 的 47 条单类 case 原样 + 37 条跨 classfile 单元 case（19 正例 / 18 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
+| **T0** | v0.1 的 47 条单类 case 原样 + 38 条跨 classfile 单元 case（19 正例 / 19 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
 | **T1** | v0.1 单类 golden 原样 + `tests/golden/units/<Unit>/{out,body}` | CI，硬门 | 三形态逐字节一致、库双跑一致、有序写出列表一致、字节一致 |
 | **T2** | 10 个自足输入单元（5 jar + 5 边缘变体） | 本地/发布前 | 单元级恒等式、`failed`/`class_failures` ≤、三条率 ≤、无 panic、单元双跑一致 |
 | **T3** | 抽样对比 CFR/Procyon/Vineflower | 手动/发布前 | 只出报告，不设门 |
@@ -879,12 +879,12 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 ### M4 验证齐套
 
-交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 37 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
+交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 38 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
 
 验收：
 
 - T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；**有序**写出列表一致（集合相等不算）。
-- T0：37 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
+- T0：38 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
 - 平台不变量：目标 `.java` 符号链接/junction 拒绝写入、同 run 大小写/Unicode NFC/NFD 归一冲突 → `WriteFailed` 且保留先写者（单测，不进 T0）；归一逻辑可注入，所以 Linux CI 能跑同一条件。
 - 所有 `summary` 取值由首跑填入并人工评审（评审记录进提交说明）。
 
@@ -1001,7 +1001,7 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 | [#50](https://github.com/sodekim/kurisu/issues/50) 继承链边界 | 只服务 cast 省略与公共上界；三值；合并点证据序；可打印性 | 0023 | `hierarchy` + `types` | M3 |
 | [#51](https://github.com/sodekim/kurisu/issues/51) T2 单元 baseline | 一 corpus 一单元；schema 2；四层 ratchet；侧车与翻转；单元看门狗 | 0026 | `tests/t2.rs` + `corpus` | M5 |
 | [#52](https://github.com/sodekim/kurisu/issues/52) T1 单元 golden | `out/` + `body/`；三形态；双跑；写入计划；库级按单元入口 | 0024 | `tests/golden_units.rs` + `tests/support/units.rs` | M4 |
-| [#53](https://github.com/sodekim/kurisu/issues/53) T0 跨 classfile 矩阵 | `schema = 2` + `[[unit]]`；按退出码分档的门；病态输入由 javac 产物派生；18+18 | 0027 | `tests/t0_units.rs` + `manifest.toml` | M4 |
+| [#53](https://github.com/sodekim/kurisu/issues/53) T0 跨 classfile 矩阵 | `schema = 2` + `[[unit]]`；按退出码分档的门；病态输入由 javac 产物派生；19+19 | 0027 | `tests/t0_units.rs` + `manifest.toml` | M4 |
 | [#54](https://github.com/sodekim/kurisu/issues/54) 规格与里程碑 | 本文件 | — | `docs/spec` | — |
 | [#55](https://github.com/sodekim/kurisu/issues/55) 原型：内联回宿主 | 15 宿主/16 嵌套类全内联、16 捕获折叠、重编译 trace 一致；边界清单 | 0015 | `passes/local_class` | M1 |
 | [#56](https://github.com/sodekim/kurisu/issues/56) 原型：jar 输入整树重编译 | 整树单次编译是硬要求；回退类原名可行；`-cp` 与身份偏差的实测 | 0015/0019/0022 | `batch/write` + `tests/support` | M1/M4 |

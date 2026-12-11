@@ -143,17 +143,29 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
     // anonymous class (ADR 0021 §4). The decision needs the host's `<clinit>`,
     // so it happens once every classfile is parsed.
     let mut body_host: BTreeMap<ClassRef, ClassRef> = BTreeMap::new();
+    // A body whose host is not in the unit at all: absent, only reachable from
+    // `-cp`, a duplicate entry, or a classfile that did not parse. The
+    // structural predicate already says the class can only be a constant body,
+    // so it must not fall through to the local/anonymous ladder and report
+    // `LocalClassUnhosted` (ADR 0021 §6, ADR 0027 N19).
+    let mut unhosted_body: BTreeMap<ClassRef, ClassRef> = BTreeMap::new();
     for (class, parsed) in &full {
         let Some(host) = enum_body::constant_body_host(parsed) else {
             continue;
         };
-        let Some(host_class) = full.get(&host) else {
-            continue;
-        };
-        if host_class.access.contains(AccessFlags::ENUM)
-            && enum_body::host_constructs(host_class, class)
-        {
-            body_host.insert(class.clone(), host);
+        match full.get(&host) {
+            Some(host_class) => {
+                if host_class.access.contains(AccessFlags::ENUM)
+                    && enum_body::host_constructs(host_class, class)
+                {
+                    body_host.insert(class.clone(), host);
+                }
+                // Host present but not constructing this class: an ordinary
+                // anonymous class that extends its enclosing class, not a body.
+            }
+            None => {
+                unhosted_body.insert(class.clone(), host);
+            }
         }
     }
     // Hosts of a classified body are promoted; the rest of the enum set stays
@@ -172,7 +184,7 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
             if marker_holders.contains(class) {
                 Shape::Holder
             } else {
-                match body_host.get(class) {
+                match body_host.get(class).or_else(|| unhosted_body.get(class)) {
                     Some(host) => Shape::EnumBody(host.clone()),
                     None => classify(parsed),
                 }

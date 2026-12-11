@@ -262,6 +262,384 @@ fn a_written_class_with_a_placeholder_exits_4() {
     assert!(!summary.contains("placeholders=0"), "{summary}");
 }
 
+/// ADR 0017 §1/§2, spec §7.2: `inits` decides on the declaration after the
+/// local class's report was built. The placeholder must reach that candidate,
+/// not the host: `summary.placeholders`, exit 4 and the `error[Unrepresentable]`
+/// line all follow the declaration's owner.
+#[test]
+fn a_late_placeholder_in_an_inlined_local_reaches_its_candidate() {
+    let work = work_dir("late-local");
+    let classes = compile(
+        &work,
+        &[(
+            "demo/FinalBranch.java",
+            r#"package demo;
+
+public class FinalBranch {
+    int run() {
+        class Local {
+            final int x;
+
+            Local(boolean b) {
+                if (b) {
+                    x = 1;
+                } else {
+                    x = 2;
+                }
+            }
+
+            int get() {
+                return x;
+            }
+        }
+        return new Local(true).get() + new Local(false).get();
+    }
+}
+"#,
+        )],
+    );
+    let out = work.join("out");
+    let options = Options {
+        out: Some(out.clone()),
+        ..Options::default()
+    };
+    let batch = decompile_unit(&classes, &options).expect("batch run");
+    assert_eq!(batch.exit_code(), 4, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 1, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+
+    let report_of = |class: &str| {
+        batch
+            .candidates
+            .iter()
+            .find(|candidate| candidate.class == class)
+            .unwrap_or_else(|| panic!("{class} is a candidate"))
+            .report
+            .as_ref()
+            .unwrap_or_else(|| panic!("{class} was written"))
+            .totals
+            .placeholders
+    };
+    // The local class owns the placeholder; the host does not inherit it.
+    assert_eq!(report_of("demo/FinalBranch"), 0);
+    assert_eq!(report_of("demo/FinalBranch$1Local"), 1);
+
+    let text = fs::read_to_string(out.join("demo/FinalBranch.java")).expect("host file");
+    assert!(
+        text.contains("throw new UnsupportedOperationException(\"kurisu: Unrepresentable\")"),
+        "the local constructor body is the placeholder:\n{text}"
+    );
+
+    // The CLI line names the local class's constructor descriptor, and the
+    // summary is the same count the library reports.
+    let output = run(&[&classes.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 4);
+    let stderr = stderr(&output);
+    assert_eq!(
+        stderr.matches("error[Unrepresentable]").count(),
+        1,
+        "one root-cause line:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("<init>(Ldemo/FinalBranch;Z)V"),
+        "the line must name the local class's constructor:\n{stderr}"
+    );
+    assert_eq!(
+        summary_line(&stderr).trim(),
+        "kurisu: summary: candidates=2 files=1 failed=0 skipped=0 placeholders=1 degraded=0"
+    );
+}
+
+/// ADR 0021 §6, spec §7.2: a member of a constant body is its own candidate,
+/// folded into the body (`enum_constants[*].body.inner`). A late `inits`
+/// refusal must reach that member's report — the root must not borrow it.
+#[test]
+fn a_late_placeholder_in_a_constant_body_member_reaches_its_candidate() {
+    let work = work_dir("late-body-member");
+    let classes = compile(
+        &work,
+        &[(
+            "demo/BodyFinal.java",
+            r#"package demo;
+
+public enum BodyFinal {
+    A {
+        class Helper {
+            final int x;
+
+            Helper(boolean b) {
+                if (b) {
+                    x = 1;
+                } else {
+                    x = 2;
+                }
+            }
+
+            int get() {
+                return x;
+            }
+        }
+
+        @Override
+        int value() {
+            return new Helper(true).get();
+        }
+    },
+    B;
+
+    int value() {
+        return 0;
+    }
+}
+"#,
+        )],
+    );
+    let out = work.join("out");
+    let options = Options {
+        out: Some(out.clone()),
+        ..Options::default()
+    };
+    let batch = decompile_unit(&classes, &options).expect("batch run");
+    assert_eq!(batch.exit_code(), 4, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 1, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+
+    let report_of = |class: &str| {
+        batch
+            .candidates
+            .iter()
+            .find(|candidate| candidate.class == class)
+            .unwrap_or_else(|| panic!("{class} is a candidate"))
+            .report
+            .as_ref()
+            .unwrap_or_else(|| panic!("{class} was written"))
+            .totals
+            .placeholders
+    };
+    assert_eq!(report_of("demo/BodyFinal"), 0);
+    assert_eq!(report_of("demo/BodyFinal$1"), 0);
+    assert_eq!(report_of("demo/BodyFinal$1$Helper"), 1);
+
+    let text = fs::read_to_string(out.join("demo/BodyFinal.java")).expect("host file");
+    assert!(
+        text.contains("class Helper"),
+        "the body member is written inside the constant body:\n{text}"
+    );
+    assert!(
+        text.contains("throw new UnsupportedOperationException(\"kurisu: Unrepresentable\")"),
+        "the helper constructor body is the placeholder:\n{text}"
+    );
+
+    let output = run(&[&classes.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 4);
+    let stderr = stderr(&output);
+    assert_eq!(
+        stderr.matches("error[Unrepresentable]").count(),
+        1,
+        "one root-cause line:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("<init>(Ldemo/BodyFinal$1;Z)V"),
+        "the line must name the body member's constructor:\n{stderr}"
+    );
+    assert_eq!(
+        summary_line(&stderr).trim(),
+        "kurisu: summary: candidates=3 files=1 failed=0 skipped=0 placeholders=1 degraded=0"
+    );
+}
+
+/// A standalone fallback runs `inits`/`emit` on its own `Unit`. Those
+/// diagnostics used to be dropped, so a late refusal turned exit 4 into exit 0
+/// and the candidate's report said `placeholders=0` (spec §7.2).
+#[test]
+fn a_late_placeholder_in_a_standalone_fallback_reaches_its_candidate() {
+    let work = work_dir("late-standalone");
+    let classes = compile(
+        &work,
+        &[(
+            "demo/LambdaStandalone.java",
+            r#"package demo;
+
+public class LambdaStandalone {
+    Runnable run(boolean flag) {
+        return () -> {
+            class Local {
+                final int x;
+
+                Local(boolean b) {
+                    if (b) {
+                        x = 1;
+                    } else {
+                        x = 2;
+                    }
+                }
+
+                int get() {
+                    return x;
+                }
+            }
+            System.out.println(new Local(flag).get());
+        };
+    }
+}
+"#,
+        )],
+    );
+    let out = work.join("out");
+    let options = Options {
+        out: Some(out.clone()),
+        ..Options::default()
+    };
+    let batch = decompile_unit(&classes, &options).expect("batch run");
+    assert_eq!(batch.exit_code(), 4, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 1, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+
+    let local = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/LambdaStandalone$1Local")
+        .expect("the local class is a candidate");
+    assert_eq!(local.verdict, UnitVerdict::Output);
+    assert_eq!(
+        local
+            .report
+            .as_ref()
+            .expect("the fallback was written")
+            .totals
+            .placeholders,
+        1
+    );
+    let root = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/LambdaStandalone")
+        .expect("the host is a candidate");
+    assert_eq!(
+        root.report
+            .as_ref()
+            .expect("the host was written")
+            .totals
+            .placeholders,
+        0
+    );
+    assert!(
+        out.join("demo/LambdaStandalone$1Local.java").is_file(),
+        "the fallback class keeps its own file"
+    );
+
+    let output = run(&[&classes.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 4);
+    let stderr = stderr(&output);
+    assert!(stderr.contains("warn[LocalClassInLambda]"), "{stderr}");
+    assert!(stderr.contains("error[Unrepresentable]"), "{stderr}");
+    assert!(stderr.contains("final field x"), "{stderr}");
+}
+
+/// ADR 0021 §6 (f): a body whose host enum is not a usable class of the unit
+/// is `EnumConstantBodyUnhosted`, never `LocalClassUnhosted`. The three host
+/// shapes are absent, `-cp`-only and unreadable.
+#[test]
+fn a_constant_body_without_a_usable_host_is_unhosted() {
+    let work = work_dir("unhosted-body");
+    let classes = compile(
+        &work,
+        &[(
+            "demo/BodyFinal.java",
+            r#"package demo;
+
+public enum BodyFinal {
+    A {
+        @Override
+        int value() {
+            return 1;
+        }
+    },
+    B;
+
+    int value() {
+        return 0;
+    }
+}
+"#,
+        )],
+    );
+    // Only the constant body's classfile: no host enum in the unit.
+    let only_body = work.join("only-body/demo");
+    fs::create_dir_all(&only_body).expect("only-body dir");
+    fs::copy(
+        classes.join("demo/BodyFinal$1.class"),
+        only_body.join("BodyFinal$1.class"),
+    )
+    .expect("copy body class");
+    let body_dir = work.join("only-body");
+    let out = work.join("out-absent");
+    let output = run(&[&body_dir.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_unhosted_stderr(&output);
+
+    // The host is reachable, but only through `-cp`: it is not in the unit.
+    let out = work.join("out-cp");
+    let output = run(&[
+        &body_dir.to_string_lossy(),
+        "-o",
+        &out.to_string_lossy(),
+        "-cp",
+        &classes.to_string_lossy(),
+    ]);
+    assert_exit(&output, 6);
+    assert_unhosted_stderr(&output);
+
+    // The host is in the unit but its classfile is unreadable.
+    let broken = work.join("broken-host/demo");
+    fs::create_dir_all(&broken).expect("broken dir");
+    fs::copy(
+        classes.join("demo/BodyFinal$1.class"),
+        broken.join("BodyFinal$1.class"),
+    )
+    .expect("copy body class");
+    let mut bytes = fs::read(classes.join("demo/BodyFinal.class")).expect("read host");
+    bytes.truncate(64);
+    fs::write(broken.join("BodyFinal.class"), bytes).expect("write broken host");
+    let broken_dir = work.join("broken-host");
+    let out = work.join("out-broken");
+    let output = run(&[&broken_dir.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 6);
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("error[EnumConstantBodyUnhosted]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("is not a usable class of the input unit"),
+        "the message must not claim the host is absent or writable:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("error[LocalClassUnhosted]"),
+        "a constant body is never a local class:\n{stderr}"
+    );
+}
+
+fn assert_unhosted_stderr(output: &Output) {
+    assert_exit(output, 6);
+    let stderr = stderr(output);
+    assert!(
+        stderr.contains("error[EnumConstantBodyUnhosted]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("is not a usable class of the input unit"),
+        "the host enum is absent, so the message must say so:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("error[LocalClassUnhosted]"),
+        "a constant body is never a local class:\n{stderr}"
+    );
+    assert_eq!(
+        summary_line(&stderr).trim(),
+        "kurisu: summary: candidates=1 files=0 failed=1 skipped=0 placeholders=0 degraded=0"
+    );
+}
+
 #[test]
 fn a_version_53_candidate_exits_6() {
     let work = work_dir("version-53");

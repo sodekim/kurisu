@@ -678,7 +678,12 @@ fn is_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric())
 }
 
-fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
+/// The declaration a candidate's output unit holds, anywhere in the tree:
+/// folded members (`inner`), enum constant bodies, local classes in any method
+/// body, `initializer` and `static_init`, and anonymous classes held by
+/// `NewAnon` expressions. `batch` reuses it to sync a late placeholder from
+/// the declaration back into the candidate's report (spec §7.2).
+pub(crate) fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
     if root.name.as_str() == name {
         return Some(root);
     }
@@ -707,6 +712,11 @@ fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
         }
     }
     if let Some(init) = &root.initializer {
+        if let Some(found) = find_class_in_stmt(&init.root, name) {
+            return Some(found);
+        }
+    }
+    if let Some(init) = &root.static_init {
         if let Some(found) = find_class_in_stmt(&init.root, name) {
             return Some(found);
         }
@@ -765,48 +775,51 @@ fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut Cla
             return Some(found);
         }
     }
+    if let Some(init) = &mut root.static_init {
+        if let Some(found) = find_class_mut_in_stmt(&mut init.root, name) {
+            return Some(found);
+        }
+    }
     None
 }
 
+/// A local class can sit in any statement slot (`if`, loop, `switch`, `try`,
+/// a labeled block), so this walks every child statement, not just `Seq`/`If`.
 fn find_class_in_stmt<'a>(stmt: &'a Stmt, name: &str) -> Option<&'a ClassDecl> {
-    match stmt {
-        Stmt::LocalClass(class) => {
-            if class.name.as_str() == name {
-                return Some(class);
-            }
-            find_class(class, name)
+    if let Stmt::LocalClass(class) = stmt {
+        if class.name.as_str() == name {
+            return Some(class);
         }
-        Stmt::Seq(stmts) => stmts.iter().find_map(|stmt| find_class_in_stmt(stmt, name)),
-        Stmt::If { then_, else_, .. } => find_class_in_stmt(then_, name).or_else(|| {
-            else_
-                .as_ref()
-                .and_then(|else_| find_class_in_stmt(else_, name))
-        }),
-        _ => None,
+        if let Some(found) = find_class(class, name) {
+            return Some(found);
+        }
     }
+    for expr in stmt_exprs(stmt) {
+        if let Some(found) = find_class_in_expr(expr, name) {
+            return Some(found);
+        }
+    }
+    stmt_children(stmt)
+        .into_iter()
+        .find_map(|child| find_class_in_stmt(child, name))
 }
 
+/// A host class can be declared in any statement slot too (`if`, loop,
+/// `switch`, `try`); walk every child, as [`find_class_in_stmt`] does.
 fn find_class_mut_in_stmt<'a>(stmt: &'a mut Stmt, name: &str) -> Option<&'a mut ClassDecl> {
-    match stmt {
-        Stmt::LocalClass(class) => {
-            if class.name.as_str() == name {
-                return Some(class);
-            }
-            find_class_mut(class, name)
+    if let Stmt::LocalClass(class) = stmt {
+        if class.name.as_str() == name {
+            return Some(class);
         }
-        Stmt::Seq(stmts) => stmts
-            .iter_mut()
-            .find_map(|stmt| find_class_mut_in_stmt(stmt, name)),
-        Stmt::If { then_, else_, .. } => {
-            if let Some(found) = find_class_mut_in_stmt(then_, name) {
-                return Some(found);
-            }
-            else_
-                .as_mut()
-                .and_then(|else_| find_class_mut_in_stmt(else_, name))
+        if let Some(found) = find_class_mut(class, name) {
+            return Some(found);
         }
-        _ => None,
+        // `LocalClass` carries a declaration, never child statements.
+        return None;
     }
+    stmt_children_mut(stmt)
+        .into_iter()
+        .find_map(|child| find_class_mut_in_stmt(child, name))
 }
 
 fn scan_host_methods(decl: &ClassDecl, target: &ClassRef) -> Option<usize> {
