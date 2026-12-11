@@ -103,6 +103,8 @@
 
 ### 7 独立回退类：固定形态
 
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md)）**：「按引用点保留对应 `access$` 方法」不可行——javac 8 拒绝用户声明的 `access$NNN`（与它合成的访问器硬冲突）。ADR 0022 §4 改为保留调用 + 改名为 `$access$NNN` 的 helper；owner 不在输出单元时方法级 `AccessorUnresolved`。
+
 独立回退类是同包顶层类：
 
 - **名字**：源码名 = 原二进制名（`Outer$1Local` / `Outer$1`）；`NameTable` 不再把 `$` 当嵌套分隔，整名当作一个顶层简单名。
@@ -164,6 +166,8 @@
 - `emit/render.rs`：把现有 lambda 的匿名类渲染抽成可复用的 `render_anon_class(base, args, body)`；`NewAnon` 与 tier-2 lambda 共用。`Capture` 的替换复用 lambda 的 captures 约定。
 - `NameTable`：独立回退类的 `$` 名按顶层简单名处理；局部类名进入遮蔽分桶；被遮蔽类型打印 FQN。
 - `access$` pass：跨 classfile 解析定义/调用点；只在同一顶层类内联，否则保留调用与定义；访问器构造器 marker 改写为 `Object`。
+
+  > **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §3/§4）**：pass 名为 `accessors`（`PassId::ALL` 中 `Coalesce` 之后）；保留档的声明名改为 `$access$NNN`，并由 `SyntheticPlan` 通知 `prepare`；`$SwitchMap` 由 `enum_switch` pass 还原。
 - 新诊断码落在 `src/diag.rs`；warn/error 电平与退出码按 §8/§9。
 
 ### 12 验证与后续票

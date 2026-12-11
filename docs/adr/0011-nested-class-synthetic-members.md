@@ -67,6 +67,8 @@ v0.1 不因为 `access$` 去读同目录的 `Outer.class`：地图 Notes 已把�
 
 两条配套规则：输入类自己持有的 `access$NNN` 定义照旧按合成方法丢弃——单元里没有调用点，是死方法；被拒方法只留诊断，不在语句树/golden 里保留 `access$` 调用点。
 
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md)）**：本节只保留给「类池解析不到访问器」的情形。跨 classfile 时先内联成成员访问，内联不可行则保留调用并配改名的 `$access$NNN` helper；原名字 `access$NNN` 在源码里与 javac 合成方法硬冲突，不可原样保留。
+
 ### 6 外部实例字段 `this$k`
 
 类级判定，全中才还原：`InnerClasses` 自条目给出 `outer_class_info` + `inner_name` + 非 `static`；字段名 `this$<k>` 且 `k` 与宿主链层级一致；字段类型 == 链上第 `k` 层类；修饰符 `final + synthetic`。
@@ -88,6 +90,8 @@ v0.1 不因为 `access$` 去读同目录的 `Outer.class`：地图 Notes 已把�
 `access$...`、`lambda$...`、`$deserializeLambda$`、bridge 不走引用点规则：它们是实现细节的入口，一律丢弃（调用点见 §5）。
 
 `$SwitchMap$...` 按 JDK 8 产物**不在输入类里**：引用它的方法级拒绝 `NestUnresolved`。这修正两处既有说法——ADR 0002 §10 的「保留降级形态 `switch ($SwitchMap[x.ordinal()])`，把 synthetic 静态字段一起输出」与 `src/emit/CONTRACT.md` §3.1 的同名行，在单类输入下都不成立。若某个非 javac 产物把 `$SwitchMap` 定义在输入类自身，则按引用点规则保留。
+
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md)）**：持有者按 `SwitchMapHolder` 识别、留在类池索引里但不是候选类；枚举 switch 从它 `<clinit>` 还原，还原不了才拒绝，绝不输出数组访问或 holder 类。
 
 ### 8 bridge 与既有过滤的兜底
 
