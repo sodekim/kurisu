@@ -47,7 +47,7 @@ _Avoid_: 状态机回退、switch 展开
 _Avoid_: 基本块、语句块
 
 **构造器头 (Constructor Head)**:
-`<init>` 首条的 `super(...)`/`this(...)` 调用；IR-A 里是 `CtorHead`，IR-B 里是 `Stmt::CtorCall`，每个构造器最多一条且固定在首位（`java/lang/Object` 与简单 enum 例外）。
+`<init>` 首条的 `super(...)`/`this(...)` 调用；IR-A 里是 `CtorHead`，IR-B 里是 `Stmt::CtorCall`，每个构造器最多一条且固定在首位（`java/lang/Object` 与简单/提升形态的 enum 例外，见 ADR 0012/0021）。
 _Avoid_: super 调用、初始化调用
 
 **处理器组 (Handler Group)**:
@@ -65,12 +65,16 @@ _Avoid_: 类型标注、推断类型
 _Avoid_: 类型环境、类型池
 
 **Ctx**:
-反编译器查询类级元数据的唯一接口；外部类信息未知时返回 `None`，不承诺 classpath 解析。
-_Avoid_: 符号表、类池
+反编译器查询类级元数据的唯一接口；v0.2 由**类池**支撑，未知的**外部类**返回 `None`，需要方法体的兄弟类经 `method_code` 查询。
+_Avoid_: 符号表、类加载器
 
 **ClassRef**:
 interned 的二进制类名（`pkg/Outer$Inner`），**也承载数组描述符**（`[I`、`[Ljava/lang/String;`）；它只是身份，不承诺有 classfile 元数据。
 _Avoid_: 类名、类型引用
+
+**继承遍历 (Hierarchy Walk)**:
+沿 `super_class` 与 `interfaces` 逐层访问祖先类的过程；受节点上限与防环约束，缺失的祖先按未知处理。
+_Avoid_: 继承链解析、类型层次搜索
 
 **VarTable**:
 方法作用域内局部变量版本的表，以 **LocalId** 为键。
@@ -155,8 +159,12 @@ _Avoid_: 方法内类、内部类
 _Avoid_: 匿名内部类、无名类
 
 **宿主方法 (Host Method)**:
-**EnclosingMethod** 指向的方法/构造器，是**局部类**/**匿名类** 的词法宿主；`method_index == 0` 表示声明在初始化块或字段初始化器里，归到 `<init>`/`<clinit>`。
+**EnclosingMethod** 指向的方法/构造器，是**局部类**/**匿名类** 的词法宿主；`method_index == 0` 表示声明在初始化块或字段初始化器里，归到 `<init>`/`<clinit>`；指向 `lambda$...` 合成方法时，宿主类是 **lambda 体宿主**。
 _Avoid_: 外围方法、声明方法
+
+**lambda 体宿主 (Lambda Body Host)**:
+**宿主方法**是合成 `lambda$...` 方法的**局部类**/**匿名类**；它的词法宿主是一个 **lambda 体**，不是外层源码方法。v0.2 不内联，走**独立回退类**。
+_Avoid_: lambda 内类、闭包宿主
 
 **局部类内联 (Inline Restoration)**:
 把**局部类**/**匿名类** 的 classfile 还原成**宿主方法** body 里的声明或 `new` 表达式；要求宿主与它在同一输入单元、同包，且宿主单元能写出。
@@ -171,12 +179,16 @@ _Avoid_: 独立类、顶层回退
 _Avoid_: 闭包折叠、捕获消除
 
 **形态阶梯 (Shape Ladder)**:
-局部/匿名类的输出优先级：**局部类内联** → **独立回退类** → 类级失败；每一档对应固定诊断与退出码。
+局部/匿名类的输出优先级：**局部类内联** → **独立回退类** → 类级失败；每一档对应固定诊断与退出码。**枚举常量匿名体**不走这条阶梯。
 _Avoid_: 回退链、降级顺序
 
 **枚举常量匿名体 (Enum Constant Body)**:
-`enum` 常量后面的 `{ ... }` 对应的匿名类；它不是**局部类**/**匿名类** 的还原目标，由 enum 渲染另行处理。
+`enum` 常量后面的 `{ ... }` 对应的匿名类；源码形态是 enum 常量列表里的 `NAME(args) { ... }`，不是**局部类**/**匿名类** 的还原目标，宿主 enum 不在**输入单元**时类级失败（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
 _Avoid_: 枚举匿名类、常量类
+
+**枚举常量体提升 (Enum Constant Body Promotion)**:
+把带**枚举常量匿名体**的复杂 enum 从 v0.1 的降级形态恢复成 `enum` 语法；常量体写回常量列表，`<clinit>` 里的枚举机器码被摘除，其余静态初始化保留为 `static {}`（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
+_Avoid_: enum 还原、枚举语法化
 
 ### 输入单元
 
@@ -191,6 +203,41 @@ _Avoid_: 输入类型、source kind
 **类来源 (ClassSource)**:
 解析链上有序的字节提供者，即**输入单元**或某个 `-cp` 条目；按类名取字节，回答「字节从哪来」。
 _Avoid_: classpath、loader、解析器
+
+**类池 (ClassPool)**:
+run 级、由有序**类来源**支撑的查找与缓存：按内部名懒加载元数据，记录缺失与失败，并给跨类查询提供方法体；它不决定反编译谁，也不自动发现 JDK。
+_Avoid_: 类加载器、classpath 索引
+
+**外部类 (External Class)**:
+不在当前**输入单元**内、只能经 `-cp` **类来源**解析的类；只保留元数据，方法体按需读取。
+_Avoid_: 库类、依赖类
+
+### 多类失败
+
+**错误隔离 (Error Isolation)**:
+单元级失败在反编译前中止（退出 3、不写文件）与逐类失败只跳过并继续批次的边界；前者是「输入不是我们理解的东西」，后者是「输入对但某些类不可处理」。
+_Avoid_: 失败隔离、容错
+
+**候选类 (Candidate Class)**:
+**输入单元**中通过结构过滤、进入反编译尝试的 class 条目；版本不符或头部损坏的条目也算候选，计入失败。
+_Avoid_: 输入类、待处理类
+
+**失败类 (Failed Class)**:
+最终没有任何输出文件的**候选类**；包括自身失败、随宿主级联失败、以及输出写入失败。
+_Avoid_: 错误类、坏类
+
+**跳过条目 (Skipped Entry)**:
+**输入单元**里结构上不尝试反编译的 class 条目：`module-info`、`package-info`、`META-INF/versions/**` 与重复条目。
+_Avoid_: 忽略类、非目标类
+
+**批次汇总 (Batch Summary)**:
+目录/jar 批次结束时写在 stderr 最后一行的固定 `key=value` 计数，含候选类、写出文件、失败类、跳过条目、方法占位与 degraded。
+_Avoid_: 统计报表、summary.txt
+
+**写失败 (Write Failure)**:
+批次处理中某个输出文件或包目录创建/写入失败；逐文件隔离，记 `WriteFailed`，最终退出 7，不回滚已写文件。
+_Avoid_: IO 错误、输出错误
+
 
 ### 输出契约
 
@@ -251,7 +298,7 @@ _Avoid_: 错误信息、错误号
 _Avoid_: 降级等级、失败率
 
 **预算**:
-单方法的确定性资源上限，只按计数判定、不读时钟；分**软预算**与**硬上限**。
+确定性的资源上限，只按计数判定、不读时钟；方法级预算约束结构化与类型求解，输出单元级预算约束**类池**的跨类解析。
 _Avoid_: 超时、资源限制
 
 **软预算**:
