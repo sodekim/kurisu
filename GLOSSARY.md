@@ -47,7 +47,7 @@ _Avoid_: 状态机回退、switch 展开
 _Avoid_: 基本块、语句块
 
 **构造器头 (Constructor Head)**:
-`<init>` 首条的 `super(...)`/`this(...)` 调用；IR-A 里是 `CtorHead`，IR-B 里是 `Stmt::CtorCall`，每个构造器最多一条且固定在首位（`java/lang/Object` 与简单 enum 例外）。
+`<init>` 首条的 `super(...)`/`this(...)` 调用；IR-A 里是 `CtorHead`，IR-B 里是 `Stmt::CtorCall`，每个构造器最多一条且固定在首位（`java/lang/Object` 与简单/提升形态的 enum 例外，见 ADR 0012/0021）。
 _Avoid_: super 调用、初始化调用
 
 **处理器组 (Handler Group)**:
@@ -171,12 +171,16 @@ _Avoid_: 独立类、顶层回退
 _Avoid_: 闭包折叠、捕获消除
 
 **形态阶梯 (Shape Ladder)**:
-局部/匿名类的输出优先级：**局部类内联** → **独立回退类** → 类级失败；每一档对应固定诊断与退出码。
+局部/匿名类的输出优先级：**局部类内联** → **独立回退类** → 类级失败；每一档对应固定诊断与退出码。**枚举常量匿名体**不走这条阶梯。
 _Avoid_: 回退链、降级顺序
 
 **枚举常量匿名体 (Enum Constant Body)**:
-`enum` 常量后面的 `{ ... }` 对应的匿名类；它不是**局部类**/**匿名类** 的还原目标，由 enum 渲染另行处理。
+`enum` 常量后面的 `{ ... }` 对应的匿名类；源码形态是 enum 常量列表里的 `NAME(args) { ... }`，不是**局部类**/**匿名类** 的还原目标，宿主 enum 不在**输入单元**时类级失败（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
 _Avoid_: 枚举匿名类、常量类
+
+**枚举常量体提升 (Enum Constant Body Promotion)**:
+把带**枚举常量匿名体**的复杂 enum 从 v0.1 的降级形态恢复成 `enum` 语法；常量体写回常量列表，`<clinit>` 里的枚举机器码被摘除，其余静态初始化保留为 `static {}`（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
+_Avoid_: enum 还原、枚举语法化
 
 ### 输入单元
 
