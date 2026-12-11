@@ -17,8 +17,8 @@ use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{CaptureBinding, ClassDecl, ClassKind, Unit};
 use crate::ir::value::LocalId;
 use crate::model::{
-    is_local_like, AccessFlags, BootstrapArg, ClassFile, ClassRef, FieldInfo, Instr,
-    MethodDescriptor, MethodInfo, TypeRef,
+    is_local_like, AccessFlags, ClassFile, ClassRef, FieldInfo, ImplMethod, MethodDescriptor,
+    MethodInfo, TypeRef,
 };
 
 /// One local or anonymous class of the output unit, already prepared into a
@@ -58,6 +58,7 @@ pub(crate) fn apply(
     unit: &mut Unit,
     candidates: Vec<LocalCandidate>,
     host_meta: &BTreeMap<ClassRef, ClassFile>,
+    lambda_hosts: &BTreeSet<ImplMethod>,
 ) -> LocalOutcome {
     let mut outcome = LocalOutcome {
         placements: BTreeMap::new(),
@@ -97,9 +98,7 @@ pub(crate) fn apply(
     // see an inlined local name (ADR 0015 §7 transitive promotion).
     let anonymous_hosts: BTreeSet<String> = ordered
         .iter()
-        .filter(|(_, _, candidate)| {
-            self_entry(&candidate.class).is_none_or(|entry| entry.inner_name.is_none())
-        })
+        .filter(|(_, _, candidate)| is_anonymous(&candidate.class))
         .map(|(_, name, _)| name.clone())
         .collect();
     let mut forced: BTreeMap<String, DiagCode> = BTreeMap::new();
@@ -118,7 +117,7 @@ pub(crate) fn apply(
                     .map(|enclosing| enclosing.class.as_str())
                     .unwrap_or_default(),
             );
-            if is_lambda_host(host_meta, &host, &method, &desc) {
+            if is_lambda_host(lambda_hosts, &host, &method, &desc) {
                 forced.insert(name.clone(), DiagCode::LocalClassInLambda);
             }
         }
@@ -128,6 +127,18 @@ pub(crate) fn apply(
                     .entry(name.clone())
                     .or_insert(DiagCode::AnonymousShapeDiverged);
             }
+        }
+        // ADR 0015 §7: a local/anonymous base class is written as its own
+        // same-package top-level class, and the host source cannot name that
+        // class as the supertype of an anonymous class. The whole chain is
+        // promoted together (the loop below pulls the base in through
+        // `decl_uses_class`).
+        if is_anonymous(&candidate.class)
+            && anonymous_base(&candidate.class).is_some_and(|base| is_local_like(&base))
+        {
+            forced
+                .entry(name.clone())
+                .or_insert(DiagCode::AnonymousShapeDiverged);
         }
     }
     loop {
@@ -154,14 +165,16 @@ pub(crate) fn apply(
         }
     }
 
+    let illegal = illegal_standalone(&ordered, host_meta, &forced);
     for (_, name, mut candidate) in ordered {
         let verdict = place_one(
             unit,
             &mut outcome,
             &mut candidate,
             &names,
-            host_meta,
+            lambda_hosts,
             &forced,
+            &illegal,
         );
         match verdict {
             Placement::Inline => {
@@ -211,8 +224,9 @@ fn place_one(
     outcome: &mut LocalOutcome,
     candidate: &mut LocalCandidate,
     names: &BTreeSet<String>,
-    host_meta: &BTreeMap<ClassRef, ClassFile>,
+    lambda_hosts: &BTreeSet<ImplMethod>,
     forced: &BTreeMap<String, DiagCode>,
+    illegal: &BTreeSet<ClassRef>,
 ) -> Placement {
     let class = candidate.class.clone();
     let decl_name = candidate.decl.name.clone();
@@ -240,23 +254,23 @@ fn place_one(
                 candidate,
                 outcome,
                 DiagCode::AnonymousShapeDiverged,
-                host_meta,
+                illegal,
             );
         }
         return Placement::Failed(DiagCode::LocalClassUnhosted);
     };
 
     if let Some(code) = forced.get(decl_name.as_str()) {
-        return standalone(candidate, outcome, *code, host_meta);
+        return standalone(candidate, outcome, *code, illegal);
     }
     if class_level_escape(&unit.root, &decl_name) {
-        return standalone(candidate, outcome, DiagCode::LocalAnonEscaped, host_meta);
+        return standalone(candidate, outcome, DiagCode::LocalAnonEscaped, illegal);
     }
 
     let method_index = match &enclosing.method {
         Some((name, desc)) => {
-            if is_lambda_host(host_meta, &host_name, name, desc) {
-                return standalone(candidate, outcome, DiagCode::LocalClassInLambda, host_meta);
+            if is_lambda_host(lambda_hosts, &host_name, name, desc) {
+                return standalone(candidate, outcome, DiagCode::LocalClassInLambda, illegal);
             }
             host_decl.methods.iter().position(|method| {
                 method.info.name.as_ref() == name.as_ref() && &method.info.desc == desc
@@ -271,7 +285,7 @@ fn place_one(
             candidate,
             outcome,
             DiagCode::AnonymousShapeDiverged,
-            host_meta,
+            illegal,
         );
     };
     let Some(method) = host_decl.methods.get(method_index) else {
@@ -279,30 +293,20 @@ fn place_one(
             candidate,
             outcome,
             DiagCode::AnonymousShapeDiverged,
-            host_meta,
+            illegal,
         );
     };
     let Some(body) = method.body.clone() else {
-        return standalone(
-            candidate,
-            outcome,
-            DiagCode::LocalClassHostFailed,
-            host_meta,
-        );
+        return standalone(candidate, outcome, DiagCode::LocalClassHostFailed, illegal);
     };
     if method.stub.is_some() {
-        return standalone(
-            candidate,
-            outcome,
-            DiagCode::LocalClassHostFailed,
-            host_meta,
-        );
+        return standalone(candidate, outcome, DiagCode::LocalClassHostFailed, illegal);
     }
 
     let kind = match self_entry(&class).and_then(|entry| entry.inner_name.clone()) {
         Some(name) => {
             if !is_identifier(&name) {
-                return standalone(candidate, outcome, DiagCode::StandaloneIllegal, host_meta);
+                return standalone(candidate, outcome, DiagCode::StandaloneIllegal, illegal);
             }
             ClassKind::Local
         }
@@ -314,7 +318,7 @@ fn place_one(
             candidate,
             outcome,
             DiagCode::AnonymousShapeDiverged,
-            host_meta,
+            illegal,
         );
     }
     if kind == ClassKind::Local && call_sites.is_empty() {
@@ -322,7 +326,7 @@ fn place_one(
             candidate,
             outcome,
             DiagCode::AnonymousShapeDiverged,
-            host_meta,
+            illegal,
         );
     }
     if kind == ClassKind::Local && has_static_members(&class) {
@@ -330,10 +334,14 @@ fn place_one(
             candidate,
             outcome,
             DiagCode::AnonymousShapeDiverged,
-            host_meta,
+            illegal,
         );
     }
 
+    let host_is_static = method
+        .info
+        .flags
+        .contains(crate::model::AccessFlags::STATIC);
     let mode = if kind == ClassKind::Anonymous {
         candidate.decl.kind = ClassKind::Anonymous;
         candidate.decl.inner_name = None;
@@ -347,20 +355,26 @@ fn place_one(
             method_index,
             &body,
             &call_sites,
+            host_is_static,
         ) else {
             return standalone(
                 candidate,
                 outcome,
                 DiagCode::AnonymousShapeDiverged,
-                host_meta,
+                illegal,
             );
         };
         mode
     } else {
-        let Some((mode, bindings)) =
-            fold_captures(&mut candidate.decl, &class, &body, &call_sites, &decl_name)
-        else {
-            return standalone(candidate, outcome, DiagCode::CaptureDiverged, host_meta);
+        let Some((mode, bindings)) = fold_captures(
+            &mut candidate.decl,
+            &class,
+            &body,
+            &call_sites,
+            &decl_name,
+            host_is_static,
+        ) else {
+            return standalone(candidate, outcome, DiagCode::CaptureDiverged, illegal);
         };
         candidate.decl.captures = bindings;
         candidate.decl.kind = ClassKind::Local;
@@ -383,7 +397,7 @@ fn place_one(
                 candidate,
                 outcome,
                 DiagCode::AnonymousShapeDiverged,
-                host_meta,
+                illegal,
             );
         }
         mode
@@ -409,7 +423,7 @@ fn place_one(
 /// `lambda$` prefix is only the documented fallback for a rejected/absent
 /// site, never the primary judge.
 fn is_lambda_host(
-    host_meta: &BTreeMap<ClassRef, ClassFile>,
+    lambda_hosts: &BTreeSet<ImplMethod>,
     host: &ClassRef,
     name: &Arc<str>,
     desc: &MethodDescriptor,
@@ -417,24 +431,10 @@ fn is_lambda_host(
     if name.starts_with("lambda$") {
         return true;
     }
-    let Some(class) = host_meta.get(host) else {
-        return false;
-    };
-    class.methods.iter().any(|method| {
-        method.code.as_ref().is_some_and(|code| {
-            code.instrs.iter().any(|instruction| {
-                let Instr::InvokeDynamic { bootstrap, .. } = &instruction.op else {
-                    return false;
-                };
-                bootstrap.args.iter().any(|arg| {
-                    matches!(
-                        arg,
-                        BootstrapArg::MethodHandle(handle)
-                            if &handle.owner == host && handle.name == *name && &handle.desc == desc
-                    )
-                })
-            })
-        })
+    lambda_hosts.contains(&ImplMethod {
+        owner: host.clone(),
+        name: name.clone(),
+        desc: desc.to_string(),
     })
 }
 
@@ -442,11 +442,9 @@ fn standalone(
     candidate: &mut LocalCandidate,
     outcome: &mut LocalOutcome,
     code: DiagCode,
-    host_meta: &BTreeMap<ClassRef, ClassFile>,
+    illegal: &BTreeSet<ClassRef>,
 ) -> Placement {
-    let fatal = if code == DiagCode::StandaloneIllegal
-        || standalone_illegal(&candidate.decl, &candidate.class, host_meta)
-    {
+    let fatal = if code == DiagCode::StandaloneIllegal || illegal.contains(&candidate.decl.name) {
         DiagCode::StandaloneIllegal
     } else {
         code
@@ -495,28 +493,48 @@ fn degraded_message(code: DiagCode, class: &ClassRef) -> String {
     }
 }
 
-fn standalone_illegal(
-    decl: &ClassDecl,
-    class: &ClassFile,
+/// ADR 0015 §7 transitive promotion: a standalone class may only name a local
+/// or anonymous type that is promoted with it. A chain link that cannot be a
+/// same-package top-level class fails the whole chain; a link that is only
+/// illegal because of a rejected parent stays illegal.
+fn illegal_standalone(
+    ordered: &[(usize, String, LocalCandidate)],
     host_meta: &BTreeMap<ClassRef, ClassFile>,
-) -> bool {
-    if let Some(super_) = &decl.super_ {
-        if is_local_like(super_) {
-            return true;
-        }
-        if let Some(meta) = host_meta.get(super_) {
-            if meta.inner_classes.iter().any(|entry| {
-                &entry.inner == super_
-                    && entry.outer.is_some()
-                    && !entry.flags.contains(AccessFlags::STATIC)
-            }) {
-                return true;
+    forced: &BTreeMap<String, DiagCode>,
+) -> BTreeSet<ClassRef> {
+    let mut illegal: BTreeSet<ClassRef> = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (_, _, candidate) in ordered {
+            let name = &candidate.decl.name;
+            if illegal.contains(name) {
+                continue;
+            }
+            let bad_name = self_entry(&candidate.class)
+                .and_then(|entry| entry.inner_name.as_ref())
+                .is_some_and(|inner| !is_identifier(inner));
+            let bad_super = candidate.decl.super_.as_ref().is_some_and(|super_| {
+                if is_local_like(super_) {
+                    !forced.contains_key(super_.as_str()) || illegal.contains(super_)
+                } else {
+                    host_meta.get(super_).is_some_and(|meta| {
+                        meta.inner_classes.iter().any(|entry| {
+                            &entry.inner == super_
+                                && entry.outer.is_some()
+                                && !entry.flags.contains(AccessFlags::STATIC)
+                        })
+                    })
+                }
+            });
+            if bad_name || bad_super {
+                illegal.insert(name.clone());
+                changed = true;
             }
         }
+        if !changed {
+            return illegal;
+        }
     }
-    self_entry(class)
-        .and_then(|entry| entry.inner_name.as_ref())
-        .is_some_and(|name| !is_identifier(name))
 }
 
 fn decl_uses_class(decl: &ClassDecl, target: &ClassRef) -> bool {
@@ -544,6 +562,13 @@ fn decl_uses_class(decl: &ClassDecl, target: &ClassRef) -> bool {
 }
 
 fn anonymous_shape(class: &ClassFile, name: &ClassRef, call_sites: &[Vec<Expr>]) -> bool {
+    // A local/anonymous base is a same-package top-level class of its own, so
+    // the host body can never spell `new Base(args) { ... }` with it: the
+    // class keeps its single constructor (and its capture fields) instead
+    // (ADR 0015 §7). This is the same tier as multiple use points.
+    if anonymous_base(class).is_some_and(|base| is_local_like(&base)) {
+        return false;
+    }
     let ctors = class
         .methods
         .iter()
@@ -636,6 +661,12 @@ fn self_entry(class: &ClassFile) -> Option<&crate::model::InnerClassEntry> {
         .inner_classes
         .iter()
         .find(|entry| entry.inner == class.this_class)
+}
+
+/// ADR 0015 §3: an anonymous class has a self entry whose `inner_name` is 0;
+/// a local class keeps its source name there.
+fn is_anonymous(class: &ClassFile) -> bool {
+    self_entry(class).is_none_or(|entry| entry.inner_name.is_none())
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -800,6 +831,7 @@ fn fold_captures(
     host_body: &Body,
     call_sites: &[Vec<Expr>],
     target: &ClassRef,
+    host_is_static: bool,
 ) -> Option<(FoldMode, Vec<CaptureBinding>)> {
     let captures = capture_fields(class);
     if captures.is_empty() {
@@ -838,15 +870,15 @@ fn fold_captures(
     }
     let writes = local_writes(&host_body.root);
     let safe = sources.iter().all(|source| {
-        source
-            .as_ref()
-            .is_some_and(|source| source_is_safe(source, &host_body.vars, &writes, target))
+        source.as_ref().is_some_and(|source| {
+            source_is_safe(source, &host_body.vars, &writes, target, host_is_static)
+        })
     });
     let bindings: Vec<CaptureBinding> = if safe {
         let mut bindings = Vec::with_capacity(captures.len());
         for source in sources.iter().flatten() {
             bindings.push(CaptureBinding {
-                source: rewrite_capture_source(source.clone(), target),
+                source: rewrite_capture_source(source.clone(), target, host_is_static),
                 types: Arc::new(host_body.types.clone()),
                 vars: Arc::new(host_body.vars.clone()),
             });
@@ -857,7 +889,7 @@ fn fold_captures(
         for (index, field) in captures.iter().enumerate() {
             let source = sources[index].clone()?;
             expanded.push(CaptureBinding {
-                source: rewrite_capture_source(source, target),
+                source: rewrite_capture_source(source, target, host_is_static),
                 types: Arc::new(host_body.types.clone()),
                 vars: Arc::new(host_body.vars.clone()),
             });
@@ -940,15 +972,15 @@ fn same_source(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-fn rewrite_capture_source(mut source: Expr, using: &ClassRef) -> Expr {
-    rewrite_host_this(&mut source, using);
+fn rewrite_capture_source(mut source: Expr, using: &ClassRef, host_is_static: bool) -> Expr {
+    rewrite_host_this(&mut source, using, host_is_static);
     if let ExprKind::FieldGet {
         target: Some(target),
         owner,
         ..
     } = &mut source.kind
     {
-        if matches!(target.kind, ExprKind::Local(local) if local.slot == 0) {
+        if matches!(target.kind, ExprKind::Local(local) if is_host_this(&local, host_is_static)) {
             if let Some(level) = outer_level(using, owner) {
                 let ty = target.ty;
                 let bci = target.bci;
@@ -959,9 +991,15 @@ fn rewrite_capture_source(mut source: Expr, using: &ClassRef) -> Expr {
     source
 }
 
-fn rewrite_host_this(source: &mut Expr, using: &ClassRef) {
+/// `this` is slot 0 of a non-static host method. In a `static` host that slot is
+/// an ordinary parameter, so it stays a plain capture (B1).
+fn is_host_this(local: &LocalId, host_is_static: bool) -> bool {
+    !host_is_static && local.slot == 0
+}
+
+fn rewrite_host_this(source: &mut Expr, using: &ClassRef, host_is_static: bool) {
     if let ExprKind::Local(local) = &source.kind {
-        if local.slot == 0 && local.version == 0 {
+        if local.version == 0 && is_host_this(local, host_is_static) {
             let host = host_of(using);
             if let Some(host) = host {
                 if let Some(level) = outer_level(using, &host) {
@@ -971,7 +1009,9 @@ fn rewrite_host_this(source: &mut Expr, using: &ClassRef) {
         }
         return;
     }
-    for_each_expr_child_mut(source, &mut |child| rewrite_host_this(child, using));
+    for_each_expr_child_mut(source, &mut |child| {
+        rewrite_host_this(child, using, host_is_static)
+    });
 }
 
 /// The immediate enclosing class encoded in a local/anonymous binary name.
@@ -1009,11 +1049,12 @@ fn source_is_safe(
     host_vars: &VarTable,
     host_writes: &BTreeSet<LocalId>,
     target: &ClassRef,
+    host_is_static: bool,
 ) -> bool {
     match &source.kind {
         ExprKind::Const(_) | ExprKind::OuterThis { .. } => true,
         ExprKind::Local(local) => {
-            if local.slot == 0 {
+            if is_host_this(local, host_is_static) {
                 return true;
             }
             let Some(info) = host_vars.get(*local) else {
@@ -1026,7 +1067,7 @@ fn source_is_safe(
             owner,
             ..
         } => {
-            matches!(receiver.kind, ExprKind::Local(local) if local.slot == 0)
+            matches!(receiver.kind, ExprKind::Local(local) if is_host_this(&local, host_is_static))
                 && owner == &host_of(target).unwrap_or_else(|| ClassRef::new(""))
         }
         _ => false,
@@ -1295,6 +1336,7 @@ fn insert_anonymous(
     method_index: usize,
     host_body: &Body,
     call_sites: &[Vec<Expr>],
+    host_is_static: bool,
 ) -> Option<FoldMode> {
     let class = candidate.class.clone();
     let ctor = candidate
@@ -1303,7 +1345,13 @@ fn insert_anonymous(
         .iter()
         .position(|method| &*method.info.name == "<init>")?;
     let ctor_body = candidate.decl.methods[ctor].body.clone()?;
-    let (base, super_args, residual) = anonymous_parts(&class, &ctor_body)?;
+    let (base, mut super_args, residual) = anonymous_parts(&class, &ctor_body)?;
+    // A non-static member base class takes its enclosing instance as the first
+    // constructor argument; `new Inner(args) { ... }` writes it implicitly, so
+    // the bytecode argument is dropped (ADR 0015 §7 tier 0).
+    if !super_args.is_empty() && crate::model::nest_plan(&class).is_non_static_member(&base) {
+        super_args.remove(0);
+    }
     let site = call_sites.first()?.clone();
     let desc = candidate.decl.methods[ctor].info.desc.clone();
     let mut slots = Vec::new();
@@ -1335,9 +1383,9 @@ fn insert_anonymous(
     for field in &captures {
         let param = *param_map.get(&field.name.to_string())?;
         let arg = site.get(param + 1)?;
-        let safe = source_is_safe(arg, &body.vars, &writes, target);
+        let safe = source_is_safe(arg, &body.vars, &writes, target, host_is_static);
         let source = if safe {
-            rewrite_capture_source(arg.clone(), target)
+            rewrite_capture_source(arg.clone(), target, host_is_static)
         } else {
             mode = FoldMode::Snapshot;
             let ty = body.types.add_resolved(body.types.resolved(arg.ty));
@@ -1383,7 +1431,7 @@ fn insert_anonymous(
             let arg = site.get(param + 1)?.clone();
             let index = bindings.len();
             bindings.push(CaptureBinding {
-                source: rewrite_capture_source(arg, target),
+                source: rewrite_capture_source(arg, target, host_is_static),
                 types: Arc::new(body.types.clone()),
                 vars: Arc::new(body.vars.clone()),
             });
@@ -1550,111 +1598,30 @@ fn replace_anonymous_capture_reads(
     for_each_expr_mut(stmt, &mut replace);
 }
 
-fn insert_prelude_stmt(stmt: &mut Stmt, target: &ClassRef, prelude: Stmt) -> bool {
-    match stmt {
-        Stmt::Seq(stmts) => {
-            let Some(index) = stmts
-                .iter()
-                .position(|stmt| count_refs_stmt(stmt, target) > 0)
-            else {
-                return false;
-            };
-            if insert_prelude_child(&mut stmts[index], target, prelude.clone()) {
-                return true;
-            }
-            stmts.insert(index, prelude);
-            true
-        }
-        _ => insert_prelude_child(stmt, target, prelude),
-    }
+fn insert_prelude_stmt(stmt: &mut Stmt, target: &ClassRef, mut prelude: Stmt) -> bool {
+    insert_at_lca(stmt, target, &mut prelude)
 }
 
-fn insert_prelude_child(stmt: &mut Stmt, target: &ClassRef, prelude: Stmt) -> bool {
-    match stmt {
-        Stmt::Seq(_) => insert_prelude_stmt(stmt, target, prelude),
-        Stmt::If { then_, else_, .. } => {
-            let then_hits = count_refs_stmt(then_, target);
-            let else_hits = else_
-                .as_ref()
-                .map_or(0, |else_| count_refs_stmt(else_, target));
-            if then_hits > 0 && else_hits == 0 {
-                return insert_prelude_child(then_, target, prelude);
-            }
-            if else_hits > 0 && then_hits == 0 {
-                if let Some(else_) = else_ {
-                    return insert_prelude_child(else_, target, prelude);
-                }
-            }
-            false
-        }
-        Stmt::Switch { cases, default, .. } => {
-            if let Some(case) = cases.iter_mut().find(|case| {
-                case.body
-                    .iter()
-                    .any(|stmt| count_refs_stmt(stmt, target) > 0)
-            }) {
-                let Some(index) = case
-                    .body
-                    .iter()
-                    .position(|stmt| count_refs_stmt(stmt, target) > 0)
-                else {
-                    return false;
-                };
-                if insert_prelude_child(&mut case.body[index], target, prelude.clone()) {
-                    return true;
-                }
-                case.body.insert(index, prelude);
-                return true;
-            }
-            if let Some(default) = default {
-                return insert_prelude_child(default, target, prelude);
-            }
-            false
-        }
-        Stmt::While { body, .. }
-        | Stmt::DoWhile { body, .. }
-        | Stmt::For { body, .. }
-        | Stmt::ForEach { body, .. }
-        | Stmt::Labeled { body, .. }
-        | Stmt::Synchronized { body, .. } => insert_prelude_child(body, target, prelude),
-        Stmt::Try {
-            body,
-            catches,
-            finally_,
-            ..
-        } => {
-            if count_refs_stmt(body, target) > 0 {
-                return insert_prelude_child(body, target, prelude);
-            }
-            for clause in catches.iter_mut() {
-                if count_refs_stmt(&clause.body, target) > 0 {
-                    return insert_prelude_child(&mut clause.body, target, prelude);
-                }
-            }
-            if let Some(finally_) = finally_ {
-                if count_refs_stmt(finally_, target) > 0 {
-                    return insert_prelude_child(finally_, target, prelude);
-                }
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-fn anonymous_parts(class: &ClassFile, body: &Body) -> Option<(ClassRef, Vec<Expr>, Option<Body>)> {
-    let base = if class.interfaces.len() == 1
+/// ADR 0015 §6: the base type is the unique direct superclass or the unique
+/// implemented interface. More than one interface, or a superclass plus an
+/// interface, is a base-class ambiguity and has no anonymous source shape.
+fn anonymous_base(class: &ClassFile) -> Option<ClassRef> {
+    if class.interfaces.len() == 1
         && class
             .super_class
             .as_ref()
             .is_none_or(|super_| super_.as_str() == "java/lang/Object")
     {
-        class.interfaces[0].clone()
+        Some(class.interfaces[0].clone())
     } else if class.interfaces.is_empty() {
-        class.super_class.clone()?
+        class.super_class.clone()
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn anonymous_parts(class: &ClassFile, body: &Body) -> Option<(ClassRef, Vec<Expr>, Option<Body>)> {
+    let base = anonymous_base(class)?;
     let Stmt::Seq(stmts) = &body.root else {
         return None;
     };
@@ -1751,111 +1718,14 @@ fn replace_new_anon_expr(
     count
 }
 
-fn insert_at_lca(stmt: &mut Stmt, target: &ClassRef, decl: &mut Stmt) -> bool {
-    let total = count_refs_stmt(stmt, target);
-    if total == 0 {
+fn insert_at_lca(root: &mut Stmt, target: &ClassRef, decl: &mut Stmt) -> bool {
+    if count_refs_stmt(root, target) == 0 {
         return false;
     }
-    match stmt {
-        Stmt::Seq(stmts) => {
-            let hits: Vec<usize> = stmts
-                .iter()
-                .enumerate()
-                .filter(|(_, stmt)| count_refs_stmt(stmt, target) > 0)
-                .map(|(index, _)| index)
-                .collect();
-            if hits.len() == 1 {
-                let index = hits[0];
-                if insert_child_at_lca(&mut stmts[index], target, decl) {
-                    return true;
-                }
-                stmts.insert(index, decl.clone());
-                return true;
-            }
-            let position = hits.first().copied().unwrap_or(stmts.len());
-            stmts.insert(position, decl.clone());
-            true
-        }
-        Stmt::If { then_, else_, .. } => {
-            let then_hits = count_refs_stmt(then_, target);
-            let else_hits = else_
-                .as_ref()
-                .map_or(0, |else_| count_refs_stmt(else_, target));
-            if then_hits > 0 && else_hits == 0 {
-                return insert_child_at_lca(then_, target, decl);
-            }
-            if else_hits > 0 && then_hits == 0 {
-                if let Some(else_) = else_ {
-                    return insert_child_at_lca(else_, target, decl);
-                }
-            }
-            false
-        }
-        _ => insert_child_at_lca(stmt, target, decl),
-    }
-}
-
-fn insert_child_at_lca(stmt: &mut Stmt, target: &ClassRef, decl: &mut Stmt) -> bool {
-    match stmt {
-        Stmt::Seq(_) => insert_at_lca(stmt, target, decl),
-        Stmt::If { then_, else_, .. } => {
-            let then_hits = count_refs_stmt(then_, target);
-            let else_hits = else_
-                .as_ref()
-                .map_or(0, |else_| count_refs_stmt(else_, target));
-            if then_hits > 0 && else_hits == 0 {
-                return insert_child_at_lca(then_, target, decl);
-            }
-            if else_hits > 0 && then_hits == 0 {
-                if let Some(else_) = else_ {
-                    return insert_child_at_lca(else_, target, decl);
-                }
-            }
-            false
-        }
-        Stmt::Switch { cases, default, .. } => {
-            let hit = cases.iter().position(|case| {
-                case.body
-                    .iter()
-                    .any(|stmt| count_refs_stmt(stmt, target) > 0)
-            });
-            if let Some(index) = hit {
-                return insert_at_lca_list(&mut cases[index].body, target, decl);
-            }
-            if let Some(default) = default {
-                return insert_child_at_lca(default, target, decl);
-            }
-            false
-        }
-        Stmt::While { body, .. }
-        | Stmt::DoWhile { body, .. }
-        | Stmt::For { body, .. }
-        | Stmt::ForEach { body, .. }
-        | Stmt::Labeled { body, .. }
-        | Stmt::Synchronized { body, .. } => insert_child_at_lca(body, target, decl),
-        Stmt::Try {
-            body,
-            catches,
-            finally_,
-            ..
-        } => {
-            if count_refs_stmt(body, target) > 0 {
-                return insert_child_at_lca(body, target, decl);
-            }
-            for clause in catches.iter_mut() {
-                if count_refs_stmt(&clause.body, target) > 0 {
-                    return insert_child_at_lca(&mut clause.body, target, decl);
-                }
-            }
-            if let Some(finally_) = finally_ {
-                if count_refs_stmt(finally_, target) > 0 {
-                    return insert_child_at_lca(finally_, target, decl);
-                }
-            }
-            false
-        }
-        _ => false,
-    }
+    let Some(block) = lowest_common_block(root, target) else {
+        return false;
+    };
+    insert_at_lca_list(block, target, decl)
 }
 
 fn insert_at_lca_list(stmts: &mut Vec<Stmt>, target: &ClassRef, decl: &mut Stmt) -> bool {
@@ -1865,17 +1735,141 @@ fn insert_at_lca_list(stmts: &mut Vec<Stmt>, target: &ClassRef, decl: &mut Stmt)
         .filter(|(_, stmt)| count_refs_stmt(stmt, target) > 0)
         .map(|(index, _)| index)
         .collect();
+    let Some(first) = hits.first().copied() else {
+        return false;
+    };
     if hits.len() == 1 {
-        let index = hits[0];
-        if insert_child_at_lca(&mut stmts[index], target, decl) {
-            return true;
+        if let Some(block) = lowest_common_block(&mut stmts[first], target) {
+            if insert_at_lca_list(block, target, decl) {
+                return true;
+            }
         }
-        stmts.insert(index, decl.clone());
-        return true;
     }
-    let position = hits.first().copied().unwrap_or(0);
-    stmts.insert(position, decl.clone());
+    stmts.insert(first, decl.clone());
     true
+}
+
+/// ADR 0015 §4: the block a declaration for every reference inside `stmt` can
+/// live in. `Some` only when all references sit in one body region and none is
+/// in the node's own expressions; two sibling regions (`switch` cases, `try`
+/// body plus a `catch`, both `if` arms) belong to the block above, so they
+/// return `None` and the caller inserts before this statement.
+fn lowest_common_block<'a>(stmt: &'a mut Stmt, target: &ClassRef) -> Option<&'a mut Vec<Stmt>> {
+    match stmt {
+        Stmt::Seq(stmts) => Some(stmts),
+        Stmt::If { cond, then_, else_ } => {
+            if count_refs_expr(cond, target) > 0 {
+                return None;
+            }
+            let then_hits = count_refs_stmt(then_, target) > 0;
+            let else_hits = else_
+                .as_ref()
+                .is_some_and(|else_| count_refs_stmt(else_, target) > 0);
+            match (then_hits, else_hits) {
+                (true, false) => lowest_common_block(then_, target),
+                (false, true) => lowest_common_block(else_.as_mut()?, target),
+                _ => None,
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            if count_refs_expr(selector, target) > 0 {
+                return None;
+            }
+            let regions = cases
+                .iter()
+                .filter(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| count_refs_stmt(stmt, target) > 0)
+                })
+                .count()
+                + usize::from(
+                    default
+                        .as_deref()
+                        .is_some_and(|default| count_refs_stmt(default, target) > 0),
+                );
+            if regions != 1 {
+                return None;
+            }
+            if let Some(case) = cases.iter_mut().find(|case| {
+                case.body
+                    .iter()
+                    .any(|stmt| count_refs_stmt(stmt, target) > 0)
+            }) {
+                return Some(&mut case.body);
+            }
+            lowest_common_block(default.as_mut()?, target)
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            let regions = usize::from(count_refs_stmt(body, target) > 0)
+                + catches
+                    .iter()
+                    .filter(|clause| count_refs_stmt(&clause.body, target) > 0)
+                    .count()
+                + usize::from(
+                    finally_
+                        .as_deref()
+                        .is_some_and(|finally_| count_refs_stmt(finally_, target) > 0),
+                );
+            if regions != 1 {
+                return None;
+            }
+            if count_refs_stmt(body, target) > 0 {
+                return lowest_common_block(body, target);
+            }
+            if let Some(clause) = catches
+                .iter_mut()
+                .find(|clause| count_refs_stmt(&clause.body, target) > 0)
+            {
+                return lowest_common_block(&mut clause.body, target);
+            }
+            lowest_common_block(finally_.as_mut()?, target)
+        }
+        Stmt::While { cond, body } => {
+            if count_refs_expr(cond, target) > 0 {
+                return None;
+            }
+            lowest_common_block(body, target)
+        }
+        Stmt::DoWhile { body, cond } => {
+            if count_refs_expr(cond, target) > 0 {
+                return None;
+            }
+            lowest_common_block(body, target)
+        }
+        Stmt::For { cond, body, .. } => {
+            if cond
+                .as_ref()
+                .is_some_and(|cond| count_refs_expr(cond, target) > 0)
+            {
+                return None;
+            }
+            lowest_common_block(body, target)
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            if count_refs_expr(iterable, target) > 0 {
+                return None;
+            }
+            lowest_common_block(body, target)
+        }
+        Stmt::Synchronized { lock, body } => {
+            if count_refs_expr(lock, target) > 0 {
+                return None;
+            }
+            lowest_common_block(body, target)
+        }
+        Stmt::Labeled { body, .. } => lowest_common_block(body, target),
+        _ => None,
+    }
 }
 
 fn count_refs_stmt(stmt: &Stmt, target: &ClassRef) -> usize {

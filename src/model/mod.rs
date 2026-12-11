@@ -204,6 +204,17 @@ impl RefKind {
     }
 }
 
+/// `implMethod` key of an `invokedynamic` lambda site (ADR 0020 §2): the owner,
+/// name and descriptor of the synthetic method a lambda body lives in. The plan
+/// keeps these keys instead of the method bodies that carry them.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct ImplMethod {
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    /// Rendered descriptor; the key compares textually.
+    pub desc: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct MethodHandleRef {
     pub kind: RefKind,

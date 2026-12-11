@@ -7,12 +7,15 @@
 //! a `LocalClassUnhosted` failure, not an empty unit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::batch::write::order_key;
 use crate::classfile;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::input::{sniff::invalid, CandidateState, InputDiag, InputUnit};
-use crate::model::{self, AccessFlags, ClassFile, ClassRef, TypeRef};
+use crate::model::{
+    self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, MethodInfo, TypeRef,
+};
 
 /// What a classfile's own shape makes of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,8 +56,13 @@ pub(crate) struct UnitPlan {
     /// Local/anonymous classes whose enclosing host is not in the unit.
     pub(crate) unhosted: BTreeMap<ClassRef, ClassRef>,
     /// Parsed metadata of every attemptable class of the unit, for
-    /// `local_class` shape decisions.
+    /// `local_class` shape decisions. Method bodies are stripped here: the plan
+    /// outlives every class body of the unit (ADR 0016 §7).
     pub(crate) meta: BTreeMap<ClassRef, ClassFile>,
+    /// `implMethod` keys of every `invokedynamic` site in the unit, the
+    /// lambda-host map of ADR 0020 §2. Kept instead of the bodies that carry
+    /// them.
+    pub(crate) lambda_hosts: BTreeSet<ImplMethod>,
     /// Classes deliberately not attempted: `$SwitchMap$` holders. They are not
     /// candidates, so they stay out of every count.
     pub(crate) skipped: BTreeSet<ClassRef>,
@@ -74,6 +82,7 @@ pub(crate) struct UnitPlan {
 pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
     let mut shapes: BTreeMap<ClassRef, Shape> = BTreeMap::new();
     let mut meta_classes: BTreeMap<ClassRef, ClassFile> = BTreeMap::new();
+    let mut lambda_hosts: BTreeSet<ImplMethod> = BTreeSet::new();
     let mut locations: BTreeMap<ClassRef, String> = BTreeMap::new();
     let mut entry_diags: BTreeMap<ClassRef, Vec<InputDiag>> = BTreeMap::new();
     let mut broken: BTreeMap<ClassRef, DiagError> = BTreeMap::new();
@@ -102,7 +111,9 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
                     entry_diags.insert(class.clone(), candidate.diags.clone());
                 }
                 shapes.insert(class.clone(), classify(&parsed));
-                meta_classes.insert(class.clone(), parsed);
+                let (meta, hosts) = plan_metadata(parsed);
+                lambda_hosts.extend(hosts);
+                meta_classes.insert(class.clone(), meta);
             }
             Err(error) => {
                 broken.insert(class, error);
@@ -195,6 +206,7 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
         missing_host,
         unhosted,
         meta: meta_classes,
+        lambda_hosts,
         skipped,
         broken,
         locations,
@@ -286,6 +298,43 @@ fn host_of(
     match shapes.get(root) {
         Some(Shape::TopLevel) => Host::Present(root.clone()),
         _ => Host::Missing(root.clone()),
+    }
+}
+
+/// The shape decisions of the plan need `InnerClasses`, `EnclosingMethod` and
+/// the lambda-host keys, never a method body: a unit's `CodeView`s would
+/// otherwise stay alive for the whole batch (B5, ADR 0016 §7).
+fn plan_metadata(mut class: ClassFile) -> (ClassFile, BTreeSet<ImplMethod>) {
+    let mut lambda_hosts = BTreeSet::new();
+    for method in &class.methods {
+        collect_impl_methods(method, &mut lambda_hosts);
+    }
+    for method in &mut class.methods {
+        Arc::make_mut(method).code = None;
+    }
+    (class, lambda_hosts)
+}
+
+/// Every `implMethod` a lambda call site names (ADR 0020 §2). The key ignores
+/// the handle kind: `EnclosingMethod` has no room for it.
+fn collect_impl_methods(method: &MethodInfo, keys: &mut BTreeSet<ImplMethod>) {
+    let Some(code) = &method.code else {
+        return;
+    };
+    for instruction in &code.instrs {
+        let Instr::InvokeDynamic { bootstrap, .. } = &instruction.op else {
+            continue;
+        };
+        for arg in &bootstrap.args {
+            let BootstrapArg::MethodHandle(handle) = arg else {
+                continue;
+            };
+            keys.insert(ImplMethod {
+                owner: handle.owner.clone(),
+                name: handle.name.clone(),
+                desc: handle.desc.to_string(),
+            });
+        }
     }
 }
 
@@ -485,5 +534,61 @@ mod tests {
     fn unit_file_follows_the_package_path() {
         let class = ClassRef::new("demo/Outer");
         assert_eq!(format!("{}.java", class.as_str()), "demo/Outer.java");
+    }
+
+    /// B5: the plan keeps `InnerClasses`/`EnclosingMethod` metadata and the
+    /// `implMethod` keys a lambda host is recognised by (ADR 0020 §2), never a
+    /// method body: a whole unit's `CodeView`s must not stay alive in the plan.
+    #[test]
+    fn plan_metadata_keeps_the_lambda_keys_but_no_method_bodies() {
+        let handle = model::MethodHandleRef {
+            kind: model::RefKind::InvokeStatic,
+            owner: ClassRef::new("demo/Host"),
+            name: Arc::from("lambda$run$0"),
+            desc: MethodDescriptor::parse("(I)I").expect("test descriptor"),
+        };
+        let bootstrapped = Arc::new(MethodInfo {
+            flags: AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+            name: Arc::from("lambda$run$0"),
+            desc: MethodDescriptor::parse("(I)I").expect("test descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: Some(model::CodeView {
+                max_stack: 1,
+                max_locals: 1,
+                code_len: 1,
+                instrs: vec![model::Instruction {
+                    pc: 0,
+                    len: 1,
+                    op: model::Instr::InvokeDynamic {
+                        name: Arc::from("run"),
+                        desc: MethodDescriptor::parse("()Ldemo/Fn;").expect("test descriptor"),
+                        bootstrap: model::BootstrapRef {
+                            owner: ClassRef::new("java/lang/invoke/LambdaMetafactory"),
+                            name: Arc::from("metafactory"),
+                            desc: MethodDescriptor::parse("()V").expect("test descriptor"),
+                            args: vec![model::BootstrapArg::MethodHandle(handle.clone())],
+                        },
+                    },
+                }],
+                handlers: Vec::new(),
+                lvt: Vec::new(),
+                lvtt: Vec::new(),
+                frames: Vec::new(),
+            }),
+        });
+        let (meta, lambda_hosts) = plan_metadata(holder(Vec::new(), vec![bootstrapped]));
+        assert!(
+            meta.methods.iter().all(|method| method.code.is_none()),
+            "the plan must not retain method bodies"
+        );
+        assert!(
+            lambda_hosts.contains(&ImplMethod {
+                owner: ClassRef::new("demo/Host"),
+                name: Arc::from("lambda$run$0"),
+                desc: "(I)I".to_string(),
+            }),
+            "the implMethod key must survive the strip"
+        );
     }
 }
