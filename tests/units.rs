@@ -24,6 +24,14 @@ const UNITS: &[(&str, u32)] = &[
     ("LocalInLambda", 1),
     ("CaptureUnused", 2),
     ("JarTree", 0),
+    // M1c: cross-classfile synthetic members (ADR 0022). The count is the
+    // number of degraded *codes* across candidates; `summary.degraded` counts
+    // written classes, and the dedicated tests pin that number too.
+    ("AccessorInline", 0),
+    ("AccessorKept", 2),
+    ("EnumSwitchCross", 0),
+    ("EnumSwitchKept", 1),
+    ("AccessorCtor", 2),
 ];
 
 fn fixture_dir(name: &str) -> PathBuf {
@@ -653,4 +661,245 @@ fn a_failed_host_write_keeps_its_standalone_fallback_out() {
     assert_eq!(candidate.verdict, UnitVerdict::Failed);
     assert_eq!(candidate.failure, Some(DiagCode::WriteFailed));
     assert!(!out.join("demo/LocalInLambda$1InLambda.java").exists());
+}
+
+/// M1c, ADR 0022 §3: every `access$` call site inside one output unit becomes a
+/// member access, so the host source never mentions an accessor at all.
+#[test]
+fn accessor_call_sites_inside_one_output_unit_are_inlined() {
+    let work = work_dir("accessor-inline");
+    let classes = compile_sources(&work, &fixture_dir("AccessorInline").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
+    assert_eq!(
+        read_tree(&out).keys().collect::<Vec<_>>(),
+        vec!["demo/AccessorInline.java"],
+        "a member class folds into its host; nothing else is written"
+    );
+    let host = fs::read_to_string(out.join("demo/AccessorInline.java")).expect("host source");
+    assert!(
+        !host.contains("access$"),
+        "an inlined accessor must leave no call behind:\n{host}"
+    );
+    for expected in [
+        "AccessorInline.this.count",
+        "AccessorInline.this.count = value;",
+        "AccessorInline.tag",
+        "AccessorInline.total",
+        "AccessorInline.this.bump()",
+        "AccessorInline.addStatic(x)",
+    ] {
+        assert!(host.contains(expected), "missing {expected:?}:\n{host}");
+    }
+
+    let recompiled = recompile(&work, &out);
+    let java = support::java8();
+    let expected = behavior(&java, &classes, "demo.AccessorInline");
+    assert_eq!(
+        behavior(&java, &recompiled, "demo.AccessorInline"),
+        expected
+    );
+}
+
+/// M1c, ADR 0022 §4: a lambda-body class is written as a standalone class, so
+/// its `access$` call sites keep the call under a `$access$NNN` helper.
+#[test]
+fn a_standalone_class_keeps_its_accessor_under_a_helper_name() {
+    let work = work_dir("accessor-kept");
+    let classes = compile_sources(&work, &fixture_dir("AccessorKept").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+    let fallback = fs::read_to_string(out.join("demo/AccessorKept$1Reader.java"))
+        .expect("the standalone class is written");
+    assert!(
+        fallback.contains("demo.AccessorKept.$access$000(this.this$0)"),
+        "the call site must use the renamed helper:\n{fallback}"
+    );
+    assert!(
+        !fallback.contains(".access$000("),
+        "the original accessor name is not compilable:\n{fallback}"
+    );
+    let host = fs::read_to_string(out.join("demo/AccessorKept.java")).expect("host source");
+    assert!(
+        host.contains("static int $access$000(AccessorKept p0)"),
+        "the host declares the helper (ADR 0015 §7):\n{host}"
+    );
+    let degraded: Vec<&str> = batch
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.degraded.iter().map(|code| code.as_str()))
+        .collect();
+    assert!(degraded.contains(&"AccessorKept"), "degraded: {degraded:?}");
+
+    let recompiled = recompile(&work, &out);
+    assert_recompile_contract(&out, &recompiled);
+    let java = support::java8();
+    let expected = behavior(&java, &classes, "demo.AccessorKept");
+    assert_eq!(behavior(&java, &recompiled, "demo.AccessorKept"), expected);
+}
+
+/// M1c, ADR 0022 §5: a switch over `$SwitchMap$…` in another class becomes
+/// `switch (color) { case RED: … }`, and the holder is not written out, not a
+/// candidate and not a skipped entry (ADR 0022 §1).
+#[test]
+fn a_cross_class_enum_switch_is_restored_and_its_holder_never_appears() {
+    let work = work_dir("enum-switch-cross");
+    let classes = compile_sources(&work, &fixture_dir("EnumSwitchCross").join("src"));
+    let holder = classes.join("demo/EnumSwitchCross$1.class");
+    assert!(
+        holder.is_file(),
+        "javac must have produced the real holder classfile"
+    );
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.skipped, 0, "a holder is not a skipped entry");
+    assert_eq!(
+        batch.summary.candidates, 3,
+        "Color, EnumSwitchCross and the folded member class: {}",
+        batch.summary
+    );
+    assert!(
+        !batch
+            .candidates
+            .iter()
+            .any(|candidate| candidate.class.ends_with("$1")),
+        "the holder is not a candidate"
+    );
+    let tree = read_tree(&out);
+    assert!(
+        !tree.keys().any(|file| file.ends_with("$1.java")),
+        "the holder is never written: {:?}",
+        tree.keys().collect::<Vec<_>>()
+    );
+    let host = fs::read_to_string(out.join("demo/EnumSwitchCross.java")).expect("host source");
+    assert!(
+        host.contains("switch (color) {") && host.contains("case RED:"),
+        "the switch must select on the enum:\n{host}"
+    );
+    assert!(
+        !host.contains("$SwitchMap$") && !host.contains("ordinal()"),
+        "a restored switch never reads the map:\n{host}"
+    );
+    let recompiled = recompile(&work, &out);
+    let java = support::java8();
+    let expected = behavior(&java, &classes, "demo.EnumSwitchCross");
+    assert_eq!(
+        behavior(&java, &recompiled, "demo.EnumSwitchCross"),
+        expected
+    );
+}
+
+/// M1c, ADR 0022 §6: a map that is not restorable but is a real declaration of
+/// this run keeps the int switch and its field, and the class is degraded.
+#[test]
+fn an_unrestorable_self_map_is_kept_and_reported_as_degraded() {
+    let work = work_dir("enum-switch-kept");
+    let classes = compile_sources(&work, &fixture_dir("EnumSwitchKept").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/EnumSwitchKept.java")).expect("host source");
+    assert!(
+        host.contains("private static final int[] $SwitchMap$demo$Color;"),
+        "the map field is kept in its real class:\n{host}"
+    );
+    assert!(
+        host.contains("switch (t0[color.ordinal()])") && host.contains("case 1:"),
+        "the int switch survives:\n{host}"
+    );
+    let degraded: Vec<&str> = batch
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.degraded.iter().map(|code| code.as_str()))
+        .collect();
+    assert!(
+        degraded.contains(&"EnumSwitchKept"),
+        "degraded: {degraded:?}"
+    );
+    let recompiled = recompile(&work, &out);
+    let java = support::java8();
+    let expected = behavior(&java, &classes, "demo.EnumSwitchKept");
+    assert_eq!(
+        behavior(&java, &recompiled, "demo.EnumSwitchKept"),
+        expected
+    );
+}
+
+/// M1c, ADR 0022 §1: a unit whose only classfile is a holder is an input-level
+/// failure (exit 3), and the holder as a single-class input keeps the v0.1
+/// class-level failure (exit 5).
+#[test]
+fn a_holder_input_is_a_unit_error_or_a_class_failure() {
+    let work = work_dir("holder-only");
+    let classes = compile_sources(&work, &fixture_dir("EnumSwitchCross").join("src"));
+    let holder = classes.join("demo/EnumSwitchCross$1.class");
+    let bytes = fs::read(&holder).expect("holder bytes");
+
+    // Single-class input: the v0.1 rule still applies (EnclosingMethod makes it
+    // a local/anonymous class, so `EmitFailed` and exit 5).
+    let error = kurisu::decompile(&bytes).expect_err("a holder is not an output unit");
+    assert_eq!(error.code, DiagCode::EmitFailed);
+    // Exit 5 is the class-level failure code for a single-class input. The
+    // binary is the only place that maps a code to the process exit status, so
+    // this asserts the code, not the number.
+    assert_eq!(error.code, DiagCode::EmitFailed);
+
+    // A unit that holds nothing but the holder is an empty unit.
+    let only = work.join("only-holder");
+    fs::create_dir_all(only.join("demo")).expect("holder dir");
+    fs::copy(&holder, only.join("demo/EnumSwitchCross$1.class")).expect("copy holder");
+    let out = work.join("only-holder-out");
+    let error = decompile_unit(
+        &only,
+        &kurisu::Options {
+            out: Some(out.clone()),
+            ..kurisu::Options::default()
+        },
+    )
+    .expect_err("a holder-only unit is an input error");
+    assert_eq!(error.code, DiagCode::InvalidClassfile);
+    assert_eq!(error.code, DiagCode::InvalidClassfile);
+    assert!(
+        !out.exists(),
+        "an input-level failure never writes an output tree"
+    );
+}
+
+/// M1b handoff, ADR 0015 §7: a standalone class calling a member class's
+/// private constructor keeps the accessor constructor, with the marker
+/// parameter printed as `Object` and the call site passing `null`.
+#[test]
+fn a_standalone_class_keeps_the_accessor_constructor_with_an_object_marker() {
+    let work = work_dir("accessor-ctor");
+    let classes = compile_sources(&work, &fixture_dir("AccessorCtor").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/AccessorCtor.java")).expect("host source");
+    assert!(
+        host.contains("Box(int p0, Object p1) {"),
+        "the marker parameter is spelled `Object`:\n{host}"
+    );
+    assert!(
+        host.contains("this(p0);"),
+        "the kept constructor delegates to the real one:\n{host}"
+    );
+    let fallback = fs::read_to_string(out.join("demo/AccessorCtor$1Maker.java"))
+        .expect("the standalone class is written");
+    assert!(
+        fallback.contains("new demo.AccessorCtor.Box(7, null)"),
+        "the call site passes `null` for the marker:\n{fallback}"
+    );
+    let recompiled = recompile(&work, &out);
+    let java = support::java8();
+    let expected = behavior(&java, &classes, "demo.AccessorCtor");
+    assert_eq!(behavior(&java, &recompiled, "demo.AccessorCtor"), expected);
 }
