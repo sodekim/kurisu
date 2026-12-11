@@ -65,7 +65,7 @@ fn is_subtype(&self, from: &ClassRef, to: &ClassRef) -> Verdict
 - `from == java/lang/Object` → 祖先集合 `{Object}`、完整；`to` 不是 `Object` 时回答 `No`。
 - `from` 是数组描述符（`[` 开头）：只对 `to == Object` 回答 `Yes`；其余 `Unknown`（数组不进类型面）。
 - 其余：取 `from` 的祖先集合（含自身，`BTreeSet<ClassRef>`）。目标在集合里 → `Yes`；集合 `complete && 目标不在` → `No`；否则 `Unknown`。
-- 祖先集合由 `HierarchyWalker` 逐步驱动（ADR 0016 §6）：`super_class`/`interfaces` 只经 `Ctx` 直查；每个节点计数；`max_hierarchy_nodes` 超限 → `complete=false`；visited 命中 → 成环，`complete=false`；`Absent`/`Failed`/`Unavailable` → 该分支未知，`complete=false`。`java/lang/Object` 是已知终点，不查它的父类。
+- 祖先集合由 `HierarchyWalker` 逐步驱动（ADR 0016 §6）：`super_class`/`interfaces` 只经 `Ctx` 直查；每个节点计数；`max_hierarchy_nodes` 超限 → `complete=false`；**当前遍历路径**命中 → 成环，`complete=false`；同一祖先经另一条路径再次到达（diamond revisit，含 `C extends B, I` 且 `B implements I` 的字面形状）只跳过该节点，不报环、不清 `complete`；`Absent`/`Failed`/`Unavailable` → 该分支未知，`complete=false`。`java/lang/Object` 是已知终点，不查它的父类。
 
 `needs_cast` 的 class→class 分支改为：`is_subtype(from, to) == Yes` 时不插 cast；`No`/`Unknown` 维持 v0.1（除 `to == Object`、`from == to` 等既有快路径）。字节码里的 `checkcast` 一律保留，不由继承删除。数组、原始、装箱、`Intersection`、`Unknown` 的既有分支不变；不扩展现有 cast 的 `widens_target` 检查。
 
@@ -141,6 +141,7 @@ fn is_subtype(&self, from: &ClassRef, to: &ClassRef) -> Verdict
 
 - T0（#53）：混合引用三元（`String`/`Integer`）、数组三元（两个分支顺序）、`Base`/`Derived` 两个顺序、三级继承链 cast 省略（单元内或 `-cp`）、同一输入无 `-cp` 的 cast 保留对照、`Object` 上下文接口/抽象类公共上界、跨包 package-private 候选过滤、300 层链截断（单测）。每个正例仍走「javac 8 编译 → 运行记 stdout → 反编译 → 重编译 → 运行 diff」。
 - T1 golden 钉住上述形状与公共上界选择；T2 不新增 diag 码/指标，jar 语料自然覆盖 cast 省略；`HierarchyTruncated`/`HierarchyCycle` 的 ratchet 在 #51 重录 baseline 时按「每输出单元每类一条」计，不能被查询次数放大。
+- **正向 LUB 选择在源码文本上不可观测**：`Ternary` 两支的合并类型只在 `emit::expr_static_type`/`TypeTable` 里存在，源码既不打印类型变量也不打印 LUB，两个候选上界只要都「可赋值」就产出同一份 `.java`。所以「取外部祖先/取更近的公共上界」不能用 golden 断言，只能由 IR 级单测钉住（`TypeTable` 的已解类型 + `Lub` 选择），T1 只能反向确认「不出现不该有的 `cast`」。验收口径同此。
 - 单类输入的无 `-cp` 回归 fixture 必须钉住一个两支同类型的正常三元，证明 §2 只改两支类型不同的形状。
 - 落点：`src/types` 的 `needs_cast`/Ternary 分支、`passes::ternary` 的类型种子、新增 `TypeHierarchy`、`drive` 的组装；`src/ir/CONTRACT.md` 只加注释级说明，不改 `TypeVar`/`TypeRef` 形状。
 - 本票只写 ADR/GLOSSARY；产品代码不在本票范围，规格并入 #54，不毕业新票。

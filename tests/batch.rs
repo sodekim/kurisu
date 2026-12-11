@@ -557,6 +557,85 @@ fn a_single_class_keeps_the_v0_1_surface() {
     );
 }
 
+/// Pack a compiled tree into a jar under the test work directory. The same
+/// harness packs every T1/T0 unit, so a batch-level jar case exercises the
+/// exact container the fixtures use (spec §9.3, ADR 0024 §5).
+fn pack_jar(work: &Path, classes: &Path, file_name: &str, reverse: bool) -> PathBuf {
+    support::units::pack_jar("batch", classes, work, file_name, reverse)
+}
+
+/// A jar input is not a second code path: the same tree, in entry order and
+/// reversed, must produce the same files and the same summary as the
+/// directory (spec §9.2, ADR 0015 §1).
+#[test]
+fn a_jar_input_writes_the_directory_tree_and_summary() {
+    let work = work_dir("jar-positive");
+    let classes = compile_shapes(&work);
+    let dir_out = work.join("dir-out");
+    let dir_run = run(&[&classes.to_string_lossy(), "-o", &dir_out.to_string_lossy()]);
+    assert_exit(&dir_run, 0);
+
+    for (jar_name, reverse) in [("unit.jar", false), ("unit-reverse.jar", true)] {
+        let jar = pack_jar(&work, &classes, jar_name, reverse);
+        let out = work.join(format!("out-{jar_name}"));
+        let output = run(&[&jar.to_string_lossy(), "-o", &out.to_string_lossy()]);
+        assert_exit(&output, 0);
+        assert!(output.stdout.is_empty(), "a batch never writes stdout");
+        assert_eq!(
+            support::units::read_tree(&out),
+            support::units::read_tree(&dir_out),
+            "{jar_name}: the container must not change a byte"
+        );
+        assert_eq!(
+            summary_line(&stderr(&output)),
+            summary_line(&stderr(&dir_run)),
+            "{jar_name}: the summary is the same unit"
+        );
+    }
+}
+
+/// Exit 6 from a jar: a class the run cannot accept is reported, the rest of
+/// the unit's tree rules still hold, and the summary counts the jar's entries.
+#[test]
+fn a_jar_with_an_unsupported_class_exits_6() {
+    let work = work_dir("jar-version");
+    let classes = compile_shapes(&work);
+    patch_major(&classes.join("demo/Shapes.class"), 53);
+    let jar = pack_jar(&work, &classes, "unit.jar", false);
+    let out = work.join("out");
+    let output = run(&[&jar.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 6);
+    assert!(output.stdout.is_empty());
+    let stderr = stderr(&output);
+    assert!(stderr.contains("error[UnsupportedVersion]"), "{stderr}");
+    assert_eq!(
+        summary_line(&stderr).trim(),
+        "kurisu: summary: candidates=2 files=0 failed=2 skipped=0 placeholders=0 degraded=0"
+    );
+}
+
+/// Exit 7 from a jar: the target file cannot be written, so no unit of the run
+/// has a file and the summary says so (ADR 0017 §5).
+#[test]
+fn a_jar_with_a_squatted_target_exits_7() {
+    let work = work_dir("jar-write-failure");
+    let classes = compile_shapes(&work);
+    let jar = pack_jar(&work, &classes, "unit.jar", false);
+    let out = work.join("out");
+    fs::create_dir_all(out.join("demo/Shapes.java")).expect("squat the target");
+    let output = run(&[&jar.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_exit(&output, 7);
+    let stderr = stderr(&output);
+    assert!(stderr.contains("error[WriteFailed]"), "{stderr}");
+    let summary = summary_line(&stderr).trim().to_string();
+    assert!(summary.contains("files=0"), "{summary}");
+    assert!(summary.contains("failed=2"), "{summary}");
+    assert!(
+        out.join("demo/Shapes.java").is_dir(),
+        "the squatter keeps its place"
+    );
+}
+
 fn patch_major(path: &Path, major: u16) {
     let mut bytes =
         fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));

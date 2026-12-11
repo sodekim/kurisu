@@ -426,7 +426,18 @@ fn assemble(
         .collect::<BTreeMap<_, _>>();
 
     if candidates.is_empty() {
-        return Err(invalid("input contains no Java 8 classes"));
+        // The unit-level abort is one line, so the entry diagnostics that were
+        // already collected (module-info/package-info/multi-release) would be
+        // lost; name the skipped entries in the message instead (ADR 0017 §4).
+        let mut message = String::from("input contains no Java 8 classes");
+        if !skipped.is_empty() {
+            message.push_str(&format!(
+                " ({} skipped: {})",
+                skipped.len(),
+                skipped.join(", ")
+            ));
+        }
+        return Err(invalid(&message));
     }
 
     Ok(InputUnit {
@@ -596,6 +607,14 @@ mod tests {
             .unwrap_or_else(|| panic!("an empty unit must fail"));
         assert_eq!(error.code, DiagCode::InvalidClassfile);
         assert_eq!(error.stage, Stage::Input);
+        // The entry diagnostics of the abort are one line: the skipped entries
+        // must still be named, or a user cannot tell an empty directory from a
+        // directory that only held `module-info.class` (ADR 0017 §4).
+        assert!(
+            error.message.contains("module-info.class"),
+            "the abort message names the skipped entries: {}",
+            error.message
+        );
 
         let empty = scratch("input/empty-dir");
         assert!(InputUnit::build(&empty, InputKind::Dir).is_err());

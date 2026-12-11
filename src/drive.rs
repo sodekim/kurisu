@@ -136,6 +136,11 @@ pub struct MethodReport {
     pub desc: String,
     pub stats: Option<StructureStats>,
     pub stub: Option<DiagCode>,
+    /// Whether the classfile gave this method code. Only such a method can be a
+    /// placeholder, so this is the guard a late `stub` merge needs: a report
+    /// built before `inits`/`emit` decides is corrected from the declaration,
+    /// and the placeholder total may only grow for a real body (spec §7.2).
+    pub code: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -835,6 +840,7 @@ pub(crate) fn build_report(
             desc: method.desc.to_string(),
             stats: stats.get(index).cloned().flatten(),
             stub: stubs.get(index).copied().flatten(),
+            code: method.code.is_some(),
         });
     }
     Report {

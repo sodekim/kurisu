@@ -24,6 +24,9 @@ const UNITS: &[(&str, u32)] = &[
     ("LambdaPromote", 2),
     ("LocalInLambda", 1),
     ("CaptureUnused", 2),
+    // B7: the anonymous class built in a `for` header slot inlines, so the
+    // unit writes one file and nothing is degraded.
+    ("AnonHeader", 0),
     ("JarTree", 0),
     // M1c: cross-classfile synthetic members (ADR 0022). The count is the
     // number of degraded *codes* across candidates; `summary.degraded` counts
@@ -32,7 +35,7 @@ const UNITS: &[(&str, u32)] = &[
     ("AccessorKept", 2),
     ("EnumSwitchCross", 0),
     ("EnumSwitchKept", 1),
-    ("AccessorCtor", 2),
+    ("AccessorCtor", 1),
     // M2: enum constant body promotion (ADR 0021). A claimed body is written
     // inside its enum's file, so it never counts as degraded.
     ("EnumBody", 0),
@@ -881,6 +884,20 @@ fn a_standalone_class_keeps_the_accessor_constructor_with_an_object_marker() {
     assert!(
         host.contains("this(p0);"),
         "the kept constructor delegates to the real one:\n{host}"
+    );
+    // The synthetic marker type of the kept accessor constructor
+    // (`AccessorCtor$1`) is a compiler artifact: no source form, no file, and no
+    // `LocalAnonEscaped` for it (M4c marker-class rule).
+    assert!(
+        !out.join("demo/AccessorCtor$1.java").exists(),
+        "the accessor marker class must not be written"
+    );
+    assert!(
+        batch
+            .writes
+            .iter()
+            .all(|write| !write.contains("AccessorCtor$1.java")),
+        "the marker class is not in the write plan"
     );
     let fallback = fs::read_to_string(out.join("demo/AccessorCtor$1Maker.java"))
         .expect("the standalone class is written");

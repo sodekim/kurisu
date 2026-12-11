@@ -90,7 +90,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
 - `elided_params` 只对还原后的成员内部类构造器（外部实例，1）与简单 enum 构造器（`(String,int)` header，2）非零：它省略前导参数，但**不重编号槽位**（`LocalId` 身份不变）。
-- `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + throw`），emit 原样打印 `body`（ADR 0012 §6）。
+- `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw new UnsupportedOperationException("kurisu: <Code>")`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + Throw`），emit **只**从 `body` 取那条 `CtorCall` 渲染 head，然后打印同一条固定 `throw`——不逐句打印 `body`，也不打印 `Throw` 之外的东西；head 的目标或实参不可渲染时按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value` 或零值补全），`inits` 填实例字段。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
 
 ## 3. prepare
@@ -358,7 +358,9 @@ pub struct EmitOutput {
 }
 ```
 
-- **引用闭包的覆盖范围**：`close_references` 走查每个方法体与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用是类级 `EmitFailed`。`decl.initializer`（内联匿名类 `super(...)` 之后的语句）与 body 里的局部/匿名类声明**不在**这里走查：它们由 `local_class` 在 `prepare` 之后填入，此时树还不完整，单元级兜底归 [#68](https://github.com/sodekim/kurisu/issues/68)。顺序上是「`prepare` → `local_class` → `inits`/`emit`」，任何新增的走查都必须落在 `local_class` 之后。
+- **引用闭包的覆盖范围**：`close_references` 走查每个方法体（含 lambda 体，`ir::walk::for_each_body_stmt`）与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用是类级 `EmitFailed`。
+- `decl.initializer`（内联匿名类 `super(...)` 之后的语句、常量体的残余 `<init>`）**不需要**第二次走查，不是漏项：它的语句就是被 demote 之前的 `<init>` 体（或匿名类的 `<init>` 体），而那个方法体在 `prepare` 时已经被 `close_references` 走过一遍；demote 只搬语句、不引入新引用（M4c 收窄口径，取代 #68 里「单元级兜底」的写法）。
+- body 里的局部/匿名类声明同样不在 `close_references` 里走查：它们是独立的 `ClassDecl`（各自一份 classfile），分别走自己的 `close_references`，`local_class` 只决定它们挂在哪里。顺序上是「`prepare` → `enum_body` → `local_class` → `inits`/`emit`」；任何新增的走查都必须证明自己覆盖的是新语句，而不是已走查语句的搬运。
 - **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
 - **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。

@@ -1473,6 +1473,41 @@ mod tests {
         field(name, flags)
     }
 
+    /// A constant body prints no constructor: its residual `<init>` becomes the
+    /// instance initializer block. The declaration has exactly one initializer
+    /// slot, so a second one is an internal error, not a silent overwrite
+    /// (ADR 0021 §2).
+    #[test]
+    fn a_constant_body_that_already_has_an_initializer_fails() {
+        let residual = || {
+            body(vec![
+                super_call(Vec::new()),
+                Stmt::Expr(int_const(7)),
+                ret(),
+            ])
+        };
+        let mut decl = class(vec![], vec![method_of(0, "<init>", "()V", residual())]);
+        decl.kind = crate::ir::unit::ClassKind::EnumConstantBody;
+        decl.initializer = Some(body(vec![Stmt::Expr(int_const(0))]));
+        let error = demote_constant_body_ctor(&mut decl).expect_err("two initializers");
+        assert_eq!(error.code, DiagCode::EmitFailed);
+        assert!(
+            error.message.contains("was already set"),
+            "{}",
+            error.message
+        );
+
+        // The healthy shape: the residual statements replace the empty slot.
+        let mut decl = class(vec![], vec![method_of(0, "<init>", "()V", residual())]);
+        decl.kind = crate::ir::unit::ClassKind::EnumConstantBody;
+        demote_constant_body_ctor(&mut decl).expect("demote");
+        assert!(decl.methods.is_empty(), "a constant body prints no ctor");
+        assert!(
+            decl.initializer.is_some(),
+            "the residual becomes the initializer"
+        );
+    }
+
     #[test]
     fn shared_prefix_is_promoted_and_the_rest_stays() {
         let first = body(vec![

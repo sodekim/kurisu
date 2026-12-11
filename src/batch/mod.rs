@@ -907,7 +907,6 @@ fn drive_output_unit(
         refused_by_class.get(&root_class.this_class),
     );
     sync_decl_stubs(
-        &root_class,
         find_decl(&unit_ir.root, &root_class.this_class),
         &mut root_stubs,
     );
@@ -946,11 +945,7 @@ fn drive_output_unit(
             &mut collected,
             refused_by_class.get(&class.this_class),
         );
-        sync_decl_stubs(
-            &class,
-            find_decl(&unit_ir.root, &class.this_class),
-            &mut stubs,
-        );
+        sync_decl_stubs(find_decl(&unit_ir.root, &class.this_class), &mut stubs);
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
         let report = drive::build_report(&class, &stats, &stubs, passes);
@@ -979,6 +974,13 @@ fn drive_output_unit(
     for (name, (class, mut report, mut collected)) in enum_body_reports {
         let refused = refused_by_class.get(&class).cloned().unwrap_or_default();
         mark_refused(&mut report, &mut collected, &refused);
+        // The body (or a member folded into it) was emitted as part of the
+        // enum's tree, so `inits`/`emit` may have refused a method after this
+        // report was built (ADR 0021 §6, spec §7.2).
+        sync_report_stubs(
+            find_decl(&unit_ir.root, &ClassRef::new(name.as_str())),
+            &mut report,
+        );
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class));
         let dump = local_dumps.remove(&name).flatten();
@@ -1058,6 +1060,9 @@ fn drive_output_unit(
             .filter_map(|refused| refused.method.map(|method| (method, refused.diag)))
             .collect();
         mark_refused(&mut report, &mut collected, &standalone_refused);
+        // The standalone class is its own output unit: `inits`/`emit` decided
+        // on this declaration after the report was built (spec §7.2).
+        sync_report_stubs(Some(&standalone_unit.root), &mut report);
         let mut diags: Vec<DiagError> = drive::sort_collected_diags(collected);
         diags.extend(local_class_diags(&local_outcome.diags, &name));
         diags.extend(rendered.diags.clone());
@@ -1077,9 +1082,15 @@ fn drive_output_unit(
             local_class::Placement::Inline => {
                 let mut diags = local_class_diags(&local_outcome.diags, name);
                 diags.extend(entry_diag_errors(plan, &ClassRef::new(name.as_ref())));
-                let (report, collected) = local_reports
+                let (mut report, collected) = local_reports
                     .remove(name)
                     .unwrap_or_else(|| (empty_report(), Vec::new()));
+                // An inlined local class is emitted inside its host, so its
+                // declaration is the last word on its placeholders (spec §7.2).
+                sync_report_stubs(
+                    find_decl(&unit_ir.root, &ClassRef::new(name.as_ref())),
+                    &mut report,
+                );
                 let sorted = drive::sort_collected_diags(collected);
                 let mut all = sorted;
                 all.extend(diags);
@@ -1125,7 +1136,19 @@ fn drive_output_unit(
         };
         outcomes.push(CandidateOutcome::failed(name, code, lines));
     }
-    for (name, (parent, report, mut collected)) in deferred_reports {
+    for (name, (parent, mut report, mut collected)) in deferred_reports {
+        // A deferred member folds into its parent's file; its declaration is
+        // under the host (inline) or the standalone fallback root (spec §7.2).
+        let member = ClassRef::new(name.as_str());
+        sync_report_stubs(
+            find_decl(&unit_ir.root, &member).or_else(|| {
+                local_outcome
+                    .standalones
+                    .iter()
+                    .find_map(|root| find_decl(root, &member))
+            }),
+            &mut report,
+        );
         let parent_placement = local_outcome.placements.get(parent.as_str());
         let (verdict, target, failure) = match parent_placement {
             Some(local_class::Placement::Inline) => (UnitVerdict::Folded, Some(file.clone()), None),
@@ -1184,7 +1207,7 @@ fn find_decl<'a>(decl: &'a ClassDecl, name: &ClassRef) -> Option<&'a ClassDecl> 
 /// `summary.placeholders` and exit 4 all come from `stubs`, so copy the
 /// declaration's verdict back before the report exists — a placeholder missed
 /// here silently turns exit 4 into exit 0 (spec §7.2, ADR 0017 §1).
-fn sync_decl_stubs(class: &ClassFile, decl: Option<&ClassDecl>, stubs: &mut [Option<DiagCode>]) {
+fn sync_decl_stubs(decl: Option<&ClassDecl>, stubs: &mut [Option<DiagCode>]) {
     let Some(decl) = decl else {
         return;
     };
@@ -1192,12 +1215,39 @@ fn sync_decl_stubs(class: &ClassFile, decl: Option<&ClassDecl>, stubs: &mut [Opt
         let Some(stub) = method.stub else {
             continue;
         };
-        let index = class
-            .methods
-            .iter()
-            .position(|info| info.name == method.info.name && info.desc == method.info.desc);
-        if let Some(slot) = index.and_then(|index| stubs.get_mut(index)) {
+        // `MethodDecl.id` is the classfile method index `prepare` selected by,
+        // which is exactly the index the stub array and the report are keyed by.
+        if let Some(slot) = stubs.get_mut(usize::from(method.id.0)) {
             *slot = Some(stub);
+        }
+    }
+}
+
+/// The same single-source rule for a report that already exists: an enum
+/// constant body, an inlined local class or a standalone fallback is emitted
+/// after its report was built, so the declaration's placeholder must be pulled
+/// back into the report (and its total) instead of being lost.
+///
+/// Monotone by construction: a report placeholder already set — the reference
+/// closure's reason — is never replaced, and a method without code is never
+/// counted (ADR 0022 §7.3, spec §7.2).
+fn sync_report_stubs(decl: Option<&ClassDecl>, report: &mut Report) {
+    let Some(decl) = decl else {
+        return;
+    };
+    for method in &decl.methods {
+        let Some(stub) = method.stub else {
+            continue;
+        };
+        let Some(slot) = report.methods.get_mut(usize::from(method.id.0)) else {
+            continue;
+        };
+        if slot.stub.is_some() {
+            continue;
+        }
+        slot.stub = Some(stub);
+        if slot.code {
+            report.totals.placeholders = report.totals.placeholders.saturating_add(1);
         }
     }
 }
@@ -1541,6 +1591,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::ir::unit::{ClassKind, MethodDecl, MethodId};
     use crate::model::{ClassFile, MethodDescriptor, MethodInfo};
 
     fn sample_class(methods: usize) -> ClassFile {
@@ -1577,6 +1628,134 @@ mod tests {
                 .map(|pass| (pass.name(), PassStats::default()))
                 .collect(),
         }
+    }
+
+    /// A class whose methods carry (or lack) a `Code` attribute, so the
+    /// placeholder denominator behaves like a real classfile.
+    fn class_with_code(code: &[bool]) -> ClassFile {
+        let method = |(index, has_code): (usize, &bool)| {
+            Arc::new(MethodInfo {
+                flags: crate::model::AccessFlags::empty(),
+                name: Arc::from(format!("m{index}").as_str()),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: has_code.then(|| crate::model::CodeView {
+                    max_stack: 0,
+                    max_locals: 0,
+                    code_len: 0,
+                    instrs: Vec::new(),
+                    handlers: Vec::new(),
+                    lvt: Vec::new(),
+                    lvtt: Vec::new(),
+                    frames: Vec::new(),
+                }),
+            })
+        };
+        let mut class = sample_class(0);
+        class.methods = code.iter().enumerate().map(method).collect();
+        class
+    }
+
+    /// A declaration whose method `index` carries `stub`, leaving every other
+    /// method alone.
+    fn decl_with_stub(class: &ClassFile, with_stub: usize, stub: Option<DiagCode>) -> ClassDecl {
+        let mut decl = ClassDecl {
+            name: class.this_class.clone(),
+            kind: ClassKind::TopLevel,
+            inner_name: None,
+            standalone: false,
+            captures: Vec::new(),
+            initializer: None,
+            flags: crate::model::AccessFlags::empty(),
+            super_: None,
+            interfaces: Vec::new(),
+            signature: None,
+            fields: Vec::new(),
+            methods: Vec::new(),
+            static_init: None,
+            inner: Vec::new(),
+            enum_constants: Vec::new(),
+        };
+        for (index, info) in class.methods.iter().enumerate() {
+            decl.methods.push(MethodDecl {
+                id: MethodId(index as u16),
+                info: info.clone(),
+                body: None,
+                elided_params: 0,
+                enum_header: false,
+                accessor_marker: false,
+                stub: if index == with_stub { stub } else { None },
+            });
+        }
+        decl
+    }
+
+    /// The declaration-level refusal that `inits`/`emit` wrote after the report
+    /// was built (enum constant body, inlined local, standalone fallback) must
+    /// land in the report and its total: the declaration is the single source.
+    #[test]
+    fn a_late_declaration_stub_reaches_a_built_report() {
+        let class = class_with_code(&[true, true, false]);
+        let mut report = drive::build_report(
+            &class,
+            &[None, None, None],
+            &[None, None, None],
+            empty_passes(),
+        );
+        assert_eq!(report.totals.placeholders, 0);
+
+        let decl = decl_with_stub(&class, 1, Some(DiagCode::CtorUnrepresentable));
+        sync_report_stubs(Some(&decl), &mut report);
+
+        assert_eq!(report.methods[1].stub, Some(DiagCode::CtorUnrepresentable));
+        assert_eq!(report.totals.placeholders, 1);
+    }
+
+    /// Monotone: a placeholder the report already carries (the reference
+    /// closure's reason) is never replaced, and never counted twice.
+    #[test]
+    fn a_late_declaration_stub_never_replaces_a_report_stub() {
+        let class = class_with_code(&[true, true]);
+        let mut report = drive::build_report(
+            &class,
+            &[None, None],
+            &[Some(DiagCode::Unrepresentable), None],
+            empty_passes(),
+        );
+        assert_eq!(report.totals.placeholders, 1);
+
+        let mut decl = decl_with_stub(&class, 0, Some(DiagCode::CtorUnrepresentable));
+        decl.methods[1].stub = Some(DiagCode::EmitFailed);
+        sync_report_stubs(Some(&decl), &mut report);
+
+        assert_eq!(report.methods[0].stub, Some(DiagCode::Unrepresentable));
+        assert_eq!(report.methods[1].stub, Some(DiagCode::EmitFailed));
+        assert_eq!(report.totals.placeholders, 2);
+    }
+
+    /// A method without code is never a placeholder: the declaration may carry
+    /// a verdict for it, but the total (the placeholder-rate denominator) must
+    /// not move.
+    #[test]
+    fn a_late_declaration_stub_on_a_bodyless_method_stays_out_of_the_total() {
+        let class = class_with_code(&[true, false]);
+        let mut report = drive::build_report(&class, &[None, None], &[None, None], empty_passes());
+        let decl = decl_with_stub(&class, 1, Some(DiagCode::EmitFailed));
+        sync_report_stubs(Some(&decl), &mut report);
+        assert_eq!(report.methods[1].stub, Some(DiagCode::EmitFailed));
+        assert_eq!(report.totals.placeholders, 0);
+    }
+
+    /// The declaration's own index is the classfile method index, which is what
+    /// the stub array and the report are keyed by (no name/desc lookup).
+    #[test]
+    fn a_declaration_stub_syncs_by_method_index() {
+        let class = sample_class(2);
+        let mut stubs = vec![None, None];
+        let decl = decl_with_stub(&class, 1, Some(DiagCode::CtorUnrepresentable));
+        sync_decl_stubs(Some(&decl), &mut stubs);
+        assert_eq!(stubs, [None, Some(DiagCode::CtorUnrepresentable)]);
     }
 
     /// B3: the reference closure's rejections must be merged before the report

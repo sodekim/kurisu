@@ -59,7 +59,7 @@ ADR 0014 已经把失败分成两层：**单元级**（位置参数读不到、�
 | 宿主类级失败，随宿主失败的成员/局部/匿名类 | 级联失败 | 随宿主不写 | 6（逐个计入失败） |
 | 同名冲突：保留首个，其余条目丢弃 | 跳过条目 | 保留项写出 | 0 |
 | `MisplacedClass`（条目路径与 `this_class` 不符） | 诊断 warn | 按 `this_class` 写出 | 0 |
-| `META-INF/versions/**` | 跳过条目 | 忽略 | 0 |
+| `META-INF/versions/**` | 跳过条目（**不计 `skipped`**，只报一条单元级 `UnsupportedMultiRelease`） | 忽略 | 0 |
 | `module-info.class`、`package-info.class` | 跳过条目（warn `UnsupportedEntry`） | 忽略 | 0 |
 | 非 class 文件 | 不收、不诊断 | 无 | 0 |
 | 方法占位体 | 方法级降级 | 写出完整源码 | 4 |
@@ -87,7 +87,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 | `candidates` | 结构过滤后真正尝试反编译的候选类数；含 `major != 52`、损坏条目、`MissingHost`、随宿主级联的类 |
 | `files` | 实际成功写出的 `.java` 文件数 |
 | `failed` | 完全没有任何输出文件的候选类数；含自身失败、级联失败与写失败 |
-| `skipped` | 有意不尝试的 class 条目数：`module-info`、`package-info`、multi-release 版本条目、重复条目 |
+| `skipped` | 有意不尝试的 class 条目数：`module-info`、`package-info`、重复条目。multi-release 版本条目**不**计入：整片多版本切片只报一条单元级 `UnsupportedMultiRelease`（规格 §9.2 P16、`manifest.toml` 的 `MultiRelease` 行为 `skipped=0`） |
 | `placeholders` | 写出源码中的方法占位体数量 |
 | `degraded` | 以 degraded 形态写出的候选类数，按类去重；含独立回退、保留合成捕获成员、`CaptureDiverged` 等 warn 档，不含方法占位 |
 
@@ -104,6 +104,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 ### 4 诊断聚合与顺序
 
 - **单元级诊断先于逐类诊断**（如 `UnsupportedMultiRelease`），逐类诊断按 ADR 0014 的确定顺序（类内部名字节序；同名以定位串打破平局）流式输出。
+- **exit 3 不保留已收集的条目诊断**（M4c 决定）：单元级中止是「处理前」的一行错误，进程还没进入批次输出阶段，所以 `warn[UnsupportedEntry]`/`UnsupportedMultiRelease` 这类已经收集的 warn 不打印——否则 3 会出现「warn 说完就错误退出」的半截输出，与「3 没有产物」的口径冲突。信息不丢：中止消息里点名被跳过的条目（`input contains no Java 8 classes (2 skipped: module-info.class, p/package-info.class)`），T0 的 `OnlySynthetic` 仍只锁一条 `error[InvalidClassfile]`。
 - 最后一行是批次汇总；之前是诊断行。没有单独的失败清单文件。
 - **失败按根因报一行**：宿主类级失败只报宿主自己的 error；随宿主失败的成员/局部/匿名类计入 `failed`，不再逐个打诊断。`MissingHost` 是各自独立的根因（宿主本来就不在单元里），仍每类一行。写失败只在失败的目标文件上报 `WriteFailed`；因宿主写失败而不再写的依赖类计入 `failed`，不重复报。
 - 处理顺序保证宿主先于依赖类：宿主写失败后，依赖类不再写出，也不产生独立文件。

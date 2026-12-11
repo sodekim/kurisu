@@ -17,6 +17,11 @@ public class EnumSwitchDegraded {
         }
     }
 
+    /** Never refused: the probe observes the healthy side of the same class. */
+    int healthy(int value) {
+        return value + 1;
+    }
+
     public static void main(String[] args) {
         Color.Picker picker = new Color.Picker();
         System.out.println("A" + picker.pick(Color.RED));

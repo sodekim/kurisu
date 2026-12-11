@@ -1,0 +1,10 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.AnonHeader.run(int) -> int  ty=int  bci=4
+          const 3  ty=int  bci=3
+    return

@@ -21,4 +21,16 @@ body main (java.lang.String[]) -> void access=public static
         local x3.0  ty=java.io.PrintStream  bci=24
         length  ty=int  bci=30
           invoke static demo.EnumBodyNestedEnum.Kind.values() -> demo.EnumBodyNestedEnum.Kind[]  ty=demo.EnumBodyNestedEnum.Kind[]  bci=27
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=34
+    decl x5.0 : int
+      invoke static demo.EnumBodyNestedEnum.rank(demo.EnumBodyNestedEnum.Kind) -> int  ty=int  bci=40
+        fieldget static demo.EnumBodyNestedEnum.Kind.SMALL : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=37
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=50
+        local x4.0  ty=java.io.PrintStream  bci=34
+        binop add  ty=int  bci=49
+          local x5.0  ty=int  bci=40
+          invoke static demo.EnumBodyNestedEnum.rank(demo.EnumBodyNestedEnum.Kind) -> int  ty=int  bci=46
+            fieldget static demo.EnumBodyNestedEnum.Kind.LARGE : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=43
     return

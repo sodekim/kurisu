@@ -118,7 +118,8 @@ body 判定是结构化的，全部成立才算：
 ### 7 IR 与管线落点
 
 - `src/ir/unit.rs`：`ClassDecl` 增加 `enum_constants: Vec<EnumConstantDecl>`；`EnumConstantDecl { field: Arc<FieldInfo>, args: Vec<Expr>, body: Option<ClassDecl> }`；`ClassKind` 增加 `EnumConstantBody`（无源码名、无 captures），body 复用 `initializer: Option<Body>`。`enum_constants` 为空表示不是提升形态。
-- 新增 IR-B pass `enum_body`，顺序固定为 `passes → enum_body → local_class → prepare → inits → emit`：
+- 新增 IR-B pass `enum_body`，顺序固定为 `passes → prepare → enum_body → local_class → inits → emit`：
+  - `prepare` 必须先跑：它才是造 `ClassDecl`/`MethodDecl` 的那一步，`enum_body` 认领的 body 声明、`local_class` 要搬的局部/匿名类都只存在于 `Unit` 里；在 `prepare` 之前插 pass 没有声明可改（M2 实测顺序，M4 收口改口）。
   - `enum_body` 在每个输出单元上跑：用输入单元的 classfile 元数据分类 body、把 body 解出的 `ClassDecl` 挂进宿主 `enum_constants`、重写常量实参、摘除 `<clinit>` 机器码、归整构造器头、把余下静态初始化放回 `ClassDecl.static_init`；
   - `local_class` 之后再把 body 的 `initializer`、`Body.nested`、成员内部类递归处理；它必须跳过已认领的 body，不能把 `new E$k` 当匿名类；
   - `prepare` 的 `EnumMode` 增加提升形态（`Simple` / `Promoted` / `Complex` / `NotEnum`）：`enum_constants` 非空即 `Promoted`；`inits` 对 `Promoted` 与简单 enum 一样去掉 header，并额外允许带实参的构造器。

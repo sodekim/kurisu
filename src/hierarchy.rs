@@ -388,6 +388,45 @@ mod tests {
         );
     }
 
+    /// The literal diamond: `C extends B implements I` while `B implements I`
+    /// is legal Java. `I` is met twice, but only once on each path, so it is a
+    /// revisit, not a cycle: no `HierarchyCycle`, the ancestor set stays
+    /// complete, and a negative answer is still provable (ADR 0016 §6, ADR
+    /// 0023 §3).
+    #[test]
+    fn a_literal_diamond_is_a_revisit_not_a_cycle() {
+        let mut ctx = MapCtx::new("demo/C");
+        ctx.see_super("demo/C", Some("demo/B"));
+        ctx.see_interfaces("demo/C", &["demo/I"]);
+        ctx.see_super("demo/B", Some(OBJECT));
+        ctx.see_interfaces("demo/B", &["demo/I"]);
+        ctx.see_super("demo/I", Some(OBJECT));
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/C"), &class("demo/I")),
+            Verdict::Yes,
+            "the second path to the interface still proves the subtype"
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/C"), &class("demo/Unrelated")),
+            Verdict::No,
+            "a diamond stays complete, so a negative is still a proof"
+        );
+        assert_eq!(
+            hierarchy.common_supertype(&class("demo/B"), &class("demo/C")),
+            Some(class("demo/B")),
+            "the class ancestor wins over the revisited interface"
+        );
+        assert!(
+            report.diagnostics().is_empty(),
+            "a diamond must not record a cycle: {:?}",
+            report.diagnostics()
+        );
+    }
+
     #[test]
     fn an_incomplete_side_keeps_the_merge_type() {
         let mut ctx = MapCtx::new("demo/A");

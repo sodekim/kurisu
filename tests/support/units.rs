@@ -674,6 +674,144 @@ pub fn assert_source_encoding(relative: &str, bytes: &[u8]) {
     );
 }
 
+/// The class-level attribute names of a parsed classfile, plus the value of
+/// `SourceFile` when present.
+///
+/// The post-assertions of ADR 0019 §4/§5 are about **attributes**, not about
+/// bytes: a `Utf8` entry that happens to spell `EnclosingMethod` (a string
+/// constant, a method name) must not be mistaken for the attribute, and a
+/// standalone class whose `SourceFile` names another file must be caught even
+/// though the bytes contain its own name somewhere.
+#[derive(Debug, Default)]
+pub struct ClassHeader {
+    pub attributes: Vec<String>,
+    pub source_file: Option<String>,
+    pub this_class: Option<String>,
+}
+
+/// Parse a classfile just far enough to read its class attributes.
+pub fn class_header(bytes: &[u8]) -> ClassHeader {
+    let mut reader = Reader { bytes, pos: 0 };
+    assert_eq!(reader.u4(), 0xCAFE_BABE, "classfile magic");
+    let _minor = reader.u2();
+    let major = reader.u2();
+    assert_eq!(major, 52, "the fixture compiles to Java 8");
+    let count = reader.u2() as usize;
+    let mut utf8: Vec<Option<String>> = vec![None; count];
+    let mut class_names: Vec<Option<u16>> = vec![None; count];
+    let mut index = 1;
+    while index < count {
+        let tag = reader.u1();
+        match tag {
+            1 => {
+                let length = reader.u2() as usize;
+                let text = std::str::from_utf8(reader.take(length))
+                    .unwrap_or_else(|error| panic!("constant pool Utf8: {error}"));
+                utf8[index] = Some(text.to_string());
+            }
+            7 => class_names[index] = Some(reader.u2()),
+            8 | 16 | 19 | 20 => {
+                let _ = reader.u2();
+            }
+            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+                let _ = reader.u4();
+            }
+            5 | 6 => {
+                let _ = reader.u8();
+                index += 1; // Long/Double take two constant-pool slots.
+            }
+            15 => {
+                let _ = reader.u1();
+                let _ = reader.u2();
+            }
+            other => panic!("unknown constant-pool tag {other}"),
+        }
+        index += 1;
+    }
+    let name = |index: u16| -> String {
+        utf8.get(index as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+            .unwrap_or_else(|| panic!("constant-pool index {index} is not a Utf8"))
+    };
+    let _access = reader.u2();
+    let this_class = class_names
+        .get(reader.u2() as usize)
+        .and_then(|index| *index)
+        .map(name);
+    let _super = reader.u2();
+    let interfaces = reader.u2();
+    reader.take(interfaces as usize * 2);
+    for _ in 0..2 {
+        let members = reader.u2();
+        for _ in 0..members {
+            reader.take(6);
+            let attributes = reader.u2();
+            for _ in 0..attributes {
+                let _ = reader.u2();
+                let length = reader.u4() as usize;
+                reader.take(length);
+            }
+        }
+    }
+    let mut header = ClassHeader {
+        this_class,
+        ..ClassHeader::default()
+    };
+    let attributes = reader.u2();
+    for _ in 0..attributes {
+        let attribute = name(reader.u2());
+        let length = reader.u4() as usize;
+        let body = reader.take(length);
+        if attribute == "SourceFile" {
+            let index = u16::from_be_bytes([body[0], body[1]]);
+            header.source_file = Some(name(index));
+        }
+        header.attributes.push(attribute);
+    }
+    header
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn u1(&mut self) -> u8 {
+        let value = self.bytes[self.pos];
+        self.pos += 1;
+        value
+    }
+
+    fn u2(&mut self) -> u16 {
+        u16::from_be_bytes([self.u1(), self.u1()])
+    }
+
+    fn u4(&mut self) -> u32 {
+        u32::from_be_bytes([self.u1(), self.u1(), self.u1(), self.u1()])
+    }
+
+    fn u8(&mut self) -> u64 {
+        u64::from_be_bytes([
+            self.u1(),
+            self.u1(),
+            self.u1(),
+            self.u1(),
+            self.u1(),
+            self.u1(),
+            self.u1(),
+            self.u1(),
+        ])
+    }
+
+    fn take(&mut self, length: usize) -> &'a [u8] {
+        let start = self.pos;
+        self.pos += length;
+        &self.bytes[start..self.pos]
+    }
+}
+
 /// Copy every file of `source` under `target`, preserving relative paths.
 pub fn copy_tree(source: &Path, target: &Path) {
     for (relative, bytes) in read_tree(source) {
