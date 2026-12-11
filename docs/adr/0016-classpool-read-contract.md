@@ -99,7 +99,7 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 
 ### 6 继承遍历：显式 walker、节点上限与防环
 
-- `HierarchyWalker::new(pool, budget, root)` 逐步给出 `super`/`interfaces` 节点；每次推进做：
+- `HierarchyWalker::new(ctx, max_nodes)` 逐步给出 `super`/`interfaces` 节点；每次推进做：
   1. 经 `Ctx` 查 `super_class`/`interfaces`（§5 的唯一面，不直接读 `ClassPool`；查询照常消耗输出单元的池预算）；
   2. 命中**当前遍历路径**上的节点 → `HierarchyCycle`，停止；
   3. 已访问节点数达到 `max_hierarchy_nodes = 256` → `HierarchyTruncated`，停止；
