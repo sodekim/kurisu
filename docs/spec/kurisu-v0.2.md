@@ -115,7 +115,8 @@ cafebabe = { path = "vendor/cafebabe" }
 ```text
 src/
   lib.rs
-  main.rs                 # CLI
+  main.rs                 # 只转发 argv（M0 过渡：CLI 在 src/cli.rs，M1 随 batch 收回）
+  cli.rs                  # CLI 解析与单类/过渡单元驱动（M0 过渡模块）
   drive.rs                # 单类入口 + 单类流水线 + Report（v0.1 语义）
   input/
     mod.rs                # InputUnit / InputKind / 枚举 / 排序 / 同名 / 跳过 / 单元级诊断
@@ -148,7 +149,7 @@ src/
 ```text
 classfile ──► model ──► ir
 input ──────► classfile + model + diag
-classpool ──► classfile + model + diag          # 不看 ir / emit / passes
+classpool ──► input + classfile + model + diag  # 来源抽象在 input::source；不看 ir / emit / passes
 hierarchy ──► classpool + model + diag
 lift / nest / analysis / structure / lambda / convert / types ──► 同 v0.1
 types ──────► ir + model + hierarchy + diag     # 只经门面，不直接摸 pool
@@ -159,6 +160,7 @@ batch ──────► input + classpool + hierarchy + drive + emit + inits
 main ───────► lib（drive + batch + diag 的公开面）
 ```
 
+- **来源抽象在 `input`**（实现期修正）：`ClassSource`/`UnitSource`/`ClasspathSource` 属于输入面，池只消费它的 `bytes()`，所以实际方向是 `classpool ──► input`，不是池自持来源接口。`src/ir/CONTRACT.md` §1 同步记了这一行。
 - **`hierarchy` 独立成模块**（ADR [0023](../adr/0023-inheritance-type-boundary.md) §7 留的两选一）：它消费 `classpool` 的 walker 与 `model` 的 `class_flags`/`enclosing`/`package_of`，被 `types` 调用。放进 `types` 会让 `types` 反向依赖 pool，破坏上表。
 - **批次是独立模块**（ADR [0017](../adr/0017-multi-class-error-isolation.md) §8 要求批次是新路径）：`drive.rs` 只保留单类入口与单类流水线；`batch` 负责根选择、写盘与聚合，不改变 `Output::exit_code()` 对单类的语义。
 - **`accessors` / `enum_switch` 不直接依赖 `classpool`**：它们只吃 `&dyn Ctx`、`&UnitPlan`、`&mut SyntheticPlan`（ADR 0022 §11）；形状提取器本身在 `classpool::shapes`，pass 通过 `method_code` 拿 `CodeView`。
@@ -826,7 +828,9 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 交付：`input`（嗅探、枚举、排序、同名、跳过、`-cp` 校验）、`classpool`（来源链、四态、负缓存、预算、`PoolCursor`）、`Ctx` 池化（带 class 参数 + `method_code`）、`Stage::Input/Pool`、`Budget` 6 字段、CLI 单入口识别与 `-cp`。
 
-本档的过渡语义（**脚手架，非对外承诺**，写进提交说明与本节）：目录/jar 已能被识别、枚举与逐类送入 v0.1 单类路径；**成员/局部/匿名类暂不计候选**（M1 的 `local_class`/根选择接管），输出树**不承诺可整树编译**；v0.2 的 6/7 与 summary 随 M1 落地。
+本档的过渡语义（**脚手架，非对外承诺**，写进提交说明与本节）：目录/jar 已能被识别、枚举与逐类送入 v0.1 单类路径；输出树**不承诺可整树编译**；v0.2 的 6/7 与 summary 随 M1 落地；目录/jar 的退出码暂按逐候选最坏结果（`5 > 4 > 0`）聚合，写失败沿用单类的 3。
+
+**实现期修正（#62）**：内层类**不作根选择、不折叠进宿主，但会作为独立候选逐类送入单类路径**（原写「暂不计候选」，照字面做会让成员/局部/匿名类整片丢失）；`$SwitchMap` holder 同理暂按普通候选处理，§5.1 的「只含 holder 仍是 3」与 `skipped` 栏随 M1 的 holder 识别生效。M1 的 `local_class`/根选择把它们收回宿主。
 
 验收：
 
