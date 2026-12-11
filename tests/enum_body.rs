@@ -295,6 +295,47 @@ fn a_constant_body_is_absorbed_into_a_promoted_enum() {
     }
 }
 
+/// ADR 0021 + ADR 0022 §6, P7 legal side: a **promoted** enum (constant bodies)
+/// prints `enum` syntax, so `case CONST:` is legal again — both when the enum is
+/// the output root (the T0 fixture `EnumBodySwitch`, cross-class switch) and
+/// when it is a nested enum inside another class's file.
+#[test]
+fn a_promoted_enum_restores_the_case_labels() {
+    let work = work_dir("promoted-switch-top");
+    let classes = compile_sources(&work, &fixture_dir("EnumBodySwitch").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
+    let source = fs::read_to_string(out.join("demo/EnumBodySwitch.java")).expect("switch source");
+    assert!(
+        source.contains("case LOW:") && source.contains("case HIGH:"),
+        "the cross-class switch on a promoted enum keeps its case labels:\n{source}"
+    );
+    assert!(
+        !source.contains("$SwitchMap$"),
+        "a promoted enum never prints the switch map:\n{source}"
+    );
+
+    let work = work_dir("promoted-switch-nested");
+    let classes = compile_sources(&work, &fixture_dir("EnumBodyNestedEnum").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
+    let source = fs::read_to_string(out.join("demo/EnumBodyNestedEnum.java")).expect("host source");
+    assert!(
+        source.contains("case SMALL:") && source.contains("case LARGE:"),
+        "a switch on a nested promoted enum keeps its case labels:\n{source}"
+    );
+    assert!(
+        !source.contains("$SwitchMap$"),
+        "a nested promoted enum never prints the switch map:\n{source}"
+    );
+}
+
 /// ADR 0021 §9 negative: a single-class input of `E$1.class` has no host enum.
 #[test]
 fn an_unhosted_constant_body_is_a_class_level_failure() {

@@ -1,0 +1,16 @@
+body rank (demo.EnumBodyNestedEnum.Kind) -> int access=static
+  seq
+    empty
+    switch
+      selector
+        local x0.0  ty=demo.EnumBodyNestedEnum.Kind  bci=3
+      case SMALL:
+        return
+          const 1  ty=int  bci=36
+      case LARGE:
+        return
+          const 2  ty=int  bci=38
+      default:
+        seq
+          return
+            const 0  ty=int  bci=40
