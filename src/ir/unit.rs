@@ -71,6 +71,22 @@ pub(crate) struct ClassDecl {
     pub enum_constants: Vec<EnumConstantDecl>,
 }
 
+impl ClassDecl {
+    /// Whether `emit` writes this declaration with `enum` syntax: an enum that
+    /// carries the elided `(String, int)` constructor header (ADR 0012 §8) or a
+    /// promoted constant list (ADR 0021 §7).
+    ///
+    /// This is the single source of that fact: `emit::render` decides the class
+    /// header and the constant list from it, `inits` decides the constructor
+    /// head treatment from it, and `emit::enum_guard` refuses `case CONST:`
+    /// labels that its declaration does not print as `enum` (spec §5.6).
+    pub(crate) fn prints_as_enum(&self) -> bool {
+        self.flags.contains(AccessFlags::ENUM)
+            && (!self.enum_constants.is_empty()
+                || self.methods.iter().any(|method| method.enum_header))
+    }
+}
+
 /// One `NAME(args) { ... }` entry of a promoted enum's constant list.
 #[derive(Clone, Debug)]
 pub(crate) struct EnumConstantDecl {

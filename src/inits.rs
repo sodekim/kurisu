@@ -36,7 +36,12 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
     // its host (ADR 0021 §2).
     let enum_class =
         class.flags.contains(AccessFlags::ENUM) && class.kind != ClassKind::EnumConstantBody;
-    let simple_enum = enum_class && class.methods.iter().any(|method| method.enum_header);
+    // The declaration decides, exactly as `emit::render` prints it and
+    // `enum_guard` checks it: a promoted constant list or an elided
+    // `(String, int)` header (ADR 0021 §7). `enum_body` normalizes a promoted
+    // enum's constructors to `enum_header`, so the header treatment below is
+    // the simple-enum one.
+    let simple_enum = enum_class && class.prints_as_enum();
     let complex_enum = enum_class && !simple_enum;
 
     // ADR 0012 §6: a constructor of a class with a superclass must carry its
@@ -69,7 +74,7 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         // ADR 0021 §2: a constant body prints no constructor. After the leading
         // field stores are hoisted, the residual `<init>` statements become the
         // body's instance initializer block.
-        demote_constant_body_ctor(class);
+        demote_constant_body_ctor(class)?;
     }
     repair_final_fields(class, diags);
     if simple_enum {
@@ -369,39 +374,52 @@ fn assigns_state(stmt: &Stmt, state: LocalId, initial: i32) -> bool {
     }
 }
 
-/// Longest leading `this.field = expr` prefix per directly-super-calling
-/// constructor, promoted only where all such constructors agree.
 /// ADR 0021 §2: drop the constant body's constructor. The `super(...)` head is
 /// not printed (the enum's constant list owns construction) and the rest of the
 /// body becomes `initializer`.
-fn demote_constant_body_ctor(class: &mut ClassDecl) {
+///
+/// `initializer` is filled only here; `enum_body` attaches the declaration and
+/// `local_class` skips a claimed body, so an existing `initializer` means the
+/// residual statements would be dropped silently. Fail loudly instead.
+fn demote_constant_body_ctor(class: &mut ClassDecl) -> Result<(), DiagError> {
     let Some(index) = class
         .methods
         .iter()
         .position(|method| &*method.info.name == "<init>")
     else {
-        return;
+        return Ok(());
     };
     let method = class.methods.remove(index);
     let Some(mut body) = method.body else {
-        return;
+        return Ok(());
     };
     let Stmt::Seq(mut stmts) = body.root else {
-        return;
+        return Ok(());
     };
     if matches!(stmts.first(), Some(Stmt::CtorCall { .. })) {
         stmts.remove(0);
     }
     stmts.retain(|stmt| !matches!(stmt, Stmt::Return(None) | Stmt::Empty));
     if stmts.is_empty() {
-        return;
+        return Ok(());
     }
     body.root = Stmt::Seq(stmts);
-    if class.initializer.is_none() {
-        class.initializer = Some(body);
+    if class.initializer.is_some() {
+        return Err(DiagError::new(
+            Stage::Inits,
+            DiagCode::EmitFailed,
+            format!(
+                "the instance initializer of enum constant body {} was already set before `inits`",
+                class.name.source_name()
+            ),
+        ));
     }
+    class.initializer = Some(body);
+    Ok(())
 }
 
+/// Longest leading `this.field = expr` prefix per directly-super-calling
+/// constructor, promoted only where all such constructors agree.
 fn recover_instance_inits(class: &mut ClassDecl) {
     let fields: Vec<(Arc<str>, TypeRef)> = class
         .fields

@@ -186,6 +186,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - `ClassRef` 的二进制名 `a/b/Outer$Inner` → 包 `a.b`、源码名 `Outer.Inner`。
 - `$` 展开优先走 `Ctx::enclosing` 递归到顶层；输入类有 `InnerClasses` 自条目时只走它，不跑启发式（javac 8 恒有）。`Ctx` 返回 `None` 时按 `$` 启发式拆分，每段必须是合法 Java 标识符；仍失败则保留二进制名并记 `Unrepresentable`。
 - `inner_name` 为 `None` 的匿名类不作源码名；若出现在签名中，类级 `EmitFailed`。
+- 枚举常量体（ADR 0021 §5）没有源码名，只有「常量列表里的一段类体」这个形态：`NameTable` 把 body 映射到它的宿主 enum，任何位置都不打印 `p/E$1` 这类名字。唯一可表达的引用是 static 成员 owner——javac 把「body 继承自宿主的 static 成员」的 `getstatic`/`putstatic`/`invokestatic` owner 写成 body——它打印宿主名（`E$1.B` → `E.B`、`E$1.helper()` → `E.helper()`、`E$1.counter` → `E.counter`）；实例成员走「未限定」形态（§5.4）。
 - 名字真含 `$` 的顶层类误拆是已知风险；`Ctx` 有 `InnerClasses` 时不走启发式。
 
 ### 4.3 import
@@ -258,7 +259,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 枚举有四种形态，`prepare` 用 `EnumMode` 区分：`NotEnum`、`Simple`、`Promoted`、`Complex`。
 
 - 「**提升枚举**」（`Promoted`）：输入单元里至少有一个可分类的常量体，`enum_body` 成功认领（ADR 0021）。类头 `enum`；`enum_constants` 打印 `NAME`、`NAME(args)` 或 `NAME(args) { ... }`（空 body 打印 `{}`）；`$VALUES`、`values()`、`valueOf()`、`$values()` 都不输出（`enum` 关键字重新生成）；`<clinit>` 摘除枚举机器码后余下语句作为 `static {}`，位置在常量与字段之后、方法之前；构造器丢弃 `ACC_SYNTHETIC` marker shim，其余源码构造器 `elided_params = 2`、`enum_header = true`，`inits` 丢 `super(Enum)`、`this(...)` 去前两实参。提升不看 abstract、构造实参与用户静态初始化——只看常量体（ADR 0021 §1）。
-- 常量体本身按 `{ ... }` 渲染：字段、实例初始化块（`initializer`）、方法、成员内部类，不打印类头/构造器/修饰符；`inits` 把 `<init>` 前导连续字段存储上提到字段声明。常量体实例没有源码名，嵌套类对它的成员访问打印为未限定形式（`helper` 而不是 `X.this.helper`）。
+- 常量体本身按 `{ ... }` 渲染：字段、实例初始化块（`initializer`）、方法、成员内部类，不打印类头/构造器/修饰符；`inits` 把 `<init>` 前导连续字段存储上提到字段声明。常量体实例没有源码名，嵌套类对它的成员访问打印为未限定形式（`helper` 而不是 `X.this.helper`）；static 成员（继承自宿主的常量、static 方法、被写的 static 字段）打印宿主 enum 名，绝不打印 body 名（§4.2、ADR 0021 §5）。
 
 - 「简单枚举」：枚举常量**不带参数**，且 `<clinit>` 只包含枚举常量的 `new` + `putstatic` 与 `$VALUES` 组装，没有其他静态初始化 → 输出 `enum` 语法，过滤 `$VALUES`、`values()`、`valueOf()` 与整个 `<clinit>`。`prepare` 判定简单枚举时同时检查构造器头；head 不是 `Enum.<init>(String,int)` 或 header 参数在别处被引用 → 直接按复杂枚举输出，不拒绝。判为简单时，构造器省略前导 `(String,int)` header（`elided_params = 2`、`enum_header = true`），丢掉 `super(Enum)` 与 `this(...)` 的前两个实参。
 - 「复杂枚举」：枚举常量带参数、`<clinit>` 含其他静态初始化、或有抽象方法 → 降级为 `final class`：

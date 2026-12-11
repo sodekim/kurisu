@@ -241,11 +241,22 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
                     ));
                 }
                 if let Some(host) = plan.enum_body_unhosted.get(class) {
+                    // A body is classified as one only when its host enum parsed
+                    // into this plan, so the host is always *in* the input unit:
+                    // what it lacks is a writable place (its own host chain is
+                    // missing, so the enum itself fails `MissingHost`). Saying
+                    // the host is absent would be wrong (ADR 0021 §6).
+                    let because = match plan.missing_host.get(host) {
+                        Some(missing) => {
+                            format!("its own host {} is not in the input unit", missing.as_str())
+                        }
+                        None => "it has no writable place in this unit".to_string(),
+                    };
                     let error = DiagError::new(
                         Stage::Emit,
                         DiagCode::EnumConstantBodyUnhosted,
                         format!(
-                            "host enum {} is not in the input unit, so constant body {} has no place to live",
+                            "host enum {} is in the input unit but cannot be written ({because}), so constant body {} has no place to live",
                             host.as_str(),
                             class.as_str()
                         ),

@@ -5,7 +5,7 @@
 //! `java.lang` stripped for readability. That is always legal Java and keeps
 //! the skeleton deterministic without an import collector.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::ir::body::{Body, Stmt};
 use crate::ir::unit::{ClassDecl, Unit};
@@ -17,15 +17,21 @@ pub(crate) struct NameTable {
     root_standalone: bool,
     /// Inline local classes, printed by their `InnerClasses.inner_name`.
     locals: BTreeMap<ClassRef, String>,
-    /// Enum constant bodies (ADR 0021): their instances have no source name.
-    constant_bodies: BTreeSet<ClassRef>,
+    /// Enum constant bodies (ADR 0021): body → host enum. A promoted body has
+    /// no source name — its only source form is the constant list entry — so it
+    /// is never printed. javac does name one, though: a static member the body
+    /// inherits from the host (a constant, a static method, a static field it
+    /// writes) gets the body as the fieldref/methodref owner. Those references
+    /// are written through the host enum, so `E$1.B` prints `E.B` and
+    /// `E$1.helper()` prints `E.helper()` (ADR 0021 §5).
+    constant_bodies: BTreeMap<ClassRef, ClassRef>,
 }
 
 impl NameTable {
     pub(crate) fn new(unit: &Unit) -> Self {
         let mut locals = BTreeMap::new();
         collect_names(&unit.root, &mut locals);
-        let mut constant_bodies = BTreeSet::new();
+        let mut constant_bodies = BTreeMap::new();
         collect_constant_bodies(&unit.root, &mut constant_bodies);
         Self {
             root: unit.root.name.clone(),
@@ -38,7 +44,7 @@ impl NameTable {
     /// A promoted constant body: an instance member access on it is written
     /// unqualified, because the source has no name for the body (ADR 0021 §2).
     pub(crate) fn is_constant_body(&self, class: &ClassRef) -> bool {
-        self.constant_bodies.contains(class)
+        self.constant_bodies.contains_key(class)
     }
 
     pub(crate) fn is_root(&self, class: &ClassRef) -> bool {
@@ -52,6 +58,11 @@ impl NameTable {
             } else {
                 class.top_level_simple_name().to_string()
             };
+        }
+        if let Some(host) = self.constant_bodies.get(class) {
+            // A constant body is never printed; anything left that names it is
+            // expressed through the host enum (ADR 0021 §5).
+            return self.class_name(host);
         }
         if let Some(name) = self.locals.get(class) {
             return name.clone();
@@ -93,10 +104,12 @@ impl NameTable {
     }
 }
 
-fn collect_constant_bodies(decl: &ClassDecl, bodies: &mut BTreeSet<ClassRef>) {
+fn collect_constant_bodies(decl: &ClassDecl, bodies: &mut BTreeMap<ClassRef, ClassRef>) {
     for constant in &decl.enum_constants {
         if let Some(body) = &constant.body {
-            bodies.insert(body.name.clone());
+            bodies.insert(body.name.clone(), decl.name.clone());
+            // The body is a declaration of its own: a nested enum of a member
+            // class it holds keeps its own constant bodies.
             collect_constant_bodies(body, bodies);
         }
     }

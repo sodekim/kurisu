@@ -43,6 +43,9 @@ const UNITS: &[(&str, u32)] = &[
     ("EnumBodyAccess", 0),
     ("EnumBodyStatic", 0),
     ("EnumBodyNestedEnum", 0),
+    // ADR 0021 §5: a body inherits the host's static members, but javac writes
+    // the body as the field/method owner. The output names the host enum.
+    ("EnumBodyStaticOwner", 0),
     // M3: merge-point evidence and the type hierarchy (ADR 0023).
     ("TypesMerge", 0),
 ];

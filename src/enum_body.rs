@@ -10,9 +10,12 @@
 //! Body classification is part of root planning (`batch::roots`), so a body is
 //! claimed *before* `local_class`: it never enters the local/anonymous shape
 //! ladder (ADR 0021 §4). The pass itself runs once per output unit after
-//! `local_class` and before `inits`: it removes the enum machinery from the
+//! `prepare` and before `local_class`: it removes the enum machinery from the
 //! host's `<clinit>`, re-attaches the constant arguments, normalizes the host's
-//! constructors, and records the promotion in `ClassDecl.enum_constants`.
+//! constructors, and records the promotion in `ClassDecl.enum_constants`. The
+//! body's `<init>` residual becomes its `initializer` later, in `inits`
+//! (`demote_constant_body_ctor`), not here — this pass only attaches the
+//! declaration.
 //!
 //! Classification is structural, never by `$<n>`: bodies, `$SwitchMap$`
 //! holders and anonymous classes of static field initializers share the

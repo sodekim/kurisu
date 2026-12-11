@@ -117,7 +117,9 @@ fn render_class(
         }
     }
     let is_enum = class.flags.contains(AccessFlags::ENUM);
-    let simple_enum = is_enum && class.methods.iter().any(|method| method.enum_header);
+    // The one fact `enum_guard` also reads: a promoted constant list or an
+    // elided `(String, int)` header means `enum` syntax (ADR 0021 §7).
+    let simple_enum = class.prints_as_enum();
     let pad = "    ".repeat(indent);
     let mut class_params: Vec<signature::TypeParam> = Vec::new();
     let mut type_params = String::new();

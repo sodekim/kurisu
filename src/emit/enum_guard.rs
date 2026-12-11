@@ -22,7 +22,7 @@ use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, ExprKind, Stmt, SwitchKey};
 use crate::ir::unit::{ClassDecl, Unit};
 use crate::ir::walk::{for_each_expr, for_each_expr_mut, for_each_stmt, stmt_children_mut};
-use crate::model::{AccessFlags, ClassRef, TypeRef, UnitPlan};
+use crate::model::{ClassRef, TypeRef, UnitPlan};
 
 /// One refused `case CONST:` label.
 pub(crate) struct RefusedSwitch {
@@ -92,12 +92,12 @@ fn collect_shapes(decl: &ClassDecl, shapes: &mut Shapes) {
     }
 }
 
-/// `emit::render` prints `enum Name { … }` exactly when the class is an enum that
-/// either carries the elided `(String, int)` header (ADR 0012 §8) or a promoted
-/// constant list (ADR 0021 §7).
+/// `emit::render` prints `enum Name { … }` exactly when `ClassDecl::prints_as_enum`
+/// holds: the class is an enum that either carries the elided `(String, int)`
+/// header (ADR 0012 §8) or a promoted constant list (ADR 0021 §7). Reading the
+/// declaration directly keeps this guard and the renderer on one fact.
 fn prints_as_enum(decl: &ClassDecl) -> bool {
-    decl.flags.contains(AccessFlags::ENUM)
-        && (!decl.enum_constants.is_empty() || decl.methods.iter().any(|method| method.enum_header))
+    decl.prints_as_enum()
 }
 
 /// The bodies a declaration owns, without entering nested classes.
@@ -298,7 +298,7 @@ mod tests {
     use crate::ir::table::{TypeTable, VarTable};
     use crate::ir::unit::{ClassKind, MethodDecl, MethodId};
     use crate::ir::value::LocalId;
-    use crate::model::{MethodDescriptor, MethodInfo};
+    use crate::model::{AccessFlags, MethodDescriptor, MethodInfo};
     use std::sync::Arc;
 
     fn method_info(name: &str, desc: &str, flags: AccessFlags) -> Arc<MethodInfo> {
