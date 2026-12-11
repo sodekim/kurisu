@@ -144,7 +144,7 @@
   - `LocalClassUnhosted`（error）：局部/匿名类宿主缺席、只在 `-cp` 或跨包；
   - `StandaloneIllegal`（error）：独立顶层形态也无法表达（非静态成员类基类、带捕获局部类基类、非法标识符等）；
   - `EnumConstantHostUnsupported`（error）：宿主是枚举常量匿名体，v0.2 不处理。
-- 退出码沿用 v0.1 的单类 0/3/4/5；批次新增 6（至少一个类完全没写出），其余沿用 cli-layout 研究的方向。独立回退本身不新增退出码。
+- 退出码沿用 v0.1 的单类 0/3/4/5；批次新增 6（至少一个类完全没写出），其余沿用 cli-layout 研究的方向。独立回退本身不新增退出码。批次 6 的触发口径、写失败 7、汇总行与诊断聚合由 [ADR 0017](./0017-multi-class-error-isolation.md) 落定；本文的形态阶梯与 degraded 口径不变。
 - T2 指标：类级失败 = 无输出的类；独立回退与 `CaptureDiverged` 记 degraded；方法占位仍按 v0.1 口径；新增 warn 按既有 D+S 统计，不设豁免。
 
 ### 10 与既有 ADR / v0.1 的关系
