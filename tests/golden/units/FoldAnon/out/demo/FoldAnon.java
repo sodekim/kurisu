@@ -9,12 +9,12 @@ public class FoldAnon {
     }
 
     Runnable make(int q) {
-        demo.FoldAnon.Val v = (demo.FoldAnon.Val) new demo.FoldAnon.Val() {
+        demo.FoldAnon.Val v = new demo.FoldAnon.Val() {
                 public int value() {
                     return q + FoldAnon.this.base;
                 }
             };
-        return (Runnable) new Runnable() {
+        return new Runnable() {
                 public void run() {
                     java.io.PrintStream t0 = System.out;
                     StringBuilder t1 = new StringBuilder().append("A");

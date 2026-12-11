@@ -218,4 +218,135 @@ mod imp {
         }
         !crc
     }
+
+    /// A hand-built `Ctx` for hierarchy tests: supertypes, interfaces, flags
+    /// and enclosing links are declared directly, so javac-only shapes
+    /// (diamonds, cycles, 300-level chains) are possible.
+    pub(crate) struct MapCtx {
+        this: crate::model::ClassRef,
+        supers: std::collections::BTreeMap<crate::model::ClassRef, Option<crate::model::ClassRef>>,
+        interfaces: std::collections::BTreeMap<crate::model::ClassRef, Vec<crate::model::ClassRef>>,
+        flags: std::collections::BTreeMap<crate::model::ClassRef, crate::model::AccessFlags>,
+        enclosing: std::collections::BTreeMap<crate::model::ClassRef, crate::model::EnclosingInfo>,
+    }
+
+    impl MapCtx {
+        pub(crate) fn new(this: &str) -> Self {
+            Self {
+                this: crate::model::ClassRef::new(this),
+                supers: std::collections::BTreeMap::new(),
+                interfaces: std::collections::BTreeMap::new(),
+                flags: std::collections::BTreeMap::new(),
+                enclosing: std::collections::BTreeMap::new(),
+            }
+        }
+
+        pub(crate) fn see_super(&mut self, name: &str, super_name: Option<&str>) {
+            self.supers.insert(
+                crate::model::ClassRef::new(name),
+                super_name.map(crate::model::ClassRef::new),
+            );
+        }
+
+        pub(crate) fn see_interfaces(&mut self, name: &str, interfaces: &[&str]) {
+            self.interfaces.insert(
+                crate::model::ClassRef::new(name),
+                interfaces
+                    .iter()
+                    .map(|interface| crate::model::ClassRef::new(*interface))
+                    .collect(),
+            );
+        }
+
+        pub(crate) fn see_flags(&mut self, name: &str, flags: crate::model::AccessFlags) {
+            self.flags.insert(crate::model::ClassRef::new(name), flags);
+        }
+
+        pub(crate) fn see_enclosing(&mut self, name: &str, outer: &str, simple: Option<&str>) {
+            self.enclosing.insert(
+                crate::model::ClassRef::new(name),
+                crate::model::EnclosingInfo {
+                    outer: crate::model::ClassRef::new(outer),
+                    name: simple.map(std::sync::Arc::from),
+                },
+            );
+        }
+    }
+
+    impl crate::model::Ctx for MapCtx {
+        fn this_class(&self) -> &crate::model::ClassRef {
+            &self.this
+        }
+
+        fn source_level(&self) -> u32 {
+            52
+        }
+
+        fn class_ref(&self, internal_name: &str) -> crate::model::ClassRef {
+            crate::model::ClassRef::new(internal_name)
+        }
+
+        fn super_class(&self, class: &crate::model::ClassRef) -> Option<crate::model::ClassRef> {
+            self.supers.get(class).cloned().flatten()
+        }
+
+        fn interfaces(&self, class: &crate::model::ClassRef) -> Vec<crate::model::ClassRef> {
+            self.interfaces.get(class).cloned().unwrap_or_default()
+        }
+
+        fn class_flags(&self, class: &crate::model::ClassRef) -> Option<crate::model::AccessFlags> {
+            self.flags.get(class).copied().or_else(|| {
+                self.supers
+                    .contains_key(class)
+                    .then_some(crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER)
+            })
+        }
+
+        fn field(
+            &self,
+            _owner: &crate::model::ClassRef,
+            _name: &str,
+            _desc: &crate::model::TypeRef,
+        ) -> Option<crate::model::FieldInfo> {
+            None
+        }
+
+        fn method(
+            &self,
+            _owner: &crate::model::ClassRef,
+            _name: &str,
+            _desc: &crate::model::MethodDescriptor,
+        ) -> Option<crate::model::MethodInfo> {
+            None
+        }
+
+        fn ctor(
+            &self,
+            _owner: &crate::model::ClassRef,
+            _desc: &crate::model::MethodDescriptor,
+        ) -> Option<crate::model::MethodInfo> {
+            None
+        }
+
+        fn enclosing(&self, class: &crate::model::ClassRef) -> Option<crate::model::EnclosingInfo> {
+            self.enclosing.get(class).cloned()
+        }
+
+        fn is_nested(&self, class: &crate::model::ClassRef) -> bool {
+            self.enclosing.contains_key(class)
+        }
+
+        fn package_of(&self, class: &crate::model::ClassRef) -> String {
+            class.package().unwrap_or_default()
+        }
+
+        fn method_code(
+            &self,
+            _owner: &crate::model::ClassRef,
+            _name: &str,
+            _desc: &crate::model::MethodDescriptor,
+        ) -> crate::model::CodeLookup {
+            crate::model::CodeLookup::Unresolved(crate::model::CodeUnresolved::ClassAbsent)
+        }
+    }
 }

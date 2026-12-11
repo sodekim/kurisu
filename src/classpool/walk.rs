@@ -1,99 +1,134 @@
 //! Explicit hierarchy traversal: node ceiling and cycle detection on top of the
-//! pool's direct queries (ADR 0016 §6).
+//! direct `Ctx` queries (ADR 0016 §6, ADR 0023 §3).
 //!
 //! Passes never write `while let Some(super)` loops: every traversal goes
 //! through this walker so the visit count and cycle guard live in one place.
 //! Over-limit and cycles only downgrade to "the remaining ancestors are
 //! unknown"; they never make a method a placeholder or a class fail.
+//!
+//! A node that is met again through a different path is a **revisit** (a
+//! diamond), not a cycle: only a node on the current traversal path closes a
+//! loop. Revisits are skipped silently and never mark the ancestor set
+//! incomplete (ADR 0016 §6 implementation erratum).
 
 use std::collections::BTreeSet;
 
-use crate::classpool::{ClassPool, Lookup, PoolReport};
-use crate::diag::{DiagCode, PoolCursor};
-use crate::model::ClassRef;
+use crate::classpool::PoolReport;
+use crate::diag::DiagCode;
+use crate::model::{ClassRef, Ctx};
 
-/// Result of one walk. `ancestors` excludes the start class and is deduplicated
-/// in visit order.
+/// The JVM root. It is a known terminal: its own parents are never queried.
+pub(crate) const OBJECT: &str = "java/lang/Object";
+
+/// Result of one walk. `ancestors` excludes the start class. A referenced name
+/// stays in `ancestors` even when its metadata is unavailable: the bytecode
+/// reference is still evidence for a direct answer, while `unknown` keeps the
+/// rest of the path honest.
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code)] // consumed by `hierarchy` in M3; M0 pins the walk contract
 pub(crate) struct Walk {
     pub ancestors: Vec<ClassRef>,
     pub truncated: bool,
     pub cycle: bool,
+    /// A referenced supertype had no usable metadata, so the rest of that
+    /// branch (and therefore the whole walk) is unknown.
+    pub unknown: bool,
 }
 
-#[allow(dead_code)]
 impl Walk {
     pub(crate) fn is_complete(&self) -> bool {
-        !self.truncated && !self.cycle
+        !self.truncated && !self.cycle && !self.unknown
     }
 }
 
-#[allow(dead_code)] // `hierarchy` (M3) drives this; tests pin M0 behaviour
 pub(crate) struct HierarchyWalker<'a> {
-    pool: &'a ClassPool,
+    ctx: &'a dyn Ctx,
+    limit: usize,
 }
 
-#[allow(dead_code)]
+enum Step {
+    Enter(ClassRef),
+    Leave(ClassRef),
+}
+
 impl<'a> HierarchyWalker<'a> {
-    pub(crate) fn new(pool: &'a ClassPool) -> Self {
-        Self { pool }
+    pub(crate) fn new(ctx: &'a dyn Ctx, limit: usize) -> Self {
+        Self { ctx, limit }
     }
 
-    /// Visit `root` and its supertypes breadth-first (super first, then the
+    /// Visit `root` and its supertypes depth-first (super first, then the
     /// declared interface order). Missing or failed ancestors are unknown and
     /// silent; a cycle or the node ceiling stops the walk and records a warn.
-    pub(crate) fn ancestors(
-        &self,
-        root: &ClassRef,
-        cursor: &mut PoolCursor,
-        report: &PoolReport,
-    ) -> Walk {
-        let limit = self.pool.budget().max_hierarchy_nodes;
+    pub(crate) fn ancestors(&self, root: &ClassRef, report: &PoolReport) -> Walk {
         let mut walk = Walk::default();
-        let mut visited = BTreeSet::new();
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(root.clone());
+        let mut path: BTreeSet<ClassRef> = BTreeSet::new();
+        let mut done: BTreeSet<ClassRef> = BTreeSet::new();
+        let mut stack = vec![Step::Enter(root.clone())];
         let mut nodes = 0usize;
-        while let Some(current) = queue.pop_front() {
-            if nodes >= limit {
-                walk.truncated = true;
-                report.note(
-                    DiagCode::HierarchyTruncated,
-                    root.as_str(),
-                    format!(
-                        "max_hierarchy_nodes={limit} reached while walking {}",
-                        root.as_str()
-                    ),
-                );
-                break;
-            }
-            if !visited.insert(current.clone()) {
-                walk.cycle = true;
-                report.note(
-                    DiagCode::HierarchyCycle,
-                    root.as_str(),
-                    format!(
-                        "hierarchy of {} reaches {} twice; the rest stays unknown",
-                        root.as_str(),
-                        current.as_str()
-                    ),
-                );
-                break;
-            }
-            nodes += 1;
-            if &current != root {
-                walk.ancestors.push(current.clone());
-            }
-            let meta = match self.pool.lookup(&current, cursor, report) {
-                Lookup::Loaded(meta) => meta,
-                _ => continue,
-            };
-            if let Some(super_class) = &meta.super_class {
-                queue.push_back(super_class.clone());
-            }
-            for interface in &meta.interfaces {
-                queue.push_back(interface.clone());
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Leave(node) => {
+                    path.remove(&node);
+                    done.insert(node);
+                }
+                Step::Enter(node) => {
+                    if path.contains(&node) {
+                        walk.cycle = true;
+                        report.note(
+                            DiagCode::HierarchyCycle,
+                            root.as_str(),
+                            format!(
+                                "hierarchy of {} reaches {} twice; the rest stays unknown",
+                                root.as_str(),
+                                node.as_str()
+                            ),
+                        );
+                        break;
+                    }
+                    if done.contains(&node) {
+                        // A diamond: the same ancestor reached through another
+                        // path. Skip the revisit; it is not a cycle.
+                        continue;
+                    }
+                    if nodes >= self.limit {
+                        walk.truncated = true;
+                        report.note(
+                            DiagCode::HierarchyTruncated,
+                            root.as_str(),
+                            format!(
+                                "max_hierarchy_nodes={} reached while walking {}",
+                                self.limit,
+                                root.as_str()
+                            ),
+                        );
+                        break;
+                    }
+                    nodes += 1;
+                    if &node != root {
+                        walk.ancestors.push(node.clone());
+                    }
+                    if node.as_str() == OBJECT {
+                        // Known terminal: do not ask for Object's own parents,
+                        // and never let its absent metadata mark the walk
+                        // unknown.
+                        done.insert(node);
+                        continue;
+                    }
+                    let super_class = self.ctx.super_class(&node);
+                    let interfaces = self.ctx.interfaces(&node);
+                    if super_class.is_none() {
+                        // Every non-Object class has a super. A missing one
+                        // means the metadata is not usable: unknown, silent.
+                        walk.unknown = true;
+                    }
+                    path.insert(node.clone());
+                    stack.push(Step::Leave(node));
+                    for interface in interfaces.iter().rev() {
+                        stack.push(Step::Enter(interface.clone()));
+                    }
+                    if let Some(super_class) = super_class {
+                        stack.push(Step::Enter(super_class));
+                    }
+                }
             }
         }
         walk
@@ -103,59 +138,32 @@ impl<'a> HierarchyWalker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::classpool::{ClassPool, PoolReport};
+    use crate::classpool::PoolReport;
     use crate::diag::Budget;
-    use crate::input::{ClassSource, SourceResult};
-    use crate::model::ClassRef;
-    use crate::test_support::{class_bytes, class_bytes_with};
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
+    use crate::test_support::MapCtx;
 
-    struct FakeSource {
-        entries: BTreeMap<String, Vec<u8>>,
-        reads: RefCell<Vec<String>>,
-    }
-
-    impl ClassSource for FakeSource {
-        fn bytes(&self, name: &ClassRef) -> SourceResult {
-            self.reads.borrow_mut().push(name.as_str().to_string());
-            match self.entries.get(name.as_str()) {
-                Some(bytes) => SourceResult::Hit(bytes.clone()),
-                None => SourceResult::Miss,
-            }
+    fn make_ctx(supers: &[(&str, Option<&str>)], interfaces: &[(&str, &[&str])]) -> MapCtx {
+        let mut ctx = MapCtx::new("demo/A");
+        for (name, super_name) in supers {
+            ctx.see_super(name, *super_name);
         }
+        for (name, ifaces) in interfaces {
+            ctx.see_interfaces(name, ifaces);
+        }
+        ctx
     }
 
-    fn pool(classes: &[(&str, &str)], budget: Budget) -> ClassPool {
-        let entries = classes
-            .iter()
-            .map(|(name, super_name)| {
-                let bytes = if super_name.is_empty() {
-                    class_bytes(name, 52)
-                } else {
-                    class_bytes_with(name, 52, super_name, &[])
-                };
-                (name.to_string(), bytes)
-            })
-            .collect();
-        let source = Rc::new(FakeSource {
-            entries,
-            reads: RefCell::new(Vec::new()),
-        });
-        ClassPool::new(Some(source as Rc<dyn ClassSource>), Vec::new(), budget)
+    fn do_walk(ctx: &MapCtx, root: &str, limit: usize) -> (Walk, PoolReport) {
+        let report = PoolReport::default();
+        let walker = HierarchyWalker::new(ctx, limit);
+        let walk = walker.ancestors(&ClassRef::new(root), &report);
+        (walk, report)
     }
 
     #[test]
     fn walk_follows_super_chain_and_treats_missing_ancestors_as_unknown() {
-        let pool = pool(
-            &[("demo/A", "demo/B"), ("demo/B", "java/lang/Object")],
-            Budget::default(),
-        );
-        let walker = HierarchyWalker::new(&pool);
-        let mut cursor = PoolCursor::new(pool.budget());
-        let report = PoolReport::default();
-        let walk = walker.ancestors(&ClassRef::new("demo/A"), &mut cursor, &report);
+        let ctx = make_ctx(&[("demo/A", Some("demo/B")), ("demo/B", Some(OBJECT))], &[]);
+        let (walk, report) = do_walk(&ctx, "demo/A", Budget::default().max_hierarchy_nodes);
         assert_eq!(
             walk.ancestors
                 .iter()
@@ -165,20 +173,63 @@ mod tests {
         );
         assert!(walk.is_complete());
         assert!(report.is_empty(), "missing metadata is silent");
+
+        // A referenced ancestor without metadata is still named, but the path
+        // behind it is unknown.
+        let ctx = make_ctx(&[("demo/A", Some("demo/B"))], &[]);
+        let (walk, report) = do_walk(&ctx, "demo/A", Budget::default().max_hierarchy_nodes);
+        assert_eq!(
+            walk.ancestors
+                .iter()
+                .map(|class| class.as_str().to_string())
+                .collect::<Vec<_>>(),
+            ["demo/B"]
+        );
+        assert!(walk.unknown);
+        assert!(!walk.is_complete());
+        assert!(report.is_empty());
     }
 
     #[test]
-    fn walk_stops_on_a_cycle() {
-        // javac cannot build this shape, which is why the fixture builder is
-        // hand-rolled.
-        let pool = pool(
-            &[("demo/A", "demo/B"), ("demo/B", "demo/A")],
-            Budget::default(),
+    fn a_diamond_is_a_revisit_not_a_cycle() {
+        let ctx = make_ctx(
+            &[
+                ("demo/A", Some(OBJECT)),
+                ("demo/I1", Some(OBJECT)),
+                ("demo/I2", Some(OBJECT)),
+                ("demo/J", Some(OBJECT)),
+            ],
+            &[
+                ("demo/A", &["demo/I1", "demo/I2"]),
+                ("demo/I1", &["demo/J"]),
+                ("demo/I2", &["demo/J"]),
+            ],
         );
-        let walker = HierarchyWalker::new(&pool);
-        let mut cursor = PoolCursor::new(pool.budget());
-        let report = PoolReport::default();
-        let walk = walker.ancestors(&ClassRef::new("demo/A"), &mut cursor, &report);
+        let (walk, report) = do_walk(&ctx, "demo/A", Budget::default().max_hierarchy_nodes);
+        let names = walk
+            .ancestors
+            .iter()
+            .map(|class| class.as_str().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["java/lang/Object", "demo/I1", "demo/J", "demo/I2"]);
+        assert!(!walk.cycle, "a shared ancestor is not a cycle");
+        assert!(!walk.truncated);
+        assert!(
+            walk.is_complete(),
+            "a diamond does not make the set incomplete"
+        );
+        assert!(report.is_empty(), "a diamond is silent");
+    }
+
+    #[test]
+    fn walk_stops_on_a_cycle_on_the_current_path() {
+        // javac cannot build this shape, which is why the fake context is
+        // hand-rolled.
+        let ctx = make_ctx(
+            &[("demo/A", Some("demo/B")), ("demo/B", Some("demo/A"))],
+            &[],
+        );
+        let (walk, report) = do_walk(&ctx, "demo/A", Budget::default().max_hierarchy_nodes);
         assert_eq!(
             walk.ancestors
                 .iter()
@@ -198,22 +249,16 @@ mod tests {
 
     #[test]
     fn walk_stops_at_the_node_ceiling() {
-        let pool = pool(
+        let ctx = make_ctx(
             &[
-                ("demo/A", "demo/B"),
-                ("demo/B", "demo/C"),
-                ("demo/C", "demo/D"),
-                ("demo/D", "java/lang/Object"),
+                ("demo/A", Some("demo/B")),
+                ("demo/B", Some("demo/C")),
+                ("demo/C", Some("demo/D")),
+                ("demo/D", Some(OBJECT)),
             ],
-            Budget {
-                max_hierarchy_nodes: 2,
-                ..Budget::default()
-            },
+            &[],
         );
-        let walker = HierarchyWalker::new(&pool);
-        let mut cursor = PoolCursor::new(pool.budget());
-        let report = PoolReport::default();
-        let walk = walker.ancestors(&ClassRef::new("demo/A"), &mut cursor, &report);
+        let (walk, report) = do_walk(&ctx, "demo/A", 2);
         assert_eq!(
             walk.ancestors
                 .iter()

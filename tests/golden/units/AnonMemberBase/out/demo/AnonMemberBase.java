@@ -9,7 +9,7 @@ public class AnonMemberBase {
     }
 
     int run(int k) {
-        demo.AnonMemberBase.Inner probe = (demo.AnonMemberBase.Inner) new demo.AnonMemberBase.Inner(4) {
+        demo.AnonMemberBase.Inner probe = new demo.AnonMemberBase.Inner(4) {
                 int value() {
                     return super.value() + k;
                 }

@@ -782,11 +782,12 @@ pub(crate) enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - 外部类信息未知时返回 `None` / 空；调用者必须显式处理，不得假定 classpath。
 - `class_ref` 负责 intern；相同 internal name 返回相等的 `ClassRef`。
 - `source_level` 固定 `52`；emit 不得输出 Java 9+ 语法。
-- `Ctx` 只查 `owner` 本身，**不自动沿父类找成员**；继承遍历只经 `classpool::HierarchyWalker`，预算与防环因此只有一处。
+- `Ctx` 只查 `owner` 本身，**不自动沿父类找成员**；继承遍历只经 `classpool::HierarchyWalker`，预算与防环因此只有一处。M3 起 walker 的查询也走 `Ctx`；只有当前路径上的命中算环，diamond 的 revisit 只跳过（ADR 0016 §6.1）。
 - `MethodInfo.code` 只为 `this` 填充；池返回的 `MethodInfo` 恒 `code: None`。需要兄弟类方法体必须走 `method_code`，并用 `CodeLookup` 区分「类缺失 / 字节不可用 / 无 Code / 方法不存在 / 预算耗尽」；不得用裸 `Option` 表达。
 - 产品实现只有 `classpool::PoolView`（`this` + 池视图）；测试 fake 继续实现 `Ctx`（`#[cfg(test)]` 下 `ClassFile` 的 this-only 视图就是 fake）。
 - lambda 的 SAM 名与签名来自 bootstrap 参数（`invokedName`、`samMethodType`、`instantiatedMethodType`），不需要 `Ctx` 查询；原 `sam` 方法已删除。
 - 所有 pass/emit 接收 `&dyn Ctx`。
+- `hierarchy::TypeHierarchy` 是类型面唯一的继承门面：按输出单元构建（共享祖先缓存 `BTreeSet` + `complete`），暴露 `is_subtype`（`Yes`/`No`/`Unknown`）、`common_supertype`、`printable`；`types::fine` 消费它，`passes`/`emit` 不直接使用。
 
 ## 7. 错误与预算
 
