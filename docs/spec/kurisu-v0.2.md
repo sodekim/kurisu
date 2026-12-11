@@ -982,7 +982,7 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 | [0024 T1 单元 golden](../adr/0024-t1-unit-golden.md) | 一单元一 golden（`out/` + `body/`）；三形态与双跑；有序写入计划；库级按单元入口；T1 只收 exit 0。 | **v0.2** |
 | [0025 降级 enum 的 `$values()`](../adr/0025-degraded-enum-values.md) | 降级 enum 的 `$VALUES` store 内联成 `new E[]{...}`；其余引用显式失败；静默归一。 | **v0.2** |
 | [0026 T2 单元 baseline 与 ratchet](../adr/0026-t2-unit-baseline-ratchet.md) | 一 corpus 一条目 = 一个单元；schema 2；等式/≤/率/报告四层；侧车与翻转；单元看门狗；成功线不是 T2 门。 | **v0.2** |
-| [0027 T0 跨 classfile fixture](../adr/0027-t0-cross-classfile-fixtures.md) | `schema = 2` + `[[unit]]`；按退出码分档的语义门；病态输入由 javac 产物派生；18 正 + 18 负。 | **v0.2** |
+| [0027 T0 跨 classfile fixture](../adr/0027-t0-cross-classfile-fixtures.md) | `schema = 2` + `[[unit]]`；按退出码分档的语义门；病态输入由 javac 产物派生；19 正 + 19 负。 | **v0.2** |
 
 ## 14. 决策落点矩阵
 
