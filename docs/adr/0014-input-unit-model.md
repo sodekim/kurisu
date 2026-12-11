@@ -46,6 +46,8 @@ v0.1 的输入是「恰好一个 classfile 路径」：`src/main.rs` 直接 `fs:
 
 被跳过的条目既不进枚举，也不进查找表，也不参与同名判定。
 
+> 空单元的判定以 [ADR 0017](./0017-multi-class-error-isolation.md) §2 为准：`major != 52` 的条目算**候选类**，全部版本不符走批次 6，不算空单元；只有结构过滤后没有任何候选类（空目录、只有 `module-info`/`package-info`/multi-release 条目）才是空单元（3）。
+
 ### 4 输入识别按内容
 
 位置参数先做文件系统判断（`is_dir()` → 目录形态）；普通文件读头部 `CAFEBABE` → classfile，读尾部 EOCD 找 ZIP 签名 → jar/zip（改名的 jar、带前置头的自解压 jar 都能认）；都不匹配即输入错误（3）。扩展名只用于报错文案。v0.2 **不加** `--as class|dir|jar`：内容嗅探已覆盖 class/jar 的全部合法形态，识别不出就是输入错误；等真出现反例再开逃生口。
@@ -102,5 +104,6 @@ v0.1 的输入是「恰好一个 classfile 路径」：`src/main.rs` 直接 `fs:
 - 落点：新增输入模型模块（单元构建、`ClassSource` 抽象两件），`src/main.rs` 的 CLI 面接 `-cp` 与目录/jar 判定，`src/drive.rs` 的入口保留 `decompile_with(&bytes, …)` 作为单类路径（v0.1 语义不变），批量路径在单元之上逐类调用它。
 - 下游消费：#46 拿 `ClassSource` 链与惰性查找；#47 拿单元名字集合做根推导；#49 拿失败分界并把逐类诊断收敛成退出码与清单；#52/#53 拿排序与跳过规则写 golden 与 fixture。
 - 明确不做：multi-release 版本叠加（整片忽略）、资源文件复制、目录内嵌套 jar、符号链接跟随、`--as`、单 `.class` 作 `-cp`、`--host-shell`。
-- 新增诊断（`MisplacedClass`、`DuplicateClass`、`UnsupportedMultiRelease`、`MissingHost`、`UnsupportedVersion`）的最终命名与严重度归 #49 统一收敛；本 ADR 只钉住它们的存在与归类。
+- 新增诊断（`MisplacedClass`、`DuplicateClass`、`UnsupportedMultiRelease`、`UnsupportedEntry`、`MissingHost`、`UnsupportedVersion`）的最终命名与严重度归 #49 统一收敛；本 ADR 只钉住它们的存在与归类。
+- 逐类的具体退出码、批次汇总与上述诊断的最终命名/严重度已由 [ADR 0017](./0017-multi-class-error-isolation.md) 落定。
 - 大 jar 的枚举成本（每条 entry 读头部取 `this_class`）仍属 map 的「未定」雾，本 ADR 不设预算门。

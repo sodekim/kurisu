@@ -192,6 +192,32 @@ _Avoid_: 输入类型、source kind
 解析链上有序的字节提供者，即**输入单元**或某个 `-cp` 条目；按类名取字节，回答「字节从哪来」。
 _Avoid_: classpath、loader、解析器
 
+### 多类失败
+
+**错误隔离 (Error Isolation)**:
+单元级失败在反编译前中止（退出 3、不写文件）与逐类失败只跳过并继续批次的边界；前者是「输入不是我们理解的东西」，后者是「输入对但某些类不可处理」。
+_Avoid_: 失败隔离、容错
+
+**候选类 (Candidate Class)**:
+**输入单元**中通过结构过滤、进入反编译尝试的 class 条目；版本不符或头部损坏的条目也算候选，计入失败。
+_Avoid_: 输入类、待处理类
+
+**失败类 (Failed Class)**:
+最终没有任何输出文件的**候选类**；包括自身失败、随宿主级联失败、以及输出写入失败。
+_Avoid_: 错误类、坏类
+
+**跳过条目 (Skipped Entry)**:
+**输入单元**里结构上不尝试反编译的 class 条目：`module-info`、`package-info`、`META-INF/versions/**` 与重复条目。
+_Avoid_: 忽略类、非目标类
+
+**批次汇总 (Batch Summary)**:
+目录/jar 批次结束时写在 stderr 最后一行的固定 `key=value` 计数，含候选类、写出文件、失败类、跳过条目、方法占位与 degraded。
+_Avoid_: 统计报表、summary.txt
+
+**写失败 (Write Failure)**:
+批次处理中某个输出文件或包目录创建/写入失败；逐文件隔离，记 `WriteFailed`，最终退出 7，不回滚已写文件。
+_Avoid_: IO 错误、输出错误
+
 ### 输出契约
 
 **输出单元 (Unit)**:
