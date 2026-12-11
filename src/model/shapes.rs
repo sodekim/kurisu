@@ -8,7 +8,7 @@
 //! re-exports them for the pool, and `passes` uses them without depending on
 //! the pool implementation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::model::synthetic::AccessorShape;
@@ -198,10 +198,21 @@ pub(crate) type SwitchMap = BTreeMap<i32, (ClassRef, Arc<str>)>;
 /// so `goto`, `astore` and `return` between assignments are allowed, as is the
 /// array creation prologue. Anything else — a second access shape, a value the
 /// pattern does not explain — makes the whole decode fail (`None`).
+///
+/// The glue is checked, not just tolerated: every `goto` must land on the start
+/// of an assignment this decode found, or on a `return`. That is javac's shape
+/// (each `try` block jumps past its handler) and nothing else; a non-javac
+/// `<clinit>` that jumps into the middle of a pattern, out of the method or into
+/// an unexplained block is rejected rather than mis-decoded into a mapping that
+/// would silently print the wrong `case` labels.
 pub(crate) fn decode_switch_map(code: &CodeView, field: &str) -> Option<SwitchMap> {
     let mut map: SwitchMap = BTreeMap::new();
     let mut index = 0usize;
     let mut assignments = 0usize;
+    // `pc`s a `goto` may target: the boundary of a decoded assignment, or a
+    // `return` (javac's last assignment jumps past its handler to it).
+    let mut boundaries: BTreeSet<u32> = BTreeSet::new();
+    let mut jumps: Vec<u32> = Vec::new();
     while let Some(instruction) = code.instrs.get(index) {
         let Instr::FieldGet {
             name,
@@ -256,10 +267,23 @@ pub(crate) fn decode_switch_map(code: &CodeView, field: &str) -> Option<SwitchMa
         if map.insert(key, (owner.clone(), constant.clone())).is_some() {
             return None;
         }
+        boundaries.insert(instruction.pc);
         assignments += 1;
         index += 5;
     }
     if assignments == 0 {
+        return None;
+    }
+    for instruction in &code.instrs {
+        match instruction.op {
+            Instr::Return => {
+                boundaries.insert(instruction.pc);
+            }
+            Instr::Goto(target) => jumps.push(u32::try_from(target).ok()?),
+            _ => {}
+        }
+    }
+    if jumps.iter().any(|target| !boundaries.contains(target)) {
         return None;
     }
     Some(map)
@@ -455,12 +479,13 @@ mod tests {
             ordinal.clone(),
             Instr::Iconst(1),
             Instr::ArrayStore,
-            Instr::Goto(10),
+            // javac jumps past the handler to the next assignment.
+            Instr::Goto(11),
             Instr::Store {
                 slot: 0,
                 ty: TypeRef::Class(ClassRef::new("java/lang/NoSuchFieldError")),
             },
-            get_map,
+            get_map.clone(),
             constant("GREEN"),
             ordinal,
             Instr::Iconst(2),
@@ -473,5 +498,26 @@ mod tests {
         assert_eq!(map[&2].1.as_ref(), "GREEN");
         // A different map name has no assignments here.
         assert!(decode_switch_map(&shaper, "$SwitchMap$demo$Other").is_none());
+
+        // The glue is checked: a jump into an assignment, onto the handler or
+        // outside the method is not javac's shape (ADR 0022 §5 condition 2).
+        for target in [12i32, 10, 0, 99, -1] {
+            let mut broken = shaper.clone();
+            assert!(
+                matches!(broken.instrs[9].op, Instr::Goto(11)),
+                "the fixture keeps its jump at index 9"
+            );
+            broken.instrs[9].op = Instr::Goto(target);
+            assert!(
+                decode_switch_map(&broken, field).is_none(),
+                "a goto to {target} is not a decoded assignment boundary"
+            );
+        }
+
+        // A `return` is a boundary too: the last assignment of a real holder
+        // jumps over its handler to the method's exit.
+        let mut last = shaper.clone();
+        last.instrs[9].op = Instr::Goto(16);
+        assert!(decode_switch_map(&last, field).is_some());
     }
 }

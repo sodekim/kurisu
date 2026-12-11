@@ -48,6 +48,29 @@ impl MemberKey {
     }
 }
 
+/// The `index`-th helper name for an accessor called `name` (ADR 0022 §4):
+/// `access$000` → `$access$000`, `$access$001`, `$access$002`, … The trailing
+/// number is incremented, keeping its width; a name without one grows the
+/// index as a suffix so the order stays deterministic either way.
+fn helper_name(name: &str, index: u32) -> String {
+    if index == 0 {
+        return format!("${name}");
+    }
+    let digits = name.len() - name.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+    if digits == 0 {
+        return format!("${name}{index}");
+    }
+    let (stem, number) = name.split_at(name.len() - digits);
+    match number.parse::<u64>() {
+        Ok(value) => format!(
+            "${stem}{:0width$}",
+            value.saturating_add(u64::from(index)),
+            width = digits
+        ),
+        Err(_) => format!("${name}{index}"),
+    }
+}
+
 /// The single member access of a synthetic `access$NNN` body (ADR 0022 §2).
 /// Parameter positions are call-site argument indices: the receiver of an
 /// instance access is index 0, exactly as the accessor's own `arg0`.
@@ -225,8 +248,10 @@ impl SyntheticPlan {
     }
 
     /// Record that `key` needs the `$access$NNN` helper, and return its name.
-    /// The first name `taken` does not claim wins, in the fixed `$access$000`,
-    /// `$access$001`, ... order (ADR 0022 §4).
+    /// The first name nothing claims wins, in the fixed `$access$000`,
+    /// `$access$001`, … order: `taken` covers the owner's own declarations, and
+    /// the names already handed to other accessors of this unit are reserved
+    /// too (ADR 0022 §4).
     pub(crate) fn keep_accessor(
         &mut self,
         key: MemberKey,
@@ -238,13 +263,16 @@ impl SyntheticPlan {
         }
         let mut index = 0u32;
         let helper: Arc<str> = loop {
-            let candidate = format!("${}", key.name);
-            let candidate = if index == 0 {
-                candidate
-            } else {
-                format!("{candidate}{index}")
-            };
-            if !taken(&candidate) {
+            let candidate = helper_name(&key.name, index);
+            let claimed = taken(&candidate)
+                || self
+                    .accessors
+                    .values()
+                    .any(|disposition| match disposition {
+                        AccessorDisposition::Kept { helper, .. } => helper.as_ref() == candidate,
+                        AccessorDisposition::Inlined => false,
+                    });
+            if !claimed {
                 break Arc::from(candidate.as_str());
             }
             index = index.saturating_add(1);
@@ -403,9 +431,55 @@ mod tests {
             shape,
             &mut |name| name == "$access$000",
         );
-        assert_eq!(&*helper, "$access$0001");
+        assert_eq!(&*helper, "$access$001", "the trailing number increments");
         assert_eq!(plan.decision(&owner, &accessor), MethodDecision::Helper);
         assert!(plan.helper(&owner, &accessor).is_some());
+    }
+
+    /// ADR 0022 §4: `$access$000`, `$access$001`, … — the number grows, it is
+    /// not appended. A name without a trailing number grows a suffix instead.
+    #[test]
+    fn helper_names_follow_the_incrementing_order() {
+        assert_eq!(helper_name("access$000", 0), "$access$000");
+        assert_eq!(helper_name("access$000", 1), "$access$001");
+        assert_eq!(helper_name("access$012", 2), "$access$014");
+        assert_eq!(helper_name("access$999", 1), "$access$1000");
+        assert_eq!(helper_name("access$foo", 1), "$access$foo1");
+    }
+
+    /// The reserved-name check must see the names already handed out to other
+    /// accessors, not only the owner's declared methods (B6).
+    #[test]
+    fn two_accessors_never_share_a_helper_name() {
+        let mut plan = SyntheticPlan::new();
+        let owner = ClassRef::new("demo/O");
+        let shape = AccessorShape::FieldGet {
+            owner: owner.clone(),
+            name: Arc::from("f"),
+            desc: TypeRef::int(),
+            is_static: false,
+            args: vec![0],
+        };
+        let first = method(
+            "access$000",
+            "(Ldemo/O;)I",
+            AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+        );
+        let second = method(
+            "access$001",
+            "(Ldemo/O;)I",
+            AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+        );
+        // The owner already declares `$access$000`.
+        let mut taken = |name: &str| name == "$access$000";
+        let one = plan.keep_accessor(
+            MemberKey::of_method(&owner, &first),
+            shape.clone(),
+            &mut taken,
+        );
+        let two = plan.keep_accessor(MemberKey::of_method(&owner, &second), shape, &mut taken);
+        assert_eq!(&*one, "$access$001");
+        assert_eq!(&*two, "$access$002", "the first helper's name is taken");
     }
 
     #[test]
