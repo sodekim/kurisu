@@ -717,6 +717,7 @@ pub enum ExprKind { /* v0.1 */,
 - `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
+- `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。
 
 ### 5.6 IR-B v0.2 合成成员增量
 
@@ -1218,6 +1219,8 @@ body sumTo (int) -> int access=static
 
 ### 8.8 golden
 
+- dump 的 switch 词法只按实测输出锁定：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`），逗号分隔、不限定；`source_text()` 是唯一来源。
+- 单元级 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
 - T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<Class>/<index>_<method>.ir`（`<index>` 是 classfile 方法表索引，重载不冲突）；emit 的源码 → `tests/golden/<Class>/<Root>.java`（每个输出单元一份，`<Root>` 是输出根类简单名）。
 - `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。
 - `region` 快照不在本契约内：`docs/adr/0001-ir-shape.md` 允许 `Region` 独立 golden，是否要、放哪里，由 [控制流结构化选型与可编译回退边界](https://github.com/sodekim/kurisu/issues/7) 决定。

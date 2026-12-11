@@ -293,6 +293,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
 - `Body` 增加 `nested: Vec<ClassDecl>`（方法体里的局部类声明）。
 - `ExprKind` 增加 `NewAnon { base, args, class }` 与 `Capture { index }`（或等价的 `ClassId` 引用）；`Capture` 的替换复用 lambda 的 captures 约定。
 - `EnumConstantDecl { field: Arc<FieldInfo>, args: Vec<Expr>, body: Option<ClassDecl> }`。
+- `MethodDecl` 增加 `accessor_marker: bool`：保留的合成访问器构造器（末位 marker 参数打印成 `Object`、调用点传 `null`），与 `enum_header` 互斥（ADR 0015 §7）。
 - `Stmt::Switch` 的 `SwitchCase.keys: Vec<SwitchKey>`，`SwitchKey = Int(i32) | EnumConst(Arc<str>)`；不新增 `Stmt::EnumSwitch`。不变量从「key 唯一且升序」改成「key 唯一；int 组升序；enum 组按原 key 顺序；一个 switch 只用一种 key」（ADR 0022 §11）。
 - 新增 `HostMethod { owner, name, desc }`、`CaptureBinding`、`CaptureSource`；`LambdaBody`/`ExprKind::Lambda` 携带 `HostMethod`（ADR 0020 §2）。
 
@@ -433,6 +434,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
 - 还原条件：`H` 在池里 `Loaded` 且 `method_code(H, "<clinit>", "()V") == Found`；`<clinit>` 析出 `k → (E, C)`（允许每条赋值各包一层 `try/catch NoSuchFieldError`，允许组间 `goto`/`astore`/`return`）；每个被用到的 key 恰出现一次且映射同一常量、常量互不重复；每个常量所属类 == `E`；无 key 0；**且 `E` 在输出里是 `enum` 形态（简单或提升）**——`E` 是降级 `final class` 时 `case CONST:` 不可编译，按 ADR 0021 §10 方法级拒绝。
 - 命中后 `SwitchCase.keys` 换成 `EnumConst(C)`、selector 换成 `V`，`default` 与 fallthrough 原样；多余的赋值忽略。还原只读 holder 的 `<clinit>`，不查 `E` 的字段顺序。
 - 还原失败且 map 的声明类是本次运行写出的真实类 → 保留 int switch + 字段，记 `EnumSwitchKept`（degraded）；否则方法级 `EnumSwitchUnresolved`（4）。**绝不**输出 `1.$SwitchMap$...`、**绝不**输出 holder 类。
+- `UnitPlan.simple_enums` 只是元数据近似，最终形态由 `emit` 按 lifted `<clinit>` 决定。所以 `local_class` 之后、`inits`/`emit` 之前还有一次**单元级校验**（`emit::refuse_degraded_enum_switches`，与 `close_references` 同模式）：遍历声明树（含 `inner`、`Stmt::LocalClass`、`NewAnon`、lambda body）里带 `EnumConst` key 的 `Stmt::Switch`，按 selector 的 `TypeRef::Class` 取 `E`；`E` 属于本单元且不打印成 `enum` 形态 → 方法占位 + `EnumSwitchUnresolved`；落在 `<clinit>`/`initializer` 里 → 类级 `EmitFailed`。两条路径都不得产出不可编译的 `case CONST:`。
 
 **其余合成方法**
 
@@ -658,7 +660,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 - CLI `--dump=cfg|values|region|body` 只服务**单类输入**（目录/jar + `--dump` = 2）；格式以契约 §8 为准，`--dump-after` 只与 body 同用。
 - 批次的逐类 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
-- enum case 的 dump 词法：int 组打 `i:<n>`，enum 组打常量简单名（`RED`）；一个 switch 只用一种 key。
+- enum case 的 dump 词法按实测口径：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）；一个 switch 只用一种 key。
 - dump 不带诊断文案；stderr 仍输出诊断；dump 以单个 LF 结尾；T1 只比 `--dump=body` 与 `.java`。
 
 ## 8. 预算与回退
@@ -1093,7 +1095,8 @@ prepare = []                    # file:<path> / dir:<path>
 | `src/ir/CONTRACT.md` §7 | `Budget` | 新增 6 个输出单元级字段与默认值；新增 `PoolCursor` |
 | `src/ir/CONTRACT.md` §5 | IR-B 形状 | `ClassDecl.kind/initializer/enum_constants/standalone`；`Body.nested`；`ExprKind::NewAnon`/`Capture`；`EnumConstantDecl`；`SwitchCase.keys`/`SwitchKey`；`HostMethod`/`CaptureBinding`/`CaptureSource` |
 | `src/ir/CONTRACT.md` §5 | 中间契约 | `UnitPlan`、`SyntheticPlan` 进 `model`；`prepare(class, nest, synth, bodies)` |
-| `src/ir/CONTRACT.md` §8.8 | dump | enum case 词法 `i:<n>` / 常量简单名；单元级 dump 只经库入口，不出现在 CLI |
+| `src/ir/CONTRACT.md` §5 | `MethodDecl` | 新增 `accessor_marker`：保留的合成访问器构造器，末位 marker 参数印成 `Object` |
+| `src/ir/CONTRACT.md` §8.8 | dump | enum case 词法按实测：int 组十进制、enum 组常量简单名；单元级 dump 只经库入口，不出现在 CLI |
 | `src/emit/CONTRACT.md` §3.1/§3.3/§3.4 | 渲染 | 独立回退类（原名、`this.this$k`、marker → `Object`）、enum 常量体（类体 + `initializer`）、`$access$NNN` helper、`NameTable` 的 `$` 扁平名 |
 | `src/emit/CONTRACT.md` §6 | 引用闭包 | 合成成员的声明集合由 `SyntheticPlan` 决定；任何 body 引用未声明成员 → 方法级 `Unrepresentable` |
 

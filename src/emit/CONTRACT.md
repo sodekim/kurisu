@@ -72,6 +72,7 @@ pub struct MethodDecl {
     pub body: Option<Body>,
     pub elided_params: u8,           // 渲染时跳过的前导合成参数：外部实例（1）或简单 enum header（2）
     pub enum_header: bool,           // true = elided_params 里含 (String,int) enum header
+    pub accessor_marker: bool,       // true = 保留的合成访问器构造器：末位 marker 参数印成 Object（ADR 0015 §7）
     pub stub: Option<DiagCode>,      // Some 时方法体是占位体，携带该原因码
 }
 
@@ -343,6 +344,7 @@ pub struct EmitOutput {
 }
 ```
 
+- **引用闭包的覆盖范围**：`close_references` 走查每个方法体与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用是类级 `EmitFailed`。`decl.initializer`（内联匿名类 `super(...)` 之后的语句）与 body 里的局部/匿名类声明**不在**这里走查：它们由 `local_class` 在 `prepare` 之后填入，此时树还不完整，单元级兜底归 [#68](https://github.com/sodekim/kurisu/issues/68)。顺序上是「`prepare` → `local_class` → `inits`/`emit`」，任何新增的走查都必须落在 `local_class` 之后。
 - **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
 - **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
