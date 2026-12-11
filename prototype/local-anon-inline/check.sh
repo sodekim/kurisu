@@ -120,6 +120,7 @@ probe enumhost EnumConstantHostUnsupported
 probe privateaccess NeedsAccessor
 probe thisdeleg CaptureViaThisDelegation
 probe nested "nested host"
+probe unusedinit LocalClassUnhosted
 
 echo "== 7. snapshot counterexample (safe local vs inlined call)"
 "${JAVAC[@]}" -g -source 8 -target 8 -d work/snapshot probes/snapshot/snapshot/*.java

@@ -67,6 +67,7 @@
 | `probes/privateaccess` | 匿名类读私有字段 → `access$000(this$0)` | `NeedsAccessor`（#48） |
 | `probes/thisdeleg` | 局部类 `L() { this(a + 1); }`，捕获只出现在委托构造器实参里 | `CaptureViaThisDelegation` |
 | `probes/nested` | 局部类里再声明局部类（`this$1` 链、跨类捕获字段） | `nested host`，跳过 |
+| `probes/unusedinit` | 未实例化、无引用的局部类，位于实例/静态初始化块（`method_index=0`） | `LocalClassUnhosted`（无法区分 `<init>` / `<clinit>`） |
 
 ### 语义探针
 
@@ -118,7 +119,7 @@ Local l = new Local();
 ### 最小可行形态
 
 1. **分类只看 `InnerClasses` 自身条目**：`inner_name == null` → 匿名；`outer_class_info == null` 且 `inner_name != null` → 局部；`outer != null` → 成员（本原型直接跳过）。名字 `$1` 只用于诊断，不参与判定。
-2. **宿主先信 `EnclosingMethod`**：`class_name` 给宿主类，`method` 给宿主方法。`method_index == 0`（字段初始化器、实例/静态初始化块）时扫 `<init>` 与 `<clinit>`，取真正提到目标类的方法；无引用（未实例化）时用 `EnclosingMethod` 指定的方法名。方法名找不到时扫“提到目标类”的方法。
+2. **宿主先信 `EnclosingMethod`**：`class_name` 给宿主类，`method` 给宿主方法。`method_index == 0`（字段初始化器、实例/静态初始化块）时扫 `<init>` 与 `<clinit>`，取真正提到目标类的方法；无引用（未实例化）且 `method_index == 0` 时无法判定归属，本原型报 `LocalClassUnhosted`；方法名存在时用它，找不到再扫“提到目标类”的方法。
 3. **捕获绑定 = 构造器前段 + 调用点实参**：对每个 `<init>`，在 `super/this` 调用之前匹配 `this.<final synthetic> = <param>`，记录“字段 ← 参数槽”；再在所有 `new C(...)` 调用点按参数下标取实参。`this$0` → `Host.this`，`val$x` → 宿主局部/参数名。删除字段、构造参数、前段赋值、调用点实参，把类体里的 `this.<field>` 读替换成捕获表达式。
 4. **匿名类**：`new Base(基类实参) { 字段 + 实例初始化块 + 方法 }`。基类实参从 `super(...)` 的参数槽映射到调用点实参；`super` 之后的残余语句成为初始化块（去掉 `return`）；不输出构造器。基类型取“唯一接口，否则超类”，多接口/超类+接口 → 回退。
 5. **局部类**：`class Name { 字段 + 构造器 + 方法 }`，插在宿主方法里第一个引用事件之前；没有引用时插在方法体开头（构造器在 `super` 之后）。构造参数按折叠结果过滤；调用点同步删实参。
@@ -149,6 +150,7 @@ Local l = new Local();
 | 捕获经 `this(...)` 转发 | 跳过，`CaptureViaThisDelegation` | 委托构造器本身没有前段赋值，捕获在目标构造器里；ADR §5 的“逐个构造器扫前段”不够，需要构造器链合成 |
 | 局部类里再有局部/匿名类 | 跳过，`nested host` | `this$1` 链和跨类捕获字段需要自底向上处理；本原型只证明一层 |
 | 未实例化的局部类有捕获 | 内联但保留字段/参数，`kept=1` | 没有调用点能确定捕获值；保留合成成员是 tier-1 快照形态。构造器前段赋值必须搬到 `super` 之后 |
+| 未实例化、无引用，且在初始化块（`method_index=0`） | `LocalClassUnhosted` 跳过 | 没有使用点区分 `<init>`/`<clinit>`；可用行号启发式，或接受该类不写出 |
 | 宿主局部被重新赋值 | 拒折叠（`stores > 1`）；`probes/fail` 证明 javac 拒绝该输出 | javac 8 输入本身不会产生这种捕获（源要求 effectively final）；这是反编译器改写局部变量后的门 |
 | 捕获实参不是局部/`this` | 拒折叠 | javac 8 只把局部/`this` 放进合成参数；方法调用/字段表达式只会在反编译器把局部传播掉之后出现（见 `probes/snapshot`） |
 | 匿名类多使用点 / 多构造器 / `this(...)` | 防御性报错（javac 不会产出） | 复制类体会改变类身份，ADR 已判回退 |
