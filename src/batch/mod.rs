@@ -522,7 +522,8 @@ fn drive_output_unit(
         }
     }
 
-    let local_outcome = local_class::apply(&mut unit_ir, candidates, &plan.meta);
+    let local_outcome =
+        local_class::apply(&mut unit_ir, candidates, &plan.meta, &plan.lambda_hosts);
 
     let emitted = match inits::fold(&mut unit_ir).and_then(|_| emit::emit(&unit_ir, &root_view)) {
         Ok(emitted) => emitted,

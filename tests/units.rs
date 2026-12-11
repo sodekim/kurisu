@@ -13,8 +13,12 @@ mod support;
 
 const UNITS: &[(&str, u32)] = &[
     ("FoldLocal", 0),
+    ("FoldStatic", 0),
     ("FoldAnon", 0),
     ("FoldMember", 0),
+    ("InsertionLca", 0),
+    ("AnonMemberBase", 0),
+    ("LambdaPromote", 2),
     ("LocalInLambda", 1),
     ("CaptureUnused", 2),
     ("JarTree", 0),
@@ -215,7 +219,7 @@ fn behavior(java: &Path, classpath: &Path, main: &str) -> String {
 }
 
 #[test]
-fn the_six_units_pass_the_whole_tree_gate() {
+fn every_unit_passes_the_whole_tree_gate() {
     let java = support::java8();
     for (name, expected_degraded) in UNITS {
         let work = work_dir(name);
@@ -256,7 +260,7 @@ fn the_six_units_pass_the_whole_tree_gate() {
         assert_eq!(batch.writes, batch2.writes, "{name}: write list");
         assert_eq!(read_tree(&out), read_tree(&out2), "{name}: second run");
 
-        assert_standalone_golden(name, &out);
+        assert_unit_golden(name, &out);
         let recompiled = recompile(&work, &out);
         assert_recompile_contract(&out, &recompiled);
         let main = format!("demo.{name}");
@@ -266,25 +270,109 @@ fn the_six_units_pass_the_whole_tree_gate() {
     }
 }
 
-/// T1-style byte locks for the standalone fallback forms that are part of the
-/// M1b contract (`this.this$k`, kept capture fields).
-fn assert_standalone_golden(unit: &str, out: &Path) {
+/// T1-style byte locks for the unit tree, including the standalone fallback
+/// forms that are part of the M1b contract (`this.this$k`, kept capture
+/// fields). A missing golden directory is a broken lock, never a silent skip,
+/// and an output file without a golden is just as broken.
+fn assert_unit_golden(unit: &str, out: &Path) {
     let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/units")
         .join(unit)
         .join("out");
-    if !golden.is_dir() {
-        return;
-    }
-    for (relative, expected) in read_tree(&golden) {
-        let actual = fs::read(out.join(&relative))
-            .unwrap_or_else(|error| panic!("{unit}: read {relative}: {error}"));
+    assert!(
+        golden.is_dir(),
+        "{unit}: the unit golden directory {} is missing",
+        golden.display()
+    );
+    let actual = read_tree(out);
+    let expected = read_tree(&golden);
+    assert_eq!(
+        actual.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>(),
+        "{unit}: the golden tree and the output tree must hold the same files"
+    );
+    for (relative, expected) in expected {
         assert_eq!(
-            String::from_utf8_lossy(&actual),
+            String::from_utf8_lossy(&actual[&relative]),
             String::from_utf8_lossy(&expected),
             "{unit}: golden {relative}"
         );
     }
+}
+
+/// B1: a local/anonymous class in a `static` method has no enclosing instance;
+/// slot 0 is an ordinary parameter and must be written as one, never `X.this`.
+#[test]
+fn a_static_host_passes_slot_zero_as_a_parameter() {
+    let work = work_dir("static-capture");
+    let classes = compile_sources(&work, &fixture_dir("FoldStatic").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/FoldStatic.java")).expect("host source");
+    assert!(!host.contains("FoldStatic.this"), "{host}");
+    assert!(
+        !host.contains("this.this$") && !host.contains("this$0"),
+        "a static host has no enclosing instance:\n{host}"
+    );
+    assert_eq!(host.matches("a + FoldStatic.base").count(), 2, "{host}");
+}
+
+/// B2: one local class used from two `switch` branches and another used from a
+/// `try` body and its `catch` body is declared in the lowest common block.
+#[test]
+fn a_local_class_is_declared_in_the_lowest_common_block() {
+    let work = work_dir("insertion-lca");
+    let classes = compile_sources(&work, &fixture_dir("InsertionLca").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/InsertionLca.java")).expect("host source");
+    let probe = host.find("class Probe").expect("Probe is inlined");
+    let switch = host.find("switch (k)").expect("the switch survives");
+    assert!(
+        probe < switch,
+        "Probe must be declared before the switch:\n{host}"
+    );
+    let guard = host.find("class Guard").expect("Guard is inlined");
+    let try_block = host.find("try {").expect("the try survives");
+    assert!(
+        guard < try_block,
+        "Guard must be declared before the try:\n{host}"
+    );
+}
+
+/// B3: the enclosing instance of a non-static member base class is implicit in
+/// `new Inner(args) { ... }`, so the bytecode argument is dropped.
+#[test]
+fn an_anonymous_class_of_a_member_base_drops_the_enclosing_instance() {
+    let work = work_dir("anon-member-base");
+    let classes = compile_sources(&work, &fixture_dir("AnonMemberBase").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/AnonMemberBase.java")).expect("host source");
+    assert!(host.contains("Inner(4) {"), "{host}");
+    assert!(!host.contains("Inner(this, 4)"), "{host}");
+}
+
+/// B4: a lambda body promotes the whole `extends` chain, so the subclass is a
+/// same-package top-level class and never `StandaloneIllegal`.
+#[test]
+fn a_lambda_host_promotes_the_whole_extends_chain() {
+    let work = work_dir("lambda-promote");
+    let classes = compile_sources(&work, &fixture_dir("LambdaPromote").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+    let sub = fs::read_to_string(out.join("demo/LambdaPromote$1Sub.java"))
+        .expect("the subclass is promoted");
+    assert!(sub.contains("extends demo.LambdaPromote$1Base"), "{sub}");
+    assert!(
+        out.join("demo/LambdaPromote$1Base.java").is_file(),
+        "the base class is promoted too"
+    );
 }
 
 #[test]
