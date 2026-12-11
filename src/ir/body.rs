@@ -8,6 +8,7 @@ pub(crate) use crate::model::{
 
 use crate::ir::region::{CatchKinds, LabelId};
 use crate::ir::table::{TypeTable, TypeVarId, VarTable};
+use crate::ir::unit::ClassDecl;
 use crate::ir::value::{CtorTarget, LocalId, MethodRefForm};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +95,10 @@ pub(crate) enum Stmt {
     Return(Option<Expr>),
     Throw(Expr),
     Empty,
+    /// A local class declaration inlined into this body (ADR 0015 §4). The
+    /// position is decided by `local_class` (lowest common block, first
+    /// reference) and the class carries its folded captures.
+    LocalClass(Box<ClassDecl>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +236,19 @@ pub(crate) enum ExprKind {
         cond: Box<Expr>,
         then_: Box<Expr>,
         else_: Box<Expr>,
+    },
+    /// `new Base(args) { ... }`: an inlined anonymous class (ADR 0015 §6).
+    /// `args` are the base-constructor arguments after capture substitution;
+    /// `class.initializer` holds the statements after `super(...)`.
+    NewAnon {
+        base: ClassRef,
+        args: Vec<Expr>,
+        class: Box<ClassDecl>,
+    },
+    /// One captured value of an inlined local/anonymous class, resolved by the
+    /// enclosing `ClassDecl.captures`.
+    Capture {
+        index: u32,
     },
 }
 

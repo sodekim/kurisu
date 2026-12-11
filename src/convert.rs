@@ -399,6 +399,7 @@ fn collect_try_reads(
 
 fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 collect_reads(stmt, out);
@@ -506,6 +507,7 @@ fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
 
 fn collect_expr_reads(expr: &Expr, out: &mut std::collections::BTreeSet<LocalId>) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => {
             out.insert(*local);

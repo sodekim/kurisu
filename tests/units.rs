@@ -1,0 +1,390 @@
+//! M1b unit gate: local/anonymous classes inline into their host, fall back to
+//! same-package top-level classes, and the whole output tree recompiles once
+//! with `javac 8` (ADR 0015, ADR 0019 §5, spec §10-M1).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kurisu::{decompile_unit, DiagCode, Options, UnitVerdict};
+
+mod support;
+
+const UNITS: &[(&str, u32)] = &[
+    ("FoldLocal", 0),
+    ("FoldAnon", 0),
+    ("FoldMember", 0),
+    ("LocalInLambda", 1),
+    ("CaptureUnused", 2),
+    ("JarTree", 0),
+];
+
+fn fixture_dir(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/units")
+        .join(name)
+}
+
+fn work_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/unit-tests")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("cannot create work dir: {error}"));
+    dir
+}
+
+fn source_files(root: &Path, out: &mut Vec<PathBuf>) {
+    for entry in
+        fs::read_dir(root).unwrap_or_else(|error| panic!("read {}: {error}", root.display()))
+    {
+        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
+        let path = entry.path();
+        if path.is_dir() {
+            source_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("java") {
+            out.push(path);
+        }
+    }
+}
+
+fn compile_sources(work: &Path, source_root: &Path) -> PathBuf {
+    let javac = support::javac8();
+    support::verify_jdk8(&javac);
+    let classes = work.join("classes");
+    fs::create_dir_all(&classes).expect("classes dir");
+    let mut files = Vec::new();
+    source_files(source_root, &mut files);
+    files.sort();
+    let mut command = Command::new(&javac);
+    command
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            "-g",
+            "-source",
+            "8",
+            "-target",
+            "8",
+            "-d",
+        ])
+        .arg(&classes);
+    for file in &files {
+        command.arg(file);
+    }
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run javac: {error}"));
+    assert!(
+        output.status.success(),
+        "javac failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    classes
+}
+
+fn jar_classes(work: &Path, classes: &Path) -> PathBuf {
+    let jar = work.join("unit.jar");
+    let output = Command::new(support::jdk_tool("jar"))
+        .arg("cf")
+        .arg(&jar)
+        .arg("-C")
+        .arg(classes)
+        .arg(".")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run jar: {error}"));
+    assert!(
+        output.status.success(),
+        "jar failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    jar
+}
+
+fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    fn walk(root: &Path, current: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(current).unwrap_or_else(|error| panic!("read: {error}")) {
+            let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("java") {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("under root")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                files.insert(
+                    relative,
+                    fs::read(&path).unwrap_or_else(|error| panic!("read: {error}")),
+                );
+            }
+        }
+    }
+    walk(root, root, &mut files);
+    files
+}
+
+fn decompile(input: &Path, out: &Path) -> kurisu::BatchOutput {
+    let options = Options {
+        out: Some(out.to_path_buf()),
+        ..Options::default()
+    };
+    decompile_unit(input, &options)
+        .unwrap_or_else(|error| panic!("decompile_unit failed: {}", error.render_line("unit")))
+}
+
+fn recompile(work: &Path, out: &Path) -> PathBuf {
+    let javac = support::javac8();
+    let recompiled = work.join("recompiled");
+    let _ = fs::remove_dir_all(&recompiled);
+    fs::create_dir_all(&recompiled).expect("recompiled dir");
+    let mut sources = Vec::new();
+    let tree = read_tree(out);
+    for relative in tree.keys() {
+        sources.push(out.join(relative));
+    }
+    let output = Command::new(&javac)
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            "-source",
+            "8",
+            "-target",
+            "8",
+            "-proc:none",
+            "-d",
+        ])
+        .arg(&recompiled)
+        .args(&sources)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run javac: {error}"));
+    assert!(
+        output.status.success(),
+        "the output tree must recompile:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    recompiled
+}
+
+/// ADR 0019 §5 steps 2–3: every `.java` has its top-level class, and every
+/// standalone fallback class is a real top-level class (no `EnclosingMethod`,
+/// `SourceFile` naming its own file).
+fn assert_recompile_contract(out: &Path, recompiled: &Path) {
+    let tree = read_tree(out);
+    for relative in tree.keys() {
+        let stem = relative.strip_suffix(".java").expect("a source file");
+        let class_file = recompiled.join(format!("{stem}.class"));
+        assert!(
+            class_file.is_file(),
+            "missing top-level class for {relative}: {}",
+            class_file.display()
+        );
+    }
+    for relative in tree.keys() {
+        let stem = relative.strip_suffix(".java").expect("a source file");
+        let simple = stem.rsplit('/').next().unwrap_or(stem);
+        if !simple.contains('$') {
+            continue;
+        }
+        let class_file = recompiled.join(format!("{stem}.class"));
+        let bytes = fs::read(&class_file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", class_file.display()));
+        assert!(
+            !bytes
+                .windows(b"EnclosingMethod".len())
+                .any(|window| window == b"EnclosingMethod"),
+            "{relative} must be a top-level class, not a local/anonymous one"
+        );
+        let source_name = format!("{simple}.java");
+        assert!(
+            bytes
+                .windows(source_name.len())
+                .any(|window| window == source_name.as_bytes()),
+            "{relative} must name itself in SourceFile"
+        );
+    }
+}
+
+fn behavior(java: &Path, classpath: &Path, main: &str) -> String {
+    support::run_java(java, classpath, main)
+}
+
+#[test]
+fn the_six_units_pass_the_whole_tree_gate() {
+    let java = support::java8();
+    for (name, expected_degraded) in UNITS {
+        let work = work_dir(name);
+        let source_root = fixture_dir(name).join("src");
+        let classes = compile_sources(&work, &source_root);
+        let input = if *name == "JarTree" {
+            jar_classes(&work, &classes)
+        } else {
+            classes.clone()
+        };
+        let out = work.join("out");
+        let batch = decompile(&input, &out);
+        assert_eq!(batch.exit_code(), 0, "{name} must exit 0");
+        assert_eq!(batch.summary.failed, 0, "{name}: {}", batch.summary);
+        assert_eq!(batch.summary.placeholders, 0, "{name}: {}", batch.summary);
+        let degraded: Vec<&str> = batch
+            .candidates
+            .iter()
+            .flat_map(|candidate| candidate.degraded.iter().map(|code| code.as_str()))
+            .collect();
+        assert_eq!(
+            degraded.len(),
+            *expected_degraded as usize,
+            "{name}: degraded {degraded:?}\n{}",
+            batch.summary
+        );
+        for candidate in &batch.candidates {
+            assert!(
+                candidate.verdict != UnitVerdict::Failed,
+                "{name}: {} failed",
+                candidate.class
+            );
+        }
+
+        // Second run must be byte-identical (ADR 0024 §5 determinism).
+        let out2 = work.join("out2");
+        let batch2 = decompile(&input, &out2);
+        assert_eq!(batch.writes, batch2.writes, "{name}: write list");
+        assert_eq!(read_tree(&out), read_tree(&out2), "{name}: second run");
+
+        assert_standalone_golden(name, &out);
+        let recompiled = recompile(&work, &out);
+        assert_recompile_contract(&out, &recompiled);
+        let main = format!("demo.{name}");
+        let expected = behavior(&java, &classes, &main);
+        let actual = behavior(&java, &recompiled, &main);
+        assert_eq!(actual, expected, "{name}: behavior");
+    }
+}
+
+/// T1-style byte locks for the standalone fallback forms that are part of the
+/// M1b contract (`this.this$k`, kept capture fields).
+fn assert_standalone_golden(unit: &str, out: &Path) {
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/units")
+        .join(unit)
+        .join("out");
+    if !golden.is_dir() {
+        return;
+    }
+    for (relative, expected) in read_tree(&golden) {
+        let actual = fs::read(out.join(&relative))
+            .unwrap_or_else(|error| panic!("{unit}: read {relative}: {error}"));
+        assert_eq!(
+            String::from_utf8_lossy(&actual),
+            String::from_utf8_lossy(&expected),
+            "{unit}: golden {relative}"
+        );
+    }
+}
+
+#[test]
+fn local_in_lambda_keeps_this_capture_and_reports_degraded() {
+    let work = work_dir("lambda-detail");
+    let classes = compile_sources(&work, &fixture_dir("LocalInLambda").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0);
+    let candidate = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/LocalInLambda$1InLambda")
+        .expect("the lambda-body local class is a candidate");
+    assert_eq!(candidate.verdict, UnitVerdict::Output);
+    assert!(candidate.degraded.contains(&DiagCode::LocalClassInLambda));
+    let standalone = fs::read_to_string(out.join("demo/LocalInLambda$1InLambda.java"))
+        .expect("standalone source");
+    assert!(standalone.contains("this.this$0"), "{standalone}");
+    assert!(standalone.contains("val$q"), "{standalone}");
+    let host = fs::read_to_string(out.join("demo/LocalInLambda.java")).expect("host source");
+    assert!(
+        host.contains("demo.LocalInLambda$1InLambda"),
+        "the host calls the flat standalone name:\n{host}"
+    );
+}
+
+#[test]
+fn capture_divergence_and_unused_capture_have_degraded_forms() {
+    let work = work_dir("capture-detail");
+    let classes = compile_sources(&work, &fixture_dir("CaptureUnused").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0);
+    let codes: Vec<&str> = batch
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.degraded.iter().map(|code| code.as_str()))
+        .collect();
+    assert!(codes.contains(&"CaptureDiverged"), "{codes:?}");
+    assert!(codes.contains(&"AnonymousShapeDiverged"), "{codes:?}");
+    let multi = fs::read_to_string(out.join("demo/CaptureUnused$1Multi.java"))
+        .expect("multi-constructor fallback");
+    assert!(multi.contains("val$a"), "{multi}");
+    assert!(multi.contains("this$0"), "{multi}");
+}
+
+#[test]
+fn a_local_class_without_its_host_is_unhosted() {
+    let work = work_dir("missing-host");
+    let classes = compile_sources(&work, &fixture_dir("FoldLocal").join("src"));
+    let unit = work.join("unit");
+    fs::create_dir_all(&unit).expect("unit dir");
+    let local = classes.join("demo/FoldLocal$1Local.class");
+    assert!(local.is_file(), "javac names the local class");
+    fs::copy(&local, unit.join("FoldLocal$1Local.class")).expect("copy local");
+    let out = work.join("out");
+    let batch = decompile(&unit, &out);
+    assert_eq!(batch.exit_code(), 6);
+    let candidate = &batch.candidates[0];
+    assert_eq!(candidate.failure, Some(DiagCode::LocalClassUnhosted));
+    assert_eq!(candidate.verdict, UnitVerdict::Failed);
+}
+
+#[test]
+fn an_illegal_standalone_shape_is_a_class_failure() {
+    let work = work_dir("illegal");
+    let classes = compile_sources(&work, &fixture_dir("NegativeIllegal").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 6);
+    let candidate = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/Illegal$1Local")
+        .expect("the local class is a candidate");
+    assert_eq!(candidate.verdict, UnitVerdict::Failed);
+    assert_eq!(candidate.failure, Some(DiagCode::StandaloneIllegal));
+    assert!(
+        out.join("demo/Illegal.java").is_file(),
+        "the host is still written"
+    );
+    assert!(!out.join("demo/Illegal$1Local.java").exists());
+}
+
+#[test]
+fn a_failed_host_write_keeps_its_standalone_fallback_out() {
+    let work = work_dir("host-write-failure");
+    let classes = compile_sources(&work, &fixture_dir("LocalInLambda").join("src"));
+    let out = work.join("out");
+    fs::create_dir_all(&out).expect("out dir");
+    fs::write(out.join("demo"), b"squatter").expect("squat package dir");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 7);
+    let candidate = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/LocalInLambda$1InLambda")
+        .expect("the fallback class is a candidate");
+    assert_eq!(candidate.verdict, UnitVerdict::Failed);
+    assert_eq!(candidate.failure, Some(DiagCode::WriteFailed));
+    assert!(!out.join("demo/LocalInLambda$1InLambda.java").exists());
+}

@@ -1,9 +1,10 @@
 //! Root selection: which classfile owns a `.java` file and which member
 //! classes fold into it (spec §5.3, ADR 0015 §1, ADR 0022 §1).
 //!
-//! M1a covers top-level and member classes. Local and anonymous classes belong
-//! to `local_class` (M1b): they are neither output nor diagnosed here, and a
-//! unit that holds nothing else is an empty unit (exit 3).
+//! Top-level and member classes own a file; local and anonymous classes are
+//! attached to the output unit of their top-level ancestor and decided by
+//! `local_class` (inline or standalone). A local class whose host is absent is
+//! a `LocalClassUnhosted` failure, not an empty unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +20,7 @@ pub(crate) enum Shape {
     /// `$SwitchMap$…` holder (ADR 0022 §1): indexed, never a candidate, never
     /// an output root, never counted in any summary column.
     Holder,
-    /// Local or anonymous class; `local_class` owns it (M1b).
+    /// Local or anonymous class; `local_class` decides inline vs standalone.
     Deferred,
     /// Member class; `chain` is outermost-first and ends with the class.
     Member(Vec<ClassRef>),
@@ -32,6 +33,12 @@ pub(crate) struct PlannedUnit {
     /// Member classes folded into the root's `inner`, in fold order
     /// (internal-name byte order).
     pub(crate) members: Vec<ClassRef>,
+    /// Local/anonymous classes owned by this output unit; `local_class`
+    /// decides inline or standalone (ADR 0015 §1).
+    pub(crate) locals: Vec<ClassRef>,
+    /// Member classes whose immediate host is a local/anonymous class:
+    /// `(class, local host)`.
+    pub(crate) deferred_members: Vec<(ClassRef, ClassRef)>,
     /// Output file relative to the output root, `/` separated.
     pub(crate) file: String,
 }
@@ -43,8 +50,13 @@ pub(crate) struct UnitPlan {
     /// Candidates whose host chain is not in the unit; the value is the first
     /// missing host.
     pub(crate) missing_host: BTreeMap<ClassRef, ClassRef>,
-    /// Classes this milestone does not attempt: holders and local/anonymous
-    /// classes. They are not candidates, so they stay out of every count.
+    /// Local/anonymous classes whose enclosing host is not in the unit.
+    pub(crate) unhosted: BTreeMap<ClassRef, ClassRef>,
+    /// Parsed metadata of every attemptable class of the unit, for
+    /// `local_class` shape decisions.
+    pub(crate) meta: BTreeMap<ClassRef, ClassFile>,
+    /// Classes deliberately not attempted: `$SwitchMap$` holders. They are not
+    /// candidates, so they stay out of every count.
     pub(crate) skipped: BTreeSet<ClassRef>,
     /// Candidates whose classfile did not parse, with the reason.
     pub(crate) broken: BTreeMap<ClassRef, DiagError>,
@@ -53,8 +65,7 @@ pub(crate) struct UnitPlan {
     /// Entry-scoped diagnostics (`MisplacedClass`) per attemptable candidate.
     pub(crate) entry_diags: BTreeMap<ClassRef, Vec<InputDiag>>,
     /// Candidates that enter the summary (ADR 0017 §3): every entry that
-    /// survived enumeration except duplicates, holders and local/anonymous
-    /// classes.
+    /// survived enumeration except duplicates and holders.
     pub(crate) candidates: usize,
 }
 
@@ -62,6 +73,7 @@ pub(crate) struct UnitPlan {
 /// plan is built before any class body is decompiled (spec §3.4).
 pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
     let mut shapes: BTreeMap<ClassRef, Shape> = BTreeMap::new();
+    let mut meta_classes: BTreeMap<ClassRef, ClassFile> = BTreeMap::new();
     let mut locations: BTreeMap<ClassRef, String> = BTreeMap::new();
     let mut entry_diags: BTreeMap<ClassRef, Vec<InputDiag>> = BTreeMap::new();
     let mut broken: BTreeMap<ClassRef, DiagError> = BTreeMap::new();
@@ -90,6 +102,7 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
                     entry_diags.insert(class.clone(), candidate.diags.clone());
                 }
                 shapes.insert(class.clone(), classify(&parsed));
+                meta_classes.insert(class.clone(), parsed);
             }
             Err(error) => {
                 broken.insert(class, error);
@@ -99,24 +112,38 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
 
     let mut skipped = BTreeSet::new();
     let mut missing_host = BTreeMap::new();
+    let mut unhosted = BTreeMap::new();
     let mut members: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
+    let mut locals: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
+    let mut deferred_members: BTreeMap<ClassRef, Vec<(ClassRef, ClassRef)>> = BTreeMap::new();
 
     // `shapes` iterates in internal-name byte order, so member lists and the
     // output unit list are both ordered without a second sort.
     for (class, shape) in &shapes {
         match shape {
-            Shape::Holder | Shape::Deferred => {
+            Shape::Holder => {
                 skipped.insert(class.clone());
             }
+            Shape::Deferred => {
+                match local_root(class, &shapes, &meta_classes, &mut BTreeSet::new()) {
+                    LocalHost::Present(root) => {
+                        locals.entry(root).or_default().push(class.clone());
+                    }
+                    LocalHost::Missing(host) => {
+                        unhosted.insert(class.clone(), host);
+                    }
+                }
+            }
             Shape::TopLevel => {}
-            Shape::Member(chain) => match host_of(chain, &shapes) {
+            Shape::Member(chain) => match host_of(chain, &shapes, &meta_classes) {
                 Host::Present(root) => {
                     members.entry(root).or_default().push(class.clone());
                 }
-                Host::Deferred => {
-                    // A member of a local/anonymous class is as far out of
-                    // reach as its host; `local_class` takes both (M1b).
-                    skipped.insert(class.clone());
+                Host::ThroughLocal(root, parent) => {
+                    deferred_members
+                        .entry(root)
+                        .or_default()
+                        .push((class.clone(), parent));
                 }
                 Host::Missing(host) => {
                     missing_host.insert(class.clone(), host);
@@ -133,6 +160,8 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
         units.push(PlannedUnit {
             root: class.clone(),
             members: members.remove(class).unwrap_or_default(),
+            locals: locals.remove(class).unwrap_or_default(),
+            deferred_members: deferred_members.remove(class).unwrap_or_default(),
             file: format!("{}.java", class.as_str()),
         });
     }
@@ -164,6 +193,8 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
     Ok(UnitPlan {
         units,
         missing_host,
+        unhosted,
+        meta: meta_classes,
         skipped,
         broken,
         locations,
@@ -174,28 +205,88 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
 
 enum Host {
     Present(ClassRef),
-    Deferred,
+    /// The chain passes through a local/anonymous host: the output root and the
+    /// immediate local parent.
+    ThroughLocal(ClassRef, ClassRef),
     Missing(ClassRef),
 }
 
+enum LocalHost {
+    Present(ClassRef),
+    Missing(ClassRef),
+}
+
+/// Resolve the output root of a local/anonymous class by walking its
+/// `EnclosingMethod.class` outward. Every link must be in the unit.
+fn local_root(
+    class: &ClassRef,
+    shapes: &BTreeMap<ClassRef, Shape>,
+    meta: &BTreeMap<ClassRef, ClassFile>,
+    seen: &mut BTreeSet<ClassRef>,
+) -> LocalHost {
+    if !seen.insert(class.clone()) {
+        return LocalHost::Missing(class.clone());
+    }
+    let Some(shape) = shapes.get(class) else {
+        return LocalHost::Missing(class.clone());
+    };
+    match shape {
+        Shape::TopLevel => LocalHost::Present(class.clone()),
+        Shape::Member(chain) => match chain.split_first() {
+            Some((root, _)) if shapes.get(root) == Some(&Shape::TopLevel) => {
+                LocalHost::Present(root.clone())
+            }
+            Some((root, _)) => local_root(root, shapes, meta, seen),
+            None => LocalHost::Missing(class.clone()),
+        },
+        Shape::Deferred => {
+            let Some(host) = meta
+                .get(class)
+                .and_then(|class| class.enclosing.as_ref())
+                .map(|enclosing| enclosing.class.clone())
+            else {
+                return LocalHost::Missing(class.clone());
+            };
+            if !shapes.contains_key(&host) {
+                return LocalHost::Missing(host);
+            }
+            local_root(&host, shapes, meta, seen)
+        }
+        Shape::Holder => LocalHost::Missing(class.clone()),
+    }
+}
+
 /// Walk the host chain outward-in. Every link but the class itself must be in
-/// the unit: the top link as a top-level class, the rest as members.
-fn host_of(chain: &[ClassRef], shapes: &BTreeMap<ClassRef, Shape>) -> Host {
+/// the unit: the top link as a top-level class, the rest as members or local
+/// classes.
+fn host_of(
+    chain: &[ClassRef],
+    shapes: &BTreeMap<ClassRef, Shape>,
+    meta: &BTreeMap<ClassRef, ClassFile>,
+) -> Host {
     let Some((root, links)) = chain.split_first() else {
         return Host::Missing(ClassRef::new(""));
     };
     if links.is_empty() {
         return Host::Missing(root.clone());
     }
-    for (index, link) in chain.iter().enumerate().take(chain.len() - 1) {
+    for link in &chain[..chain.len() - 1] {
         match shapes.get(link) {
-            Some(Shape::TopLevel) if index == 0 => {}
-            Some(Shape::Member(_)) if index > 0 => {}
-            Some(Shape::Deferred) => return Host::Deferred,
-            _ => return Host::Missing(link.clone()),
+            Some(Shape::TopLevel | Shape::Member(_)) => {}
+            Some(Shape::Deferred) => {
+                let parent = chain[chain.len() - 2].clone();
+                return match local_root(link, shapes, meta, &mut BTreeSet::new()) {
+                    LocalHost::Present(root) => Host::ThroughLocal(root, parent),
+                    LocalHost::Missing(host) => Host::Missing(host),
+                };
+            }
+            Some(Shape::Holder) | None => return Host::Missing(link.clone()),
         }
     }
-    Host::Present(root.clone())
+    match shapes.get(root) {
+        Some(Shape::TopLevel) => Host::Present(root.clone()),
+        _ => Host::Missing(root.clone()),
+    }
 }
 
 fn classify(class: &ClassFile) -> Shape {
@@ -336,7 +427,7 @@ mod tests {
 
         // A member of a member resolves through the whole chain.
         let chain = vec![outer.clone(), inner.clone(), deep];
-        match host_of(&chain, &shapes) {
+        match host_of(&chain, &shapes, &BTreeMap::new()) {
             Host::Present(root) => assert_eq!(root, outer),
             _ => panic!("the complete chain must resolve"),
         }
@@ -347,17 +438,46 @@ mod tests {
             inner.clone(),
             Shape::Member(vec![outer.clone(), inner.clone()]),
         );
-        match host_of(&[outer.clone(), inner.clone()], &without_outer) {
+        match host_of(
+            &[outer.clone(), inner.clone()],
+            &without_outer,
+            &BTreeMap::new(),
+        ) {
             Host::Missing(host) => assert_eq!(host, outer),
             _ => panic!("a missing top-level host must be reported"),
         }
 
-        // A member of a local class waits for `local_class` (M1b).
+        // A member of a local class resolves through the local host to the
+        // top-level output unit.
         let mut local_root = BTreeMap::new();
         local_root.insert(outer.clone(), Shape::Deferred);
-        match host_of(&[outer, inner], &local_root) {
-            Host::Deferred => {}
-            _ => panic!("a member of a local class is deferred too"),
+        local_root.insert(ClassRef::new("p/Host"), Shape::TopLevel);
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            outer.clone(),
+            ClassFile {
+                major: 52,
+                access: AccessFlags::empty(),
+                this_class: outer.clone(),
+                super_class: Some(ClassRef::new("java/lang/Object")),
+                interfaces: Vec::new(),
+                signature: None,
+                fields: Vec::new(),
+                methods: Vec::new(),
+                inner_classes: Vec::new(),
+                enclosing: Some(crate::model::EnclosingMethod {
+                    class: ClassRef::new("p/Host"),
+                    method: None,
+                }),
+                source_file: None,
+            },
+        );
+        match host_of(&[outer, inner], &local_root, &meta) {
+            Host::ThroughLocal(root, parent) => {
+                assert_eq!(root, ClassRef::new("p/Host"));
+                assert_eq!(parent, ClassRef::new("p/Outer"));
+            }
+            _ => panic!("a member of a local class resolves through the local host"),
         }
     }
 

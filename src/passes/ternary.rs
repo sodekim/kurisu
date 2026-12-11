@@ -228,6 +228,7 @@ fn simplify_seq(stmt: &mut Stmt) {
 
 fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
     match stmt {
+        Stmt::LocalClass(_) => 0,
         Stmt::Seq(items) => items.iter().map(|item| local_uses(item, local)).sum(),
         Stmt::VarDecl { init, .. } => init.as_ref().map_or(0, |expr| expr_uses(expr, local)),
         Stmt::Assign { value, .. } => expr_uses(value, local),
@@ -306,6 +307,8 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
 fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
     let own = u32::from(matches!(&expr.kind, ExprKind::Local(id) if *id == local));
     let children = match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
+        ExprKind::Capture { .. } => 0,
         ExprKind::FieldGet { target, .. } => {
             target.as_ref().map_or(0, |target| expr_uses(target, local))
         }

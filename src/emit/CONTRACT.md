@@ -137,7 +137,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 **顶层类作输入**：输入类即 `root`；被签名/体引用、且属于输入类自身嵌套类型的类，按同一桩规则进 `inner`（`HashMap.Node<K,V>` 那一类）。嵌套类的方法体不可得，桩就是它的全部输出。
 
-**局部类 / 匿名类作输入**（无 `InnerClasses` 自条目、只有 `EnclosingMethod`）：类级 `EmitFailed`。没有可用源码名，捕获值与外部实例的赋值都在 `super()` 之前，源码不可表达。
+**局部类 / 匿名类作输入**（无 `InnerClasses` 自条目、只有 `EnclosingMethod`）：单类输入仍是类级 `EmitFailed`（v0.1 行为）。批次里由单元级 `local_class` 接管（§3.5）。
 
 **输入类体内引用局部/匿名类**（无 `InnerClasses` 自条目、`inner_name == None`，如 `Outer$1`）：该方法级 `NestUnresolved`；该类型出现在签名/字段类型里则类级 `EmitFailed`。单类输入不读兄弟 classfile，拿不到匿名/局部类的体，不能像成员嵌套类那样发桩（ADR 0011 §7/§8 的引用点延伸）。
 
@@ -148,6 +148,16 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 `access$NNN` 调用点只在「访问器定义与调用点同属本单元、且访问器体可解析为单条 `getfield`/`putfield`/`invoke*`」时才内联成 `owner.member`，否则方法级拒绝 `NestUnresolved`。javac 8 把访问器定义在私有成员所属类、调用点放在另一个 classfile，单类输入下这条永远走拒绝分支；`$SwitchMap$...` 的持有者 `<Top>$1` 同理（[ADR 0011](../../docs/adr/0011-nested-class-synthetic-members.md) §7）。
 
 兜底：任何 `Methodref`/`Fieldref` 指向被 `prepare` 丢弃的成员时，引用它的方法级拒绝 `Unrepresentable`，绝不输出指向不存在成员的调用。
+
+### 3.5 局部/匿名类（批次）
+
+`local_class` 先把每个局部/匿名类准备成 `ClassDecl`（`emit::prepare_local_decl`，跳过 `check_class_signature` 的关键字面判定），再按 ADR 0015 决定形态：
+
+- **内联局部类**：`Stmt::LocalClass` 放在宿主 body 的最低公共 block；类名 = `InnerClasses.inner_name`；`NameTable` 注册它，引用打印简单名。
+- **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
+- **捕获**：`ClassDecl.captures` 按 `ExprKind::Capture` 下标解析；`this$k` 捕获渲染为 `Outer.this`（`OuterThis`），其余源表达式沿用外层 body 的类型/变量空间。
+- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名输出 `pkg.Flat$Name`，绝不拆成 `pkg.Flat.Name`。
+- 局部/匿名类不进入 `inner`；成员类仍按 §3.3 折叠。宿主写失败时依赖它的独立回退类不写（ADR 0019 §7）。
 
 ## 4. 名字解析
 
@@ -324,7 +334,7 @@ pub struct EmitOutput {
 }
 ```
 
-- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、局部类/匿名类作输入、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。
+- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
 - **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点、`$SwitchMap` 持有者或输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。

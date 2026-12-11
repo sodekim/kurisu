@@ -15,6 +15,7 @@ mod input;
 mod ir;
 mod lambda;
 mod lift;
+mod local_class;
 mod model;
 mod nest;
 mod passes;

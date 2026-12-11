@@ -24,7 +24,7 @@ pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagErro
         lines.push(format!("package {package};"));
         lines.push(String::new());
     }
-    render_class(&unit.root, &table, 0, &mut lines, &mut diags).map_err(|error| {
+    render_class(&unit.root, &table, 0, &mut lines, &mut diags, None).map_err(|error| {
         // `Err` is class-level: the public contract allows only `EmitFailed`
         // and `CtorUnrepresentable`. A method-level code that escaped while
         // rendering a class-level construct (a field initializer, a `static`
@@ -55,6 +55,7 @@ fn render_class(
     indent: usize,
     lines: &mut Vec<String>,
     diags: &mut Vec<DiagError>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(), DiagError> {
     if class.flags.contains(AccessFlags::MODULE) {
         return Err(DiagError::new(
@@ -170,6 +171,9 @@ fn render_class(
     } else if is_interface {
         header.push_str(&interface_modifiers(class, indent > 0));
         header.push_str("interface ");
+    } else if class.kind == crate::ir::unit::ClassKind::Local && !class.standalone {
+        header.push_str(&local_class_modifiers(class));
+        header.push_str("class ");
     } else {
         header.push_str(&class_modifiers(class, indent > 0));
         header.push_str("class ");
@@ -216,25 +220,32 @@ fn render_class(
             continue;
         }
         let (field_lines, field_diags) =
-            render_field(field, class, table, indent + 1, &class_params)?;
+            render_field(field, class, table, indent + 1, &class_params, captures)?;
         diags.extend(field_diags);
         members.push(field_lines);
     }
     if let Some(static_init) = &class.static_init {
-        let (init_lines, init_diags) =
-            render_static_init(static_init, class, table, indent + 1, None, &class_params)?;
+        let (init_lines, init_diags) = render_static_init(
+            static_init,
+            class,
+            table,
+            indent + 1,
+            None,
+            &class_params,
+            captures,
+        )?;
         diags.extend(init_diags);
         members.push(init_lines);
     }
     for method in &class.methods {
         let (method_lines, method_diags) =
-            render_method(method, class, table, indent + 1, &class_params)?;
+            render_method(method, class, table, indent + 1, &class_params, captures)?;
         diags.extend(method_diags);
         members.push(method_lines);
     }
     for inner in &class.inner {
         let mut nested = Vec::new();
-        render_class(inner, table, indent + 1, &mut nested, diags)?;
+        render_class(inner, table, indent + 1, &mut nested, diags, None)?;
         members.push(nested);
     }
     if simple_enum && enum_constant_count == 0 && !members.is_empty() {
@@ -304,9 +315,24 @@ fn interface_modifiers(class: &ClassDecl, nested: bool) -> String {
 }
 
 fn source_simple_name(class: &ClassDecl) -> String {
+    if class.standalone {
+        return class.name.binary_simple_name().to_string();
+    }
     match &class.inner_name {
         Some(name) => name.to_string(),
         None => class.name.top_level_simple_name().to_string(),
+    }
+}
+
+/// Java 8 local classes may be `final`/`abstract`, but never carry a
+/// visibility or `static` modifier.
+fn local_class_modifiers(class: &ClassDecl) -> String {
+    if class.flags.contains(AccessFlags::ABSTRACT) {
+        "abstract ".to_string()
+    } else if class.flags.contains(AccessFlags::FINAL) {
+        "final ".to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -352,6 +378,7 @@ fn render_field(
     table: &NameTable,
     indent: usize,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let mut diags = Vec::new();
     let mut mods = Vec::new();
@@ -406,7 +433,7 @@ fn render_field(
             &init.expr,
             &init.types,
             None,
-            None,
+            captures,
             class,
             table,
             &field.info.desc,
@@ -428,6 +455,7 @@ fn render_static_init(
     indent: usize,
     method_index: Option<usize>,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let mut diags = Vec::new();
     let pad = "    ".repeat(indent);
@@ -464,7 +492,7 @@ fn render_static_init(
                     &mut lines,
                     &mut diags,
                     method_index,
-                    None,
+                    captures,
                     class_params,
                 )?;
             }
@@ -497,6 +525,7 @@ fn render_method(
     table: &NameTable,
     indent: usize,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let pad = "    ".repeat(indent);
     let mut diags = Vec::new();
@@ -528,7 +557,7 @@ fn render_method(
             &mut body_lines,
             &mut diags,
             Some(usize::from(method.id.0)),
-            None,
+            captures,
             class_params,
         ) {
             Ok(()) => {}
@@ -1603,7 +1632,30 @@ fn render_stmt(
             out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
             Ok(())
         }
+        Stmt::LocalClass(class) => {
+            let map = class_capture_map(class);
+            render_class(class, table, indent, out, diags, Some(&map))
+        }
         Stmt::Empty => Ok(()),
+    }
+}
+
+fn class_capture_map(class: &ClassDecl) -> CaptureMap<'_> {
+    let mut indexed = BTreeMap::new();
+    for (index, binding) in class.captures.iter().enumerate() {
+        indexed.insert(
+            u32::try_from(index).unwrap_or(u32::MAX),
+            Capture {
+                expr: &binding.source,
+                types: binding.types.as_ref(),
+                vars: Some(binding.vars.as_ref()),
+            },
+        );
+    }
+    CaptureMap {
+        map: BTreeMap::new(),
+        anon: None,
+        indexed,
     }
 }
 
@@ -1925,11 +1977,17 @@ impl Capture<'_> {
 struct CaptureMap<'a> {
     map: BTreeMap<LocalId, Capture<'a>>,
     anon: Option<String>,
+    /// Local/anonymous class captures, keyed by `ExprKind::Capture.index`.
+    indexed: BTreeMap<u32, Capture<'a>>,
 }
 
 impl<'a> CaptureMap<'a> {
     fn get(&self, local: LocalId) -> Option<&Capture<'a>> {
         self.map.get(&local)
+    }
+
+    fn capture(&self, index: u32) -> Option<&Capture<'a>> {
+        self.indexed.get(&index)
     }
 
     fn anon_class(&self) -> Option<&str> {
@@ -2276,7 +2334,91 @@ fn expr_text_inner(
                 None => Ok((format!("super::{name}"), PREC_POSTFIX)),
             },
         },
+        ExprKind::Capture { index } => {
+            let capture = captures
+                .and_then(|map| map.capture(*index))
+                .ok_or_else(|| {
+                    DiagError::new(
+                        Stage::Emit,
+                        DiagCode::Unrepresentable,
+                        "captured value has no enclosing binding",
+                    )
+                    .for_optional_method(method_index)
+                })?;
+            expr_text_inner(
+                capture.expr,
+                capture.types,
+                capture.vars,
+                None,
+                class,
+                table,
+                diags,
+                method_index,
+            )
+        }
+        ExprKind::NewAnon {
+            base,
+            args,
+            class: inner,
+        } => {
+            let args = args
+                .iter()
+                .map(|arg| child(arg, PREC_TERNARY, diags))
+                .collect::<Result<Vec<_>, _>>()?;
+            render_new_anon(base, &args, inner, table, diags, method_index)
+        }
     }
+}
+
+fn render_new_anon(
+    base: &ClassRef,
+    args: &[String],
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    let captures = class_capture_map(class);
+    let mut members: Vec<String> = Vec::new();
+    for field in &class.fields {
+        let (lines, field_diags) = render_field(field, class, table, 2, &[], Some(&captures))?;
+        diags.extend(field_diags);
+        members.extend(lines);
+    }
+    if let Some(initializer) = &class.initializer {
+        let mut lines = Vec::new();
+        render_body_stmts(
+            initializer,
+            class,
+            table,
+            2,
+            &mut lines,
+            diags,
+            method_index,
+            Some(&captures),
+            &[],
+        )?;
+        members.push("        {".to_string());
+        members.extend(lines);
+        members.push("        }".to_string());
+    }
+    for method in &class.methods {
+        let (lines, method_diags) = render_method(method, class, table, 2, &[], Some(&captures))?;
+        diags.extend(method_diags);
+        members.extend(lines);
+    }
+    for inner in &class.inner {
+        let mut nested = Vec::new();
+        render_class(inner, table, 2, &mut nested, diags, None)?;
+        members.extend(nested);
+    }
+    let mut text = format!("new {}({}) {{", table.class_name(base), args.join(", "));
+    for member in members {
+        text.push('\n');
+        text.push_str(&member);
+    }
+    text.push_str("\n    }");
+    Ok((text, PREC_POSTFIX))
 }
 
 /// Render a lambda expression. Captured values are substituted by position:
@@ -2380,6 +2522,7 @@ fn capture_map<'a>(
     Ok(CaptureMap {
         map,
         anon: anon.map(str::to_string),
+        indexed: BTreeMap::new(),
     })
 }
 

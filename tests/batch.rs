@@ -390,7 +390,7 @@ fn a_write_failure_exits_7() {
 }
 
 #[test]
-fn a_unit_of_only_local_and_anonymous_classes_is_an_empty_unit() {
+fn a_local_class_without_its_host_exits_6() {
     let work = work_dir("local-only");
     let classes = compile(
         &work,
@@ -411,8 +411,8 @@ public class OnlyLocal {
 "#,
         )],
     );
-    // M1a handles top-level and member classes only, so a unit that owns
-    // nothing else is empty (exit 3) until `local_class` lands in M1b.
+    // M1b resolves the host; with the host absent the class has no place to
+    // live and is a class-level failure (ADR 0015 §9).
     let only = work.join("only");
     fs::create_dir_all(&only).expect("only dir");
     fs::copy(
@@ -425,13 +425,17 @@ public class OnlyLocal {
         "-o",
         &work.join("out").to_string_lossy(),
     ]);
-    assert_exit(&output, 3);
-    assert!(stderr(&output).contains("error[InvalidClassfile]"));
-    assert!(!stderr(&output).contains("summary"), "3 prints no summary");
+    assert_exit(&output, 6);
+    let stderr = stderr(&output);
+    assert!(stderr.contains("error[LocalClassUnhosted]"), "{stderr}");
+    assert_eq!(
+        summary_line(&stderr).trim(),
+        "kurisu: summary: candidates=1 files=0 failed=1 skipped=0 placeholders=0 degraded=0"
+    );
 }
 
 #[test]
-fn a_local_class_is_neither_output_nor_diagnosed() {
+fn a_local_class_folds_into_its_host() {
     let work = work_dir("local-present");
     let classes = compile(
         &work,
@@ -454,11 +458,16 @@ public class LocalRef {
     );
     let out = work.join("out");
     let output = run(&[&classes.to_string_lossy(), "-o", &out.to_string_lossy()]);
-    // The host is still decompiled; the local class is M1b's business and
-    // stays out of the candidate counts.
+    // The local class is a candidate of its host's output unit and folds in.
     let summary = summary_line(&stderr(&output)).trim().to_string();
-    assert!(summary.contains("candidates=1"), "{summary}");
+    assert!(summary.contains("candidates=2"), "{summary}");
     assert!(summary.contains("files=1"), "{summary}");
+    assert!(summary.contains("degraded=0"), "{summary}");
+    let text = fs::read_to_string(out.join("demo/LocalRef.java")).expect("host file");
+    assert!(
+        text.contains("class Local"),
+        "the local class folds in:\n{text}"
+    );
     assert!(!out.join("demo/LocalRef$1Local.java").exists());
 }
 

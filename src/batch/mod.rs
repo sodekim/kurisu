@@ -7,24 +7,29 @@
 //! output-root byte order through [`write::Writer`], and the result is
 //! aggregated as `7 > 6 > 4 > 0`.
 //!
-//! M1a covers top-level and member classes: a member folds into its host's
-//! `inner`, while local and anonymous classes wait for `local_class` (M1b) and
-//! are neither output nor diagnosed here.
+//! A member folds into its host's `inner`; local and anonymous classes are
+//! driven per output unit and handed to `local_class`, which either inlines
+//! them into the host body or writes them as same-package top-level classes
+//! (ADR 0015 §1/§8).
 
 pub(crate) mod roots;
 pub(crate) mod write;
 
+use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::classfile;
 use crate::classpool::{ClassPool, PoolView};
-use crate::diag::{DiagCode, DiagError, Stage};
-use crate::drive::{self, MethodOutcome, Options, Report};
+use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage};
+use crate::drive::{self, MethodOutcome, Options, PassId, Report};
 use crate::emit;
 use crate::inits;
 use crate::input::{self, sniff, CandidateState, InputUnit};
+use crate::ir::unit::Unit;
+use crate::local_class::{self, LocalCandidate};
 use crate::model::{ClassFile, ClassRef, NestPlan};
 use crate::nest;
 
@@ -51,8 +56,8 @@ pub struct CandidateReport {
     /// Root cause when the verdict is `Failed`.
     pub failure: Option<DiagCode>,
     /// Degraded-form warnings that hit this class, de-duplicated and sorted by
-    /// code string. M1a produces none: the codes arrive with the standalone
-    /// fallback, kept accessors and kept switch maps (M1b/M1c).
+    /// code string (standalone fallback, capture snapshots; kept accessors and
+    /// switch maps arrive in M1c).
     pub degraded: Vec<DiagCode>,
     /// Per-method report; `None` when the class produced no output.
     pub report: Option<Report>,
@@ -233,6 +238,24 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
                         lines,
                     ));
                 }
+                if let Some(host) = plan.unhosted.get(class) {
+                    let error = DiagError::new(
+                        Stage::Emit,
+                        DiagCode::LocalClassUnhosted,
+                        format!(
+                            "host {} is not in the input unit, so local class {} cannot be placed",
+                            host.as_str(),
+                            class.as_str()
+                        ),
+                    );
+                    let mut lines = entry_diags(&candidate.diags);
+                    lines.push(error.render_line(class.as_str()));
+                    outcomes.push(CandidateOutcome::failed(
+                        class.as_str().to_string(),
+                        DiagCode::LocalClassUnhosted,
+                        lines,
+                    ));
+                }
                 // Roots and folded members were reported while their unit ran.
             }
         }
@@ -251,7 +274,8 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
     Ok(BatchRun { output, diags })
 }
 
-/// Drive one output unit: root plus folded members, then one write.
+/// Drive one output unit: root plus folded members, the local/anonymous
+/// classes (`local_class`), and one write per output root.
 fn drive_output_unit(
     unit: &mut InputUnit,
     planned: &roots::PlannedUnit,
@@ -263,11 +287,15 @@ fn drive_output_unit(
     let mut outcomes = Vec::new();
 
     if writer.depends_on_failed_root(&planned.root) {
-        // Its host never reached the tree, so this fallback root cannot be
-        // written either (ADR 0017 §5): counted as failed, no second line.
         for member in &planned.members {
             outcomes.push(CandidateOutcome::cascaded(
                 member.as_str().to_string(),
+                DiagCode::WriteFailed,
+            ));
+        }
+        for local in &planned.locals {
+            outcomes.push(CandidateOutcome::cascaded(
+                local.as_str().to_string(),
                 DiagCode::WriteFailed,
             ));
         }
@@ -278,6 +306,11 @@ fn drive_output_unit(
         return outcomes;
     }
 
+    let cursor = std::rc::Rc::new(std::cell::RefCell::new(crate::diag::PoolCursor::new(
+        &opts.budget,
+    )));
+    let pool_report = std::rc::Rc::new(crate::classpool::PoolReport::default());
+
     let root_class = match load_class(unit, plan, &planned.root) {
         Ok(class) => class,
         Err(error) => {
@@ -286,10 +319,11 @@ fn drive_output_unit(
             return outcomes;
         }
     };
-    let root_view = PoolView::new(&root_class, pool);
+    let root_view = PoolView::shared(&root_class, pool, cursor.clone(), pool_report.clone());
     let root_nest = nest::plan(&root_class);
     let root_outcome =
-        match isolate(|| drive::decompile_methods(&root_class, opts, &root_view, &root_nest)) {
+        match isolate(|| drive::decompile_methods(&root_class, opts, &root_view, &root_nest, true))
+        {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => {
                 unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
@@ -305,7 +339,6 @@ fn drive_output_unit(
         };
 
     let mut members: Vec<ClassIr> = Vec::new();
-    let mut member_pool_diags: Vec<DiagError> = Vec::new();
     for member in &planned.members {
         let member_class = match load_class(unit, plan, member) {
             Ok(class) => class,
@@ -315,10 +348,10 @@ fn drive_output_unit(
                 return outcomes;
             }
         };
-        let view = PoolView::new(&member_class, pool);
+        let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
         let member_nest = nest::plan(&member_class);
-        let driven = isolate(|| drive::decompile_methods(&member_class, opts, &view, &member_nest));
-        member_pool_diags.extend(view.diagnostics());
+        let driven =
+            isolate(|| drive::decompile_methods(&member_class, opts, &view, &member_nest, true));
         match driven {
             Ok(Ok(outcome)) => members.push(ClassIr {
                 class: member_class,
@@ -355,12 +388,8 @@ fn drive_output_unit(
         &root_outcome.bodies,
         &root_outcome.stubs,
         &member_inputs,
-    )
-    .and_then(|mut unit_ir| {
-        inits::fold(&mut unit_ir)?;
-        Ok(unit_ir)
-    });
-    let unit_ir = match assembled {
+    );
+    let mut unit_ir = match assembled {
         Ok(unit_ir) => unit_ir,
         Err(error) => {
             unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
@@ -368,7 +397,134 @@ fn drive_output_unit(
             return outcomes;
         }
     };
-    let emitted = match emit::emit(&unit_ir, &root_view) {
+
+    // Local/anonymous classes: drive each one, then let `local_class` decide
+    // inline vs standalone.
+    let mut local_reports: BTreeMap<String, (Report, Vec<(usize, DiagError)>)> = BTreeMap::new();
+    let mut local_failures: BTreeMap<String, (DiagCode, String)> = BTreeMap::new();
+    let mut candidates: Vec<LocalCandidate> = Vec::new();
+    for local_ref in &planned.locals {
+        let local_class = match load_class(unit, plan, local_ref) {
+            Ok(class) => class,
+            Err(error) => {
+                local_failures.insert(
+                    local_ref.as_str().to_string(),
+                    (error.code, error.render_line(local_ref.as_str())),
+                );
+                continue;
+            }
+        };
+        let view = PoolView::shared(&local_class, pool, cursor.clone(), pool_report.clone());
+        let local_nest = nest::plan(&local_class);
+        let driven =
+            isolate(|| drive::decompile_methods(&local_class, opts, &view, &local_nest, true));
+        match driven {
+            Ok(Ok(outcome)) => {
+                let report = drive::build_report(
+                    &local_class,
+                    &outcome.stats,
+                    &outcome.stubs,
+                    outcome.passes.clone(),
+                );
+                match emit::prepare_local_decl(
+                    &local_class,
+                    &local_nest,
+                    &outcome.bodies,
+                    &outcome.stubs,
+                ) {
+                    Ok(decl) => {
+                        local_reports.insert(
+                            local_ref.as_str().to_string(),
+                            (report, outcome.collected.clone()),
+                        );
+                        candidates.push(LocalCandidate {
+                            class: local_class,
+                            decl,
+                        });
+                    }
+                    Err(error) => {
+                        local_failures.insert(
+                            local_ref.as_str().to_string(),
+                            (error.code, error.render_line(local_ref.as_str())),
+                        );
+                    }
+                }
+            }
+            Ok(Err(error)) => {
+                local_failures.insert(
+                    local_ref.as_str().to_string(),
+                    (error.code, error.render_line(local_ref.as_str())),
+                );
+            }
+            Err(_) => {
+                let error = internal_panic(local_ref);
+                local_failures.insert(
+                    local_ref.as_str().to_string(),
+                    (error.code, error.render_line(local_ref.as_str())),
+                );
+            }
+        }
+    }
+
+    // Members of a local class fold into that class's declaration.
+    let mut deferred_reports: BTreeMap<String, (ClassRef, Report)> = BTreeMap::new();
+    for (member_ref, parent) in &planned.deferred_members {
+        let member_class = match load_class(unit, plan, member_ref) {
+            Ok(class) => class,
+            Err(error) => {
+                local_failures.insert(
+                    member_ref.as_str().to_string(),
+                    (error.code, error.render_line(member_ref.as_str())),
+                );
+                continue;
+            }
+        };
+        let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
+        let member_nest = nest::plan(&member_class);
+        let driven =
+            isolate(|| drive::decompile_methods(&member_class, opts, &view, &member_nest, true));
+        let Ok(Ok(outcome)) = driven else {
+            local_failures.insert(
+                member_ref.as_str().to_string(),
+                (DiagCode::LocalClassUnhosted, String::new()),
+            );
+            continue;
+        };
+        let report = drive::build_report(
+            &member_class,
+            &outcome.stats,
+            &outcome.stubs,
+            outcome.passes.clone(),
+        );
+        match emit::prepare_local_decl(&member_class, &member_nest, &outcome.bodies, &outcome.stubs)
+        {
+            Ok(decl) => {
+                if let Some(candidate) = candidates
+                    .iter_mut()
+                    .find(|candidate| &candidate.decl.name == parent)
+                {
+                    candidate.decl.inner.push(decl);
+                    deferred_reports
+                        .insert(member_ref.as_str().to_string(), (parent.clone(), report));
+                } else {
+                    local_failures.insert(
+                        member_ref.as_str().to_string(),
+                        (DiagCode::LocalClassUnhosted, String::new()),
+                    );
+                }
+            }
+            Err(error) => {
+                local_failures.insert(
+                    member_ref.as_str().to_string(),
+                    (error.code, error.render_line(member_ref.as_str())),
+                );
+            }
+        }
+    }
+
+    let local_outcome = local_class::apply(&mut unit_ir, candidates, &plan.meta);
+
+    let emitted = match inits::fold(&mut unit_ir).and_then(|_| emit::emit(&unit_ir, &root_view)) {
         Ok(emitted) => emitted,
         Err(error) => {
             unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
@@ -376,6 +532,8 @@ fn drive_output_unit(
             return outcomes;
         }
     };
+
+    // Host file first: every standalone class depends on it.
     if let Err(error) = writer.write(&file, &emitted.source) {
         let diag = DiagError::new(
             Stage::Input,
@@ -387,8 +545,7 @@ fn drive_output_unit(
         return outcomes;
     }
 
-    // Root and members produced this file; each keeps its own method report.
-    let root_pool_diags = root_view.diagnostics();
+    let root_pool_diags = pool_report.diagnostics();
     let MethodOutcome {
         bodies: _,
         stubs: root_stubs,
@@ -406,7 +563,6 @@ fn drive_output_unit(
     let mut root_diags = drive::sort_collected_diags(root_diags);
     root_diags.extend(entry_diag_errors(plan, &planned.root));
     root_diags.extend(root_pool_diags);
-    root_diags.extend(member_pool_diags);
     let root_report = drive::build_report(&root_class, &root_stats, &root_stubs, root_passes);
     outcomes.push(CandidateOutcome::written(
         planned.root.as_str().to_string(),
@@ -440,7 +596,168 @@ fn drive_output_unit(
             report,
         ));
     }
+
+    // Standalone fallback roots, in binary-name order (host sorts first).
+    let mut standalone_files: BTreeMap<String, String> = BTreeMap::new();
+    for decl in &local_outcome.standalones {
+        let name = decl.name.as_str().to_string();
+        let target = format!("{name}.java");
+        if writer.depends_on_failed_root(&decl.name) {
+            writer.fail_root(&decl.name);
+            outcomes.push(CandidateOutcome::cascaded(name, DiagCode::WriteFailed));
+            continue;
+        }
+        let mut standalone_unit = Unit {
+            package: decl.name.package().map(Arc::from),
+            root: decl.clone(),
+            diags: Vec::new(),
+        };
+        let rendered = inits::fold(&mut standalone_unit)
+            .and_then(|_| emit::emit(&standalone_unit, &root_view));
+        let rendered = match rendered {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                let line = error.render_line(&name);
+                writer.fail_root(&decl.name);
+                outcomes.push(CandidateOutcome::failed(name, error.code, vec![line]));
+                continue;
+            }
+        };
+        if let Err(error) = writer.write(&target, &rendered.source) {
+            let diag = DiagError::new(
+                Stage::Input,
+                DiagCode::WriteFailed,
+                format!("cannot write {}: {}", error.path.display(), error.reason),
+            );
+            writer.fail_root(&decl.name);
+            outcomes.push(CandidateOutcome::failed(
+                decl.name.as_str().to_string(),
+                DiagCode::WriteFailed,
+                vec![diag.render_line(decl.name.as_str())],
+            ));
+            continue;
+        }
+        standalone_files.insert(name.clone(), target.clone());
+        let (report, collected) = local_reports
+            .remove(&name)
+            .unwrap_or_else(|| (empty_report(), Vec::new()));
+        let mut diags: Vec<DiagError> = drive::sort_collected_diags(collected);
+        diags.extend(local_class_diags(&local_outcome.diags, &name));
+        diags.extend(rendered.diags.clone());
+        outcomes.push(CandidateOutcome::written(
+            name,
+            UnitVerdict::Output,
+            target,
+            diags,
+            report,
+        ));
+    }
+
+    // Inline candidates and failed ones.
+    for (name, placement) in local_outcome.placements.iter() {
+        match placement {
+            local_class::Placement::Inline => {
+                let mut diags = local_class_diags(&local_outcome.diags, name);
+                diags.extend(entry_diag_errors(plan, &ClassRef::new(name.as_ref())));
+                let (report, collected) = local_reports
+                    .remove(name)
+                    .unwrap_or_else(|| (empty_report(), Vec::new()));
+                let sorted = drive::sort_collected_diags(collected);
+                let mut all = sorted;
+                all.extend(diags);
+                outcomes.push(CandidateOutcome::written(
+                    name.to_string(),
+                    UnitVerdict::Folded,
+                    file.clone(),
+                    all,
+                    report,
+                ));
+            }
+            local_class::Placement::Standalone => {
+                if !standalone_files.contains_key(name) {
+                    // Already reported as a write failure/cascade above.
+                    if !outcomes.iter().any(|outcome| &outcome.report.class == name) {
+                        outcomes.push(CandidateOutcome::cascaded(
+                            name.to_string(),
+                            DiagCode::WriteFailed,
+                        ));
+                    }
+                }
+            }
+            local_class::Placement::Failed(code) => {
+                let lines = local_class_diags(&local_outcome.diags, name)
+                    .into_iter()
+                    .map(|diag| diag.render_line(name))
+                    .collect();
+                outcomes.push(CandidateOutcome::failed(name.to_string(), *code, lines));
+            }
+        }
+    }
+    for (name, (code, line)) in local_failures {
+        let lines = if line.is_empty() {
+            vec![DiagError::new(
+                Stage::Emit,
+                code,
+                format!("{name} has no place to live in this output unit"),
+            )
+            .render_line(&name)]
+        } else {
+            vec![line]
+        };
+        outcomes.push(CandidateOutcome::failed(name, code, lines));
+    }
+    for (name, (parent, report)) in deferred_reports {
+        let parent_placement = local_outcome.placements.get(parent.as_str());
+        let (verdict, target, failure) = match parent_placement {
+            Some(local_class::Placement::Inline) => (UnitVerdict::Folded, Some(file.clone()), None),
+            Some(local_class::Placement::Standalone) => (
+                UnitVerdict::Folded,
+                standalone_files.get(parent.as_str()).cloned(),
+                None,
+            ),
+            _ => (
+                UnitVerdict::Failed,
+                None,
+                Some(DiagCode::LocalClassUnhosted),
+            ),
+        };
+        if let Some(target) = target {
+            outcomes.push(CandidateOutcome::written(
+                name,
+                verdict,
+                target,
+                Vec::new(),
+                report,
+            ));
+        } else {
+            outcomes.push(CandidateOutcome::cascaded(
+                name,
+                failure.unwrap_or(DiagCode::LocalClassUnhosted),
+            ));
+        }
+    }
     outcomes
+}
+
+fn local_class_diags(diags: &[DiagError], class: &str) -> Vec<DiagError> {
+    diags
+        .iter()
+        .filter(|diag| diag.render_subject() == Some(class))
+        .cloned()
+        .collect()
+}
+
+fn empty_report() -> Report {
+    Report {
+        methods: Vec::new(),
+        passes: PassReport {
+            passes: PassId::ALL
+                .iter()
+                .map(|pass| (pass.name(), PassStats::default()))
+                .collect(),
+        },
+        totals: Default::default(),
+    }
 }
 
 /// One class fails; every other class of its output unit follows it into
@@ -463,6 +780,22 @@ fn unit_failure(
         ));
     }
     for member in &planned.members {
+        if member != culprit {
+            outcomes.push(CandidateOutcome::cascaded(
+                member.as_str().to_string(),
+                error.code,
+            ));
+        }
+    }
+    for local in &planned.locals {
+        if local != culprit {
+            outcomes.push(CandidateOutcome::cascaded(
+                local.as_str().to_string(),
+                error.code,
+            ));
+        }
+    }
+    for (member, _) in &planned.deferred_members {
         if member != culprit {
             outcomes.push(CandidateOutcome::cascaded(
                 member.as_str().to_string(),

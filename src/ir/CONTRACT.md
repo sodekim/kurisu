@@ -678,6 +678,39 @@ pub struct BlockResult {
 14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
 
+### 5.5 IR-B v0.2 局部/匿名类增量
+
+`local_class`（单元级 pass，不进 `PassId`/`--dump-after`）在 `passes` 之后、`inits`/`emit` 之前消费并写入下列形状（ADR 0015 §11、ADR 0020 §4）：
+
+```rust
+pub enum ClassKind { TopLevel, Member, Local, Anonymous }
+
+pub struct ClassDecl {
+    // v0.1 字段不变，另加：
+    pub kind: ClassKind,
+    pub standalone: bool,              // 独立回退：同包顶层、原二进制名
+    pub captures: Vec<CaptureBinding>,
+    pub initializer: Option<Body>,     // 内联匿名类 super(...) 之后的语句
+}
+
+pub struct CaptureBinding {            // source 属外层 body 的类型/变量空间
+    pub source: Expr,
+    pub types: Arc<TypeTable>,
+    pub vars: Arc<VarTable>,
+}
+
+pub enum Stmt { /* v0.1 */, LocalClass(Box<ClassDecl>) }
+pub enum ExprKind { /* v0.1 */,
+    NewAnon { base: ClassRef, args: Vec<Expr>, class: Box<ClassDecl> },
+    Capture { index: u32 },            // 由所属 ClassDecl.captures 解析
+}
+```
+
+- 局部类内联为宿主 body 的 `Stmt::LocalClass`（最低公共 block、首个引用前）；匿名类内联为 `ExprKind::NewAnon`，`class.initializer` 承载 `super(...)` 后的残余语句。
+- `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。
+- `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
+- `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
+
 ## 6. Ctx
 
 `model` 定义 `Ctx`，`ir`/`passes`/`emit` 只通过它取类级元数据。v0.2 起 `Ctx` 是**类池视图**：`this` 走驱动持有的完整 classfile，其余类走池里的元数据；方法体只能经 `method_code` 取（ADR 0016 §5）。

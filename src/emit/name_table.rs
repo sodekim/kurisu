@@ -5,18 +5,28 @@
 //! `java.lang` stripped for readability. That is always legal Java and keeps
 //! the skeleton deterministic without an import collector.
 
-use crate::ir::Unit;
+use std::collections::BTreeMap;
+
+use crate::ir::body::{Body, Stmt};
+use crate::ir::unit::{ClassDecl, Unit};
 use crate::model::{ClassRef, TypeRef};
 
 #[derive(Clone, Debug)]
 pub(crate) struct NameTable {
     root: ClassRef,
+    root_standalone: bool,
+    /// Inline local classes, printed by their `InnerClasses.inner_name`.
+    locals: BTreeMap<ClassRef, String>,
 }
 
 impl NameTable {
     pub(crate) fn new(unit: &Unit) -> Self {
+        let mut locals = BTreeMap::new();
+        collect_names(&unit.root, &mut locals);
         Self {
             root: unit.root.name.clone(),
+            root_standalone: unit.root.standalone,
+            locals,
         }
     }
 
@@ -26,7 +36,23 @@ impl NameTable {
 
     pub(crate) fn class_name(&self, class: &ClassRef) -> String {
         if class == &self.root {
-            return class.top_level_simple_name().to_string();
+            return if self.root_standalone {
+                class.binary_simple_name().to_string()
+            } else {
+                class.top_level_simple_name().to_string()
+            };
+        }
+        if let Some(name) = self.locals.get(class) {
+            return name.clone();
+        }
+        if crate::model::is_local_like(class) {
+            // A standalone local/anonymous class is a flat top-level name;
+            // `Outer$1Local` must not become `Outer.1Local`.
+            let binary = class.binary_simple_name();
+            return match class.package() {
+                Some(package) => format!("{package}.{binary}"),
+                None => binary.to_string(),
+            };
         }
         let source = class.source_name();
         match source.strip_prefix("java.lang.") {
@@ -55,3 +81,73 @@ impl NameTable {
         }
     }
 }
+
+fn collect_names(decl: &ClassDecl, locals: &mut BTreeMap<ClassRef, String>) {
+    if decl.kind == crate::ir::unit::ClassKind::Local && !decl.standalone {
+        if let Some(name) = &decl.inner_name {
+            locals.insert(decl.name.clone(), name.to_string());
+        }
+    }
+    for inner in &decl.inner {
+        collect_names(inner, locals);
+    }
+    for method in &decl.methods {
+        if let Some(body) = &method.body {
+            collect_body_names(&body.root, locals);
+        }
+    }
+    if let Some(initializer) = &decl.initializer {
+        collect_body_names(&initializer.root, locals);
+    }
+}
+
+fn collect_body_names(stmt: &Stmt, locals: &mut BTreeMap<ClassRef, String>) {
+    match stmt {
+        Stmt::LocalClass(class) => collect_names(class, locals),
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_body_names(stmt, locals);
+            }
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_body_names(then_, locals);
+            if let Some(else_) = else_ {
+                collect_body_names(else_, locals);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &case.body {
+                    collect_body_names(stmt, locals);
+                }
+            }
+            if let Some(default) = default {
+                collect_body_names(default, locals);
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => collect_body_names(body, locals),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            collect_body_names(body, locals);
+            for clause in catches {
+                collect_body_names(&clause.body, locals);
+            }
+            if let Some(finally_) = finally_ {
+                collect_body_names(finally_, locals);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(dead_code)]
+fn _body(_: &Body) {}
