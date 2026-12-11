@@ -906,6 +906,11 @@ fn drive_output_unit(
         &mut root_diags,
         refused_by_class.get(&root_class.this_class),
     );
+    sync_decl_stubs(
+        &root_class,
+        find_decl(&unit_ir.root, &root_class.this_class),
+        &mut root_stubs,
+    );
     let mut root_diags = drive::sort_collected_diags(root_diags);
     root_diags.extend(entry_diag_errors(plan, &planned.root));
     root_diags.extend(root_pool_diags);
@@ -940,6 +945,11 @@ fn drive_output_unit(
             &mut stubs,
             &mut collected,
             refused_by_class.get(&class.this_class),
+        );
+        sync_decl_stubs(
+            &class,
+            find_decl(&unit_ir.root, &class.this_class),
+            &mut stubs,
         );
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
@@ -1157,6 +1167,39 @@ fn local_class_diags(diags: &[DiagError], class: &str) -> Vec<DiagError> {
         .filter(|diag| diag.render_subject() == Some(class))
         .cloned()
         .collect()
+}
+
+/// The declaration a candidate's report is built for: the root itself, or a
+/// member class folded into it.
+fn find_decl<'a>(decl: &'a ClassDecl, name: &ClassRef) -> Option<&'a ClassDecl> {
+    if &decl.name == name {
+        return Some(decl);
+    }
+    decl.inner.iter().find_map(|inner| find_decl(inner, name))
+}
+
+/// A body may be refused after `decompile_methods` built `stubs`: `inits`
+/// (`CtorUnrepresentable` heads, enum-only APIs, a degraded enum's `$values`)
+/// and `emit` (a dangling reference) decide on the declaration. The report,
+/// `summary.placeholders` and exit 4 all come from `stubs`, so copy the
+/// declaration's verdict back before the report exists — a placeholder missed
+/// here silently turns exit 4 into exit 0 (spec §7.2, ADR 0017 §1).
+fn sync_decl_stubs(class: &ClassFile, decl: Option<&ClassDecl>, stubs: &mut [Option<DiagCode>]) {
+    let Some(decl) = decl else {
+        return;
+    };
+    for method in &decl.methods {
+        let Some(stub) = method.stub else {
+            continue;
+        };
+        let index = class
+            .methods
+            .iter()
+            .position(|info| info.name == method.info.name && info.desc == method.info.desc);
+        if let Some(slot) = index.and_then(|index| stubs.get_mut(index)) {
+            *slot = Some(stub);
+        }
+    }
 }
 
 /// The unit-level enum-switch guard runs after some reports were built: keep the

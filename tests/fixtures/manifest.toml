@@ -419,157 +419,214 @@ code = ""
 args = ["--struct-limit=0"]
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # v0.2 跨 classfile 单元用例（ADR 0027）
 #
 # 由 tests/t0_units.rs 消费；v0.1 的 tests/t0.rs 只读 schema 与 [[case]]，
-# 不认识 [[unit]]，在 runner 落地前不会误跑。
+# 不认识 [[unit]]。
 #
-# 字段（省略即取默认值）：
+# 字段（省略即取默认值，语义以 ADR 0027 §2 为准）：
 #   unit        tests/fixtures/units/<Unit>/（与 input 互斥）
 #   input       字面路径，支持 {work}/{out}/{classes}/{lib} 替换（与 unit 互斥）
 #   via         dir（默认）| jar
 #   classpath   unit（默认）| none
 #   out         true（默认）| false（不传 -o）
-#   main        默认 probe.<Unit>
+#   main        探针入口；本清单每条行为用例都显式声明
 #   stdout      B| 行为行文件；声明即要求行为门
 #   identity    N|/R| 行文件（只与重编译产物比）
 #   exit        期望退出码
 #   outputs     省略 = 不锁；[] = 无文件；非空 = 精确相对路径集合
 #   diagnostics 省略 = 不锁；[] = 断言无诊断；多重集，元素为 severity[Code]
-#   summary     省略 = 只断言 summary 行形状；否则精确整行
+#   summary     省略 = 只断言 summary 行形状；取值由首跑填入并人工评审
 #   args        追加 CLI 参数
 #   prepare     file:<path> | dir:<path>，运行前预置
 #   [unit.mutate]  omit / omit_all / duplicate / relocate / patch_major /
 #                  truncate / corrupt_zip（见 ADR 0027 §4）
+#
+# 探针约定（ADR 0027 §1）：探针放 tests/fixtures/probes/<Unit>.java，编译进
+# 独立 classes 目录、永不反编译；类名是 <Unit>Probe，包与 unit 的 fixture
+# 一致，因为观察点多是包级方法。因此每条行为用例显式声明 `main`，不用
+# `probe.<Unit>` 缺省值。`Unit` 指 unit 目录名（CpExternalNoCp 与
+# CpExternal 共用同一 unit 与探针）。
+#
+# P12 用 T0-only 的 `units/JarTreeFull`：`units/JarTree` 是 T1 golden 的输入
+# （ADR 0024 §2），矩阵需要的是完整组合（多顶层、成员/局部/匿名折叠、独立
+# 回退、外部依赖），改它等于改 T1 golden。
 # ---------------------------------------------------------------------------
 
 [[unit]]
 name = "FoldLocal"
 unit = "units/FoldLocal"
+main = "demo.FoldLocalProbe"
 stdout = "units/FoldLocal/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=2 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "FoldAnon"
 unit = "units/FoldAnon"
+main = "demo.FoldAnonProbe"
 stdout = "units/FoldAnon/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=4 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "FoldMember"
 unit = "units/FoldMember"
+main = "demo.FoldMemberProbe"
 stdout = "units/FoldMember/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=3 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "AccessorInline"
 unit = "units/AccessorInline"
+main = "demo.AccessorInlineProbe"
 stdout = "units/AccessorInline/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=3 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "AccessorKept"
 unit = "units/AccessorKept"
+main = "demo.AccessorKeptProbe"
 stdout = "units/AccessorKept/expected.txt"
 identity = "units/AccessorKept/expected-identity.txt"
 diagnostics = ["warn[AccessorKept]", "warn[LocalClassInLambda]"]
 exit = 0
+summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=0 degraded=1"
 
 [[unit]]
 name = "EnumSwitchCross"
 unit = "units/EnumSwitchCross"
+main = "demo.EnumSwitchCrossProbe"
 stdout = "units/EnumSwitchCross/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=3 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "EnumBodySwitch"
 unit = "units/EnumBodySwitch"
+main = "demo.EnumBodySwitchProbe"
 stdout = "units/EnumBodySwitch/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=4 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "LocalInLambda"
 unit = "units/LocalInLambda"
+main = "demo.LocalInLambdaProbe"
 stdout = "units/LocalInLambda/expected.txt"
 diagnostics = ["warn[LocalClassInLambda]"]
 exit = 0
+summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=0 degraded=1"
 
 [[unit]]
 name = "CaptureUnused"
 unit = "units/CaptureUnused"
+main = "demo.CaptureUnusedProbe"
 stdout = "units/CaptureUnused/expected.txt"
-diagnostics = ["warn[CaptureDiverged]"]
+# The unused local class cannot fold its captures (CaptureDiverged) and has no
+# call site to inline into, so it is also written as a standalone class
+# (AnonymousShapeDiverged, ADR 0015 §9).
+diagnostics = ["warn[CaptureDiverged]", "warn[AnonymousShapeDiverged]"]
 exit = 0
+summary = "candidates=3 files=3 failed=0 skipped=0 placeholders=0 degraded=2"
 
 [[unit]]
 name = "CpExternal"
 unit = "units/CpExternal"
+main = "demo.CpExternalProbe"
 stdout = "units/CpExternal/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# P11: the same unit and probe without `-cp` (missing-class degradation).
 [[unit]]
 name = "CpExternalNoCp"
 unit = "units/CpExternal"
 classpath = "none"
+main = "demo.CpExternalProbe"
 stdout = "units/CpExternal/expected.txt"
 diagnostics = []
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "JarTree"
-unit = "units/JarTree"
+unit = "units/JarTreeFull"
 via = "jar"
-stdout = "units/JarTree/expected.txt"
-diagnostics = []
+main = "demo.JarTreeFullProbe"
+stdout = "units/JarTreeFull/expected.txt"
+# The lambda-body local class is a standalone fallback (LocalClassInLambda);
+# it and the inlined anonymous class reach the host's private field through
+# kept `$access$` helpers (AccessorKept, ADR 0022 §4).
+diagnostics = ["warn[AccessorKept]", "warn[AccessorKept]", "warn[LocalClassInLambda]"]
 exit = 0
+summary = "candidates=7 files=3 failed=0 skipped=0 placeholders=0 degraded=2"
 
+# A completed tree with a method placeholder: exit 4, the whole tree still
+# recompiles and runs. The placeholder comes from a degraded enum method that
+# calls an enum-only API (ADR 0025 §5).
 [[unit]]
 name = "Placeholder"
 unit = "units/Placeholder"
+main = "demo.PlaceholderProbe"
 stdout = "units/Placeholder/expected.txt"
 diagnostics = ["error[Unrepresentable]"]
 exit = 4
+summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=1 degraded=0"
 
 [[unit]]
 name = "DupEntry"
 unit = "units/DupEntry"
+main = "p.DupEntryProbe"
 stdout = "units/DupEntry/expected.txt"
 diagnostics = ["error[DuplicateClass]"]
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=1 placeholders=0 degraded=0"
 [unit.mutate]
-duplicate = [{ from = "p/A.class", to = "copy/A.class" }]
+# The copy sorts after `p/A.class`, so the retained entry is the correctly
+# located one and the matrix keeps a single DuplicateClass diagnostic.
+duplicate = [{ from = "p/A.class", to = "z/A.class" }]
 
 [[unit]]
 name = "Misplaced"
 unit = "units/Misplaced"
+main = "p.MisplacedProbe"
 stdout = "units/Misplaced/expected.txt"
 diagnostics = ["warn[MisplacedClass]"]
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 [unit.mutate]
 relocate = [{ from = "p/A.class", to = "q/A.class" }]
 
 [[unit]]
 name = "MultiRelease"
 unit = "units/MultiRelease"
+main = "p.MultiReleaseProbe"
 stdout = "units/MultiRelease/expected.txt"
 diagnostics = ["warn[UnsupportedMultiRelease]"]
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 [unit.mutate]
 relocate = [{ from = "p/B.class", to = "META-INF/versions/9/p/B.class" }]
 
 [[unit]]
 name = "UnsupportedEntry"
 unit = "units/UnsupportedEntry"
+main = "p.UnsupportedEntryProbe"
 stdout = "units/UnsupportedEntry/expected.txt"
 diagnostics = ["warn[UnsupportedEntry]", "warn[UnsupportedEntry]"]
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=2 placeholders=0 degraded=0"
 [unit.mutate]
 relocate = [
   { from = "p/B.class", to = "module-info.class" },
@@ -579,21 +636,25 @@ relocate = [
 [[unit]]
 name = "ExtraEntries"
 unit = "units/ExtraEntries"
+main = "p.ExtraEntriesProbe"
 stdout = "units/ExtraEntries/expected.txt"
 outputs = ["p/A.java"]
 diagnostics = []
 exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "NoSuchPath"
 input = "{work}/missing-classes"
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 
 [[unit]]
 name = "EmptyUnit"
 unit = "units/FoldLocal"
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 [unit.mutate]
 omit_all = true
@@ -603,6 +664,7 @@ name = "BadZip"
 unit = "units/FoldLocal"
 via = "jar"
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 [unit.mutate]
 corrupt_zip = true
@@ -613,6 +675,7 @@ unit = "units/FoldLocal"
 classpath = "none"
 args = ["-cp", "{work}/missing-deps"]
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 
 [[unit]]
@@ -621,6 +684,7 @@ unit = "units/FoldLocal"
 classpath = "none"
 args = ["-cp", "{classes}/p/FoldLocal.class"]
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 
 [[unit]]
@@ -629,12 +693,14 @@ unit = "units/FoldLocal"
 prepare = ["file:{work}/blocker"]
 args = ["-o", "{work}/blocker/out"]
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 
 [[unit]]
 name = "OnlySynthetic"
 unit = "units/OnlySynthetic"
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 [unit.mutate]
 relocate = [
@@ -642,18 +708,22 @@ relocate = [
   { from = "p/B.class", to = "package-info.class" },
 ]
 
+# Every class of EnumSwitchCross is omitted except the `$SwitchMap$` holder:
+# structure filtering leaves zero candidates (ADR 0022 §1).
 [[unit]]
 name = "OnlyHolder"
 unit = "units/EnumSwitchCross"
 exit = 3
+diagnostics = ["error[InvalidClassfile]"]
 outputs = []
 [unit.mutate]
-omit = ["p/Color.class", "p/Switcher.class"]
+omit = ["demo/Color.class", "demo/EnumSwitchCross.class", "demo/EnumSwitchCross$Picker.class"]
 
 [[unit]]
 name = "MissingHostMember"
 unit = "units/MissingHostMember"
 exit = 6
+summary = "candidates=1 files=0 failed=1 skipped=0 placeholders=0 degraded=0"
 outputs = []
 diagnostics = ["error[MissingHost]"]
 [unit.mutate]
@@ -663,6 +733,7 @@ omit = ["p/FoldMember.class"]
 name = "MissingHostLocal"
 unit = "units/MissingHostLocal"
 exit = 6
+summary = "candidates=1 files=0 failed=1 skipped=0 placeholders=0 degraded=0"
 outputs = []
 diagnostics = ["error[LocalClassUnhosted]"]
 [unit.mutate]
@@ -672,6 +743,7 @@ omit = ["p/FoldLocal.class"]
 name = "Version53"
 unit = "units/Version53"
 exit = 6
+summary = "candidates=2 files=1 failed=1 skipped=0 placeholders=0 degraded=0"
 outputs = ["p/A.java"]
 diagnostics = ["error[UnsupportedVersion]"]
 [unit.mutate]
@@ -681,22 +753,28 @@ patch_major = [{ entry = "p/B.class", major = 53 }]
 name = "Truncated"
 unit = "units/Version53"
 exit = 6
+summary = "candidates=2 files=1 failed=1 skipped=0 placeholders=0 degraded=0"
 outputs = ["p/A.java"]
 diagnostics = ["error[InvalidClassfile]"]
 [unit.mutate]
 truncate = [{ entry = "p/B.class", bytes = 64 }]
 
+# The host's constructor head cannot be expressed (`CtorUnrepresentable`); its
+# member cascades without a second diagnostic (ADR 0017 §4).
 [[unit]]
 name = "Cascade"
 unit = "units/Cascade"
 exit = 6
-outputs = ["p/ParentHost.java"]
+summary = "candidates=5 files=2 failed=2 skipped=0 placeholders=0 degraded=0"
+outputs = ["p/CascadeHost.java", "p/ParentHost.java"]
 diagnostics = ["error[CtorUnrepresentable]"]
 
+# Version-mismatched entries are still candidates: exit 6, never 3 (ADR 0017 §2).
 [[unit]]
 name = "AllVersion53"
 unit = "units/Version53"
 exit = 6
+summary = "candidates=2 files=0 failed=2 skipped=0 placeholders=0 degraded=0"
 outputs = []
 diagnostics = ["error[UnsupportedVersion]", "error[UnsupportedVersion]"]
 [unit.mutate]
@@ -708,8 +786,9 @@ patch_major = [
 [[unit]]
 name = "WriteDirSquat"
 unit = "units/FoldLocal"
-prepare = ["dir:{out}/p/FoldLocal.java"]
+prepare = ["dir:{out}/demo/FoldLocal.java"]
 exit = 7
+summary = "candidates=2 files=0 failed=2 skipped=0 placeholders=0 degraded=0"
 outputs = []
 diagnostics = ["error[WriteFailed]"]
 
