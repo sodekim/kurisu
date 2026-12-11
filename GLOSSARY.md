@@ -119,21 +119,21 @@ _Avoid_: 闭包体、函数体
 _Avoid_: 方法指针、lambda 简写
 
 **合成方法**:
-编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 的定义侧随所属类丢弃，调用点无法在单元内解析时方法级拒绝（[ADR 0011](docs/adr/0011-nested-class-synthetic-members.md)）。
+编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 在**局部类内联**时按访问关系内联或按引用点保留定义，不再一律丢弃（[ADR 0014](docs/adr/0014-output-unit-local-anon.md)）。
 _Avoid_: 编译器方法、隐藏方法
 
 ### 嵌套类与合成成员
 
 **成员嵌套类 (Member Class)**:
-在 **InnerClasses** 里带 `outer_class_info` + `inner_name`、且没有 `EnclosingMethod` 的嵌套类；它的宿主在编译期已知，可以还原成宿主壳里的成员类。
+在 **InnerClasses** 自条目里带 `outer_class_info` + `inner_name`、且没有 `EnclosingMethod` 的嵌套类；它的宿主在编译期已知，可以还原成宿主壳里的成员类。与**局部类**/**匿名类** 的 `outer_class_info_index == 0` 相对。
 _Avoid_: 内部类、嵌套类
 
 **宿主链 (Host Chain)**:
-从顶层类到成员嵌套类的外层类序列，由 **InnerClasses** 的自条目递归得出；`this$k` 的 `k` 就是被引用宿主在链上的层级。
+从顶层类到成员嵌套类（以及**局部类**/**匿名类**所在宿主类）的外层类序列，由 **InnerClasses** 的自条目递归得出；`this$k` 的 `k` 就是被引用宿主在链上的层级。
 _Avoid_: 外部类链、外层类
 
 **宿主壳 (Host Shell)**:
-为让成员嵌套类独自成文而合成的顶层类声明；只含输出所需的最小成员与嵌套类型桩，是部分视图，不是宿主类的等价物。
+为让成员嵌套类独自成文而合成的顶层类声明；只服务成员嵌套类输入，不用于**局部类**/**匿名类**；批次里成员类宿主缺席时跳过并记 `MissingHost`。
 _Avoid_: 外层桩、合成外层类
 
 **外部实例字段 (Outer Instance Field)**:
@@ -141,13 +141,47 @@ javac 为成员嵌套类生成、指向外层实例的 `this$k` 字段；`final`
 _Avoid_: this$0 字段、外部引用
 
 **访问器构造器 (Accessor Constructor)**:
-javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；输出丢弃，调用点丢掉标记参数后指向真实构造器。
+javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；**局部类内联**时丢弃，**独立回退类**按引用点保留并把 marker 类型改写为 `Object`，调用点传 `null`。
 _Avoid_: 合成构造器、桥接构造器
+
+### 局部类与匿名类
+
+**局部类 (Local Class)**:
+在方法、构造器或初始化块里声明、`inner_name` 非空且 `outer_class_info_index == 0` 的嵌套类；源码形态是**宿主方法** body 里的 `class Name {}`。
+_Avoid_: 方法内类、内部类
+
+**匿名类 (Anonymous Class)**:
+`inner_name_index == 0` 的嵌套类；源码形态是 `new Base(args) { ... }`，只有基类构造实参进入 `new`。
+_Avoid_: 匿名内部类、无名类
+
+**宿主方法 (Host Method)**:
+**EnclosingMethod** 指向的方法/构造器，是**局部类**/**匿名类** 的词法宿主；`method_index == 0` 表示声明在初始化块或字段初始化器里，归到 `<init>`/`<clinit>`。
+_Avoid_: 外围方法、声明方法
+
+**局部类内联 (Inline Restoration)**:
+把**局部类**/**匿名类** 的 classfile 还原成**宿主方法** body 里的声明或 `new` 表达式；要求宿主与它在同一输入单元、同包，且宿主单元能写出。
+_Avoid_: 展开、折叠
+
+**独立回退类 (Standalone Fallback Class)**:
+无法**局部类内联**时，用原二进制名写成的同包顶层类；保留合成捕获成员与访问器调用，是**降级**形态，不是类级失败。
+_Avoid_: 独立类、顶层回退
+
+**捕获折叠 (Capture Folding)**:
+把构造器首段 `final + synthetic` 字段赋值与各调用点实参配对，删字段/参数并把读替换成宿主表达式；不可安全重复求值时保留快照成员。
+_Avoid_: 闭包折叠、捕获消除
+
+**形态阶梯 (Shape Ladder)**:
+局部/匿名类的输出优先级：**局部类内联** → **独立回退类** → 类级失败；每一档对应固定诊断与退出码。
+_Avoid_: 回退链、降级顺序
+
+**枚举常量匿名体 (Enum Constant Body)**:
+`enum` 常量后面的 `{ ... }` 对应的匿名类；它不是**局部类**/**匿名类** 的还原目标，由 enum 渲染另行处理。
+_Avoid_: 枚举匿名类、常量类
 
 ### 输出契约
 
 **输出单元 (Unit)**:
-**IR-B** 的类级根，承载一个编译单元的包、顶层类及其字段/方法声明、静态初始化与嵌套类；方法体仍是 **Body**。
+**IR-B** 的类级根，承载一个 `.java` 的输出：一个最外层类及其成员嵌套类、方法体里的**局部类**/**匿名类**；方法体仍是 **Body**。**独立回退类**是单独的**输出单元**。
 _Avoid_: 编译单元 AST、类模型
 
 **组装 (prepare)**:
@@ -163,7 +197,7 @@ _Avoid_: 初值恢复、构造器预处理
 _Avoid_: 字段默认值、常量初值
 
 **实例初始化块**:
-javac 把类体里的 `{ ... }` 与字段初值按文本顺序合并进每个直接调 `super` 的构造器；v0.1 不重建块边界，只恢复字段存储。
+javac 把类体里的 `{ ... }` 与字段初值按文本顺序合并进每个直接调 `super` 的构造器；v0.1 不重建普通类的块边界，只恢复字段存储；v0.2 只为**匿名类**合成 `super` 之后的必要初始化块。
 _Avoid_: 初始化块、非静态块
 
 **NameTable**:
@@ -215,5 +249,5 @@ _Avoid_: 警告阈值、软限制
 _Avoid_: 绝对上限、最大限制
 
 **降级 (degraded)**:
-输出层无法表达某构造时，退到合法但语义更弱的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举），并记录诊断；不静默丢弃。
+输出层无法表达某构造时，退到合法但语义更弱或形状更粗糙的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举、**独立回退类**、保留合成捕获成员），并记录诊断；不静默丢弃。
 _Avoid_: 回退、忽略

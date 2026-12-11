@@ -3,6 +3,8 @@
 [lambda 与 invokedynamic 还原](https://github.com/sodekim/kurisu/issues/10) 把 `this$0`、`access$...`、成员嵌套类与 `val$x` 划出作用域，交给本票；[原型：cafebabe 到 Java 骨架的端到端管线](https://github.com/sodekim/kurisu/issues/14) 又暴露了第二条硬边界：单 class 输入下，类自身签名引用自己的嵌套类型时单文件无法编译。本 ADR 在「单个 `.class` 输入」不变的前提下，钉死成员嵌套类的输出形态，以及 `this$k`、`access$...`、`$assertionsDisabled`、`$SwitchMap$...`、`val$x` 各自保留、改写还是拒绝。所有 javac 行为都在 `temurin-8.0.504+1` 上实测（`-g`），不是记忆。
 
 > 编号说明：合并进 `main` 时 `0010` 已被 [有界复制的复制语义与语句归属](./0010-bounded-copy-value-ownership.md) 占用，本 ADR 由 `0010` 顺延为 `0011`，正文与契约里的引用都已改为 `0011`。
+>
+> **v0.2 修订（[ADR 0014](./0014-output-unit-local-anon.md)）**：§3 的“局部/匿名类一律类级拒绝”与 §4 的“不读宿主 classfile”只保留给 v0.1 单类输入；v0.2 在宿主同输入单元时内联或独立回退。事实表原写“局部/匿名类无 `InnerClasses` 自条目”，javac 8 实测有自条目，已按 ADR 0014 修正。
 
 ## 事实底座
 
@@ -19,8 +21,8 @@
 | 反向（外→内的私有读/写） | `Inner2.access$400(Inner2)I` / `access$502(Inner2, I)I`，访问器定义在**成员所属类** `Inner2` |
 | `$assertionsDisabled` | 在**使用 `assert` 的类自己**里（`Outer`、`Inner` 各一份），`<clinit>` 里赋值 |
 | `$SwitchMap$...` | 在**合成类 `<Top>$1`**（本例 `Outer$1`，`ACC_SYNTHETIC` + `EnclosingMethod: q.Outer`），**不在**使用 switch 的类里 |
-| 局部类 | 无 `InnerClasses` 自条目，只有 `EnclosingMethod`；`this$1` 与捕获值赋值在 `super()` 之前 |
-| 匿名类 | 无 `InnerClasses` 自条目，只有 `EnclosingMethod`；捕获值是 `val$local` 字段 + 构造器参数，赋值同样在 `super()` 之前 |
+| 局部类 | 有 `InnerClasses` 自条目（`inner_name` 非空、`outer_class_info_index == 0`），`EnclosingMethod` 给宿主方法；`this$1` 与捕获值赋值在 `super()` 之前（ADR 0014 事实校正） |
+| 匿名类 | 有 `InnerClasses` 自条目（`inner_name_index == 0`、`outer == 0`），`EnclosingMethod` 给宿主方法；捕获值是 `val$local` 字段 + 构造器参数，赋值同样在 `super()` 之前（ADR 0014 事实校正） |
 
 三条推论决定了本 ADR 的形状：
 
@@ -49,9 +51,13 @@
 
 ### 3 局部类与匿名类作输入：类级拒绝
 
-没有 `InnerClasses` 自条目、只有 `EnclosingMethod` 的类一律类级 `EmitFailed`。它们没有可用源码名；捕获值与外部实例的赋值都在 `super()` 之前（源码不可表达）；`val$x`、`this$1` 这类字段也不存在合法的源码对应物。降级成成员类能把文件编出来，但「捕获从哪来」在单元里根本不存在，等价性无从谈起。
+> **v0.2 修订（[ADR 0014](./0014-output-unit-local-anon.md)）**：宿主与类同输入单元时不再拒绝；本节描述的是 v0.1 单类/宿主缺席时的行为。
+
+v0.1 把 `InnerClasses` 自条目 `outer_class_info_index == 0`、带 `EnclosingMethod` 的类（局部/匿名）一律类级 `EmitFailed`。它们没有可用源码名；捕获值与外部实例的赋值都在 `super()` 之前（源码不可表达）；`val$x`、`this$1` 这类字段也不存在合法的源码对应物。降级成成员类能把文件编出来，但「捕获从哪来」在单元里根本不存在，等价性无从谈起。
 
 ### 4 不读宿主 classfile
+
+> **v0.2 修订（[ADR 0014](./0014-output-unit-local-anon.md)）**：v0.2 的 ClassPool 可按需读兄弟 classfile；本节保留为 v0.1 单类输入的限制。
 
 v0.1 不因为 `access$` 去读同目录的 `Outer.class`：地图 Notes 已把输入钉成单个 `.class`，`Ctx` 也不承担 classpath 解析。代价写进规格——私有跨类访问的方法会成片拒绝。跨 classfile 解析（访问器体、`$SwitchMap` 持有者）留给 v0.2。
 
