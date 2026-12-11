@@ -90,7 +90,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
 - `elided_params` 只对还原后的成员内部类构造器（外部实例，1）与简单 enum 构造器（`(String,int)` header，2）非零：它省略前导参数，但**不重编号槽位**（`LocalId` 身份不变）。
-- `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + throw`），emit 原样打印 `body`（ADR 0012 §6）。
+- `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw new UnsupportedOperationException("kurisu: <Code>")`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + Throw`），emit **只**从 `body` 取那条 `CtorCall` 渲染 head，然后打印同一条固定 `throw`——不逐句打印 `body`，也不打印 `Throw` 之外的东西；head 的目标或实参不可渲染时按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value` 或零值补全），`inits` 填实例字段。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
 
 ## 3. prepare

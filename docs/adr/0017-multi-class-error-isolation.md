@@ -59,7 +59,7 @@ ADR 0014 已经把失败分成两层：**单元级**（位置参数读不到、�
 | 宿主类级失败，随宿主失败的成员/局部/匿名类 | 级联失败 | 随宿主不写 | 6（逐个计入失败） |
 | 同名冲突：保留首个，其余条目丢弃 | 跳过条目 | 保留项写出 | 0 |
 | `MisplacedClass`（条目路径与 `this_class` 不符） | 诊断 warn | 按 `this_class` 写出 | 0 |
-| `META-INF/versions/**` | 跳过条目 | 忽略 | 0 |
+| `META-INF/versions/**` | 跳过条目（**不计 `skipped`**，只报一条单元级 `UnsupportedMultiRelease`） | 忽略 | 0 |
 | `module-info.class`、`package-info.class` | 跳过条目（warn `UnsupportedEntry`） | 忽略 | 0 |
 | 非 class 文件 | 不收、不诊断 | 无 | 0 |
 | 方法占位体 | 方法级降级 | 写出完整源码 | 4 |
@@ -87,7 +87,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 | `candidates` | 结构过滤后真正尝试反编译的候选类数；含 `major != 52`、损坏条目、`MissingHost`、随宿主级联的类 |
 | `files` | 实际成功写出的 `.java` 文件数 |
 | `failed` | 完全没有任何输出文件的候选类数；含自身失败、级联失败与写失败 |
-| `skipped` | 有意不尝试的 class 条目数：`module-info`、`package-info`、multi-release 版本条目、重复条目 |
+| `skipped` | 有意不尝试的 class 条目数：`module-info`、`package-info`、重复条目。multi-release 版本条目**不**计入：整片多版本切片只报一条单元级 `UnsupportedMultiRelease`（规格 §9.2 P16、`manifest.toml` 的 `MultiRelease` 行为 `skipped=0`） |
 | `placeholders` | 写出源码中的方法占位体数量 |
 | `degraded` | 以 degraded 形态写出的候选类数，按类去重；含独立回退、保留合成捕获成员、`CaptureDiverged` 等 warn 档，不含方法占位 |
 

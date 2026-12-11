@@ -164,7 +164,7 @@ main ───────► lib（drive + batch + diag 的公开面）
 - **`hierarchy` 独立成模块**（ADR [0023](../adr/0023-inheritance-type-boundary.md) §7 留的两选一）：它消费 `classpool` 的 walker 与 `model` 的 `class_flags`/`enclosing`/`package_of`，被 `types` 调用。放进 `types` 会让 `types` 反向依赖 pool，破坏上表。
 - **批次是独立模块**（ADR [0017](../adr/0017-multi-class-error-isolation.md) §8 要求批次是新路径）：`drive.rs` 只保留单类入口与单类流水线；`batch` 负责根选择、写盘与聚合，不改变 `Output::exit_code()` 对单类的语义。
 - **`accessors` / `enum_switch` 不直接依赖 `classpool`**：它们只吃 `&dyn Ctx`、`&UnitPlan`、`&mut SyntheticPlan`（ADR 0022 §11）；形状提取器本身在 `classpool::shapes`，pass 通过 `method_code` 拿 `CodeView`。
-- 单元级 pass 链固定为 `passes（逐方法）→ enum_body → local_class → prepare → inits → emit`（ADR 0015 §11、ADR 0021 §7）。`enum_body`/`local_class` 不是 `PassId` 成员，不进 `--dump-after`。
+- 单元级 pass 链固定为 `passes（逐方法）→ prepare → enum_body → local_class → inits → emit`（ADR 0015 §11、ADR 0021 §7）。`enum_body`/`local_class` 不是 `PassId` 成员，不进 `--dump-after`。
 
 ### 3.3 公开 API
 
@@ -259,7 +259,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
                  └─ 逐输出单元：
                       ClassPool + PoolView{this, pool}
                         └─ drive 的单类流水线（this 走完整 classfile，兄弟类走池）
-                             └─ enum_body → local_class → prepare → inits → emit
+                             └─ prepare → enum_body → local_class → inits → emit
                                   └─ batch::write 有序计划 → 原子写
                                        └─ batch::mod summary / 退出码聚合
 ```
@@ -695,7 +695,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 | 层 | v0.2 范围 | 何时跑 | 门 |
 | --- | --- | --- | --- |
-| **T0** | v0.1 的 47 条单类 case 原样 + 36 条跨 classfile 单元 case（18 正例 / 18 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
+| **T0** | v0.1 的 47 条单类 case 原样 + 37 条跨 classfile 单元 case（19 正例 / 18 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
 | **T1** | v0.1 单类 golden 原样 + `tests/golden/units/<Unit>/{out,body}` | CI，硬门 | 三形态逐字节一致、库双跑一致、有序写出列表一致、字节一致 |
 | **T2** | 10 个自足输入单元（5 jar + 5 边缘变体） | 本地/发布前 | 单元级恒等式、`failed`/`class_failures` ≤、三条率 ≤、无 panic、单元双跑一致 |
 | **T3** | 抽样对比 CFR/Procyon/Vineflower | 手动/发布前 | 只出报告，不设门 |
@@ -742,7 +742,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P6 | EnumSwitchCross | dir · unit | 0 | 跨类 enum switch 还原；holder 不产出、不计 skipped |
 | P7 | EnumBodySwitch | dir · unit | 0 | 常量体提升 + 跨类 switch 同现 |
 | P8 | LocalInLambda | dir · unit | 0 | lambda 体局部类 → 独立回退；degraded=1 |
-| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类保留 `val$a`；`CaptureDiverged`；degraded=1 |
+| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类保留 `val$a`；实测 `CaptureDiverged` + `AnonymousShapeDiverged`，degraded=2 |
 | P10 | CpExternal | dir · unit | 0 | `-cp` 元数据可见：三元公共上界取外部祖先 |
 | P11 | CpExternal（同 unit） | dir · none | 0 | 去掉 `-cp` 后缺失类降级仍整树重编译、行为一致 |
 | P12 | JarTree | jar · unit | 0 | 多顶层 + 成员/局部/匿名折叠 + 独立回退 + 外部依赖；重编译主场 |
@@ -752,6 +752,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P16 | MultiRelease | dir · unit | 0 | `UnsupportedMultiRelease`，整片忽略 |
 | P17 | UnsupportedEntry | dir · unit | 0 | `module-info`/`package-info` 按名跳过各一条 |
 | P18 | ExtraEntries | dir · unit | 0 | 非 class 噪声不改变输出；T0-only，显式声明 `outputs` |
+| P19 | EnumSwitchDegraded | dir · unit | 4 | 降级 enum 的两个 `case CONST:` 都退占位（`EnumSwitchUnresolved` ×2）；树完整、重编译、行为一致 |
 | N1 | NoSuchPath | `{work}/missing` | 3 | 无 summary、无产物 |
 | N2 | EmptyUnit | unit + `omit_all` | 3 | 空单元 |
 | N3 | BadZip | jar + `corrupt_zip` | 3 | 坏 zip |
@@ -878,13 +879,13 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 ### M4 验证齐套
 
-交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 36 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
+交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 37 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
 
 验收：
 
-- T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；有序写出列表一致。
-- T0：36 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
-- 平台不变量：目标 `.java` 符号链接拒绝写入、同 run 大小写/Unicode 归一冲突 → `WriteFailed`（单测，不进 T0）。
+- T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；**有序**写出列表一致（集合相等不算）。
+- T0：37 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
+- 平台不变量：目标 `.java` 符号链接/junction 拒绝写入、同 run 大小写/Unicode NFC/NFD 归一冲突 → `WriteFailed` 且保留先写者（单测，不进 T0）；归一逻辑可注入，所以 Linux CI 能跑同一条件。
 - 所有 `summary` 取值由首跑填入并人工评审（评审记录进提交说明）。
 
 ### M5 语料与验收
@@ -1039,9 +1040,10 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 
 ```text
 每个候选类的 body：PassId::ALL（14 个）
+  → prepare（SyntheticPlan + 引用闭包；声明先存在，enum_body/local_class 才有东西可接）
   → enum_body（每个输出单元一次：分类 body、挂常量体、摘机器码、归整构造器）
   → local_class（每个输出单元一次：分类、宿主、内联、独立回退、捕获折叠）
-  → prepare（SyntheticPlan + 引用闭包）→ inits → emit
+  → inits → emit
 ```
 
 `enum_body` 与 `local_class` 不是 `PassId` 成员，不出现在 `--dump-after`；`enum_body` 必须先跑，`local_class` 必须跳过已认领的 body（ADR 0021 §7）。

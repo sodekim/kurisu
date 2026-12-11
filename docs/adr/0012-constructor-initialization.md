@@ -118,7 +118,7 @@
 `MethodDecl.stub: Some(code)` 表示方法体是占位体：
 
 - 非构造器：`body: None`，emit 打印固定 `throw`（ADR 0004）。
-- 构造器：`body: Some(Seq[CtorCall, Throw])`，由驱动在拒绝时用 `convert::ctor_stub` 造好；emit 原样打印 `body`。`inits` 不折叠占位体，final 覆盖对占位体豁免。
+- 构造器：`body: Some(Seq[CtorCall, Throw])`，由驱动在拒绝时用 `convert::ctor_stub` 造好；emit 只从 `body` 取 `CtorCall` 渲染 head，随后打印与 `stub` 码同源的固定 `throw`，剩下的语句不逐句打印。`inits` 不折叠占位体，final 覆盖对占位体豁免。head 的目标或实参不可渲染（含悬空引用）→ 类级 `CtorUnrepresentable`，不再退回「只写 `throw`」。
 
 ## 考虑过的选项
 
