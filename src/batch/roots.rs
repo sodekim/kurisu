@@ -159,11 +159,13 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
     // Hosts of a classified body are promoted; the rest of the enum set stays
     // the metadata approximation `enum_switch` needs.
     let promoted: BTreeSet<ClassRef> = body_host.values().cloned().collect();
-    // javac also emits an empty synthetic class solely as the marker type of the
-    // enum's accessor shim (`Outer$1` for a nested enum). The shim has no source
-    // form, so its marker type has none either: it is dropped like a
-    // `$SwitchMap$` holder and must never reach the output tree.
-    let marker_holders = marker_holders(&full, &promoted);
+    // javac also emits an empty synthetic class solely as the marker type of a
+    // synthetic accessor constructor: the enum's accessor shim (`Outer$1` for a
+    // nested enum) and the kept accessor constructor of a member class whose
+    // private constructor is called from a lambda (`AccessorCtor$1`). The shim
+    // has no source form, so its marker type has none either: it is dropped
+    // like a `$SwitchMap$` holder and must never reach the output tree.
+    let marker_holders = marker_holders(&full);
     for (class, parsed) in &full {
         shapes.insert(
             class.clone(),
@@ -438,18 +440,13 @@ fn prints_as_enum(class: &ClassFile, promoted: &BTreeSet<ClassRef>) -> bool {
     })
 }
 
-/// Classes that only exist as the trailing marker parameter of a promoted
-/// enum's synthetic accessor constructor: anonymous, `ACC_SYNTHETIC`, empty,
-/// extending `Object`. They are compiler artifacts with no source form.
-fn marker_holders(
-    full: &BTreeMap<ClassRef, ClassFile>,
-    promoted: &BTreeSet<ClassRef>,
-) -> BTreeSet<ClassRef> {
+/// Classes that only exist as the trailing marker parameter of a synthetic
+/// accessor constructor (enum accessor shim or kept accessor ctor): anonymous,
+/// `ACC_SYNTHETIC`, empty, extending `Object`. They are compiler artifacts with
+/// no source form.
+fn marker_holders(full: &BTreeMap<ClassRef, ClassFile>) -> BTreeSet<ClassRef> {
     let mut holders = BTreeSet::new();
-    for host in promoted {
-        let Some(parsed) = full.get(host) else {
-            continue;
-        };
+    for parsed in full.values() {
         for method in &parsed.methods {
             if &*method.name != "<init>" || !method.flags.contains(AccessFlags::SYNTHETIC) {
                 continue;
