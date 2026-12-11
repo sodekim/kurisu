@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{DiagCode, DiagError, Stage};
-use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt, SwitchCase};
+use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt, SwitchCase, SwitchKey};
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::region::{CatchClause, LoopKind, Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
@@ -1643,7 +1643,7 @@ impl<'a> Converter<'a> {
                     for (_, (target, keys)) in grouped {
                         let body = self.dispatch_transition(target, &states, state, int_ty)?;
                         rendered.push(SwitchCase {
-                            keys,
+                            keys: keys.iter().copied().map(SwitchKey::Int).collect(),
                             body,
                             falls_through: true,
                             is_default: false,
@@ -1668,7 +1668,7 @@ impl<'a> Converter<'a> {
                 Term::Throw(value) => body.push(Stmt::Throw(self.expr(value)?)),
             }
             cases.push(SwitchCase {
-                keys: vec![index as i32],
+                keys: vec![SwitchKey::Int(index as i32)],
                 body,
                 falls_through: true,
                 is_default: false,
@@ -2050,7 +2050,7 @@ impl<'a> Converter<'a> {
                 continue;
             }
             switch_cases.push(SwitchCase {
-                keys: group.keys.clone(),
+                keys: group.keys.iter().copied().map(SwitchKey::Int).collect(),
                 body,
                 falls_through,
                 is_default: group.is_default,

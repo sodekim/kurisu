@@ -553,10 +553,17 @@ pub enum Stmt {
 }
 
 pub struct SwitchCase {
-    pub keys: Vec<i32>,          // 共享同一 body 的 case 合并；空 = 只有 default 标签
+    pub keys: Vec<SwitchKey>,    // 共享同一 body 的 case 合并；空 = 只有 default 标签
     pub body: Vec<Stmt>,
     pub falls_through: bool,     // false 时 emit 补 break
     pub is_default: bool,        // 该组同时带 default: 标签（default 不在最后或与 case 共 body）
+}
+
+// v0.2：`convert` 只产出 `Int`；`enum_switch` 把整组换成 `EnumConst`
+// （ADR 0022 §11）。
+pub enum SwitchKey {
+    Int(i32),
+    EnumConst(Arc<str>),         // 常量简单名；`case RED:` 不允许限定名
 }
 
 pub struct Catch {
@@ -667,7 +674,7 @@ pub struct BlockResult {
 3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`（类实例创建）、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量；**数组创建不是语句表达式**，`NewArray` 落到语句位时一律物化成 `VarDecl`（§3.5）。
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
-6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
+6. `Stmt::Switch` 的 keys 唯一；int 组内升序（`convert` 排好序），enum 组按原 key 顺序；一个 switch 只用一种 key（`Int` 或 `EnumConst`，混用非法）；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
 7. `Stmt::Try` 的 catches 按异常表顺序；`resources` 按源码顺序；`finally_` 只在折叠成功后存在。
 8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；enter/exit 与 catch 体必须用同一个 `LocalId`；emit 输出 `synchronized`，不输出裸 monitor。
 9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
@@ -710,6 +717,25 @@ pub enum ExprKind { /* v0.1 */,
 - `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
+
+### 5.6 IR-B v0.2 合成成员增量
+
+`accessors` / `enum_switch`（`PassId::ALL` 第 2、3 个）只读两个单元级事实、不自己判定（ADR 0022 §3/§7）：
+
+```rust
+// model::unit_plan：根选择产出，pass 与 prepare 只消费
+pub struct UnitPlan { /* class → 输出单元 / Deferred、holder、simple enum、方法签名表 */ }
+
+// model::synthetic：pass 填充，prepare 消费
+pub struct SyntheticPlan { /* accessor 处置、$access$NNN 名、kept $SwitchMap$ 字段、
+                              kept 访问器构造器、形状缓存 */ }
+```
+
+- `accessors` 把同输出单元的 `access$NNN` 调用点改写成 `FieldGet`/`Invoke`/`Stmt::Assign`；跨单元或写结果被使用时把调用名改成 `$access$NNN` 并写回 `SyntheticPlan`；形状不命中或 owner 不可用 → 方法级 `AccessorUnresolved`。
+- `enum_switch` 把 `ArrayLoad{ FieldGet{H, $SwitchMap$*, [I]}, Invoke{V.ordinal} }` 选中的 switch 整组换成 `EnumConst`、selector 换成 `V`；不可还原且 map 是本次写出的真实声明 → 保留 int switch + 字段（`EnumSwitchKept`），否则方法级 `EnumSwitchUnresolved`。
+- 两个 pass 都是**可能拒绝方法**的 pass：`passes::pipeline` 返回 `Err(DiagError)` 时停止后续 pass，驱动用 `stub_method`/`ctor_stub` 落占位（§7.2）。重建占位体的方法不再跑后续 pass。
+- 外层 pass 不进入 `ExprKind::Lambda`/`MethodRef` 的嵌套 body；lambda 体是成品 IR-B，由驱动单独跑一遍 `PassId::ALL`。
+- `prepare` 的合成过滤只读 `SyntheticPlan`：`Helper` 的方法改名 `$access$NNN` 并按形状重建方法体，`AccessorCtor` 保留合成构造器（末位 marker 参数印成 `Object`），其余合成成员丢弃；保留 body 引用本类未声明成员 → 方法级 `Unrepresentable`。
 
 ## 6. Ctx
 
@@ -1169,6 +1195,7 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
+- `case <keys>` 的 key 文案：int 组打十进制整数（与 v0.1 逐字节相同），enum 组打常量简单名（`RED`）；一个 switch 只用一种 key。
 - `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `outer-this <level>  ty=<type>  bci=<n>` 是 `ExprKind::OuterThis` 的表达式节点行。
@@ -1184,7 +1211,7 @@ body sumTo (int) -> int access=static
 
 ### 8.7 pass 名
 
-- `passes` 模块持有唯一一张注册表 `PASSES: &[&str]`；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
+- `passes` 模块持有唯一一张注册表 `PassId::ALL`（v0.2 为 14 个：`coalesce`、`accessors`、`enum_switch`、`try_resources`、`finally`、`synchronized`、`names`、`new_object`、`short_circuit`、`ternary`、`string_concat`、`loop_form`、`array_init`、`compound_assign`）；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
 - 变量相关的固定顺序：`coalesce` → `names` → 糖 passes。`names` 是唯一写 `VarTable.name` 的 pass，跑完每个 `LocalId` 必有名（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 - pass 名与 Rust 标识符逐字相同（`snake_case`），不做 kebab 转换。
 - **半公开**：文档与 `--help` 列出当前集合，但不承诺稳定；改名不需要别名或兼容层，改名 PR 须写明哪个 pass 改了名，因为 golden 变更必须能追溯到 pass。

@@ -198,6 +198,11 @@ pub enum DiagCode {
     LocalAnonEscaped,
     AnonymousShapeDiverged,
     LocalClassInLambda,
+    // v0.2 cross-classfile synthetic members (spec §7.5; ADR 0022 §10).
+    AccessorKept,
+    EnumSwitchKept,
+    AccessorUnresolved,
+    EnumSwitchUnresolved,
 }
 
 impl DiagCode {
@@ -248,6 +253,10 @@ impl DiagCode {
             DiagCode::LocalAnonEscaped => "LocalAnonEscaped",
             DiagCode::AnonymousShapeDiverged => "AnonymousShapeDiverged",
             DiagCode::LocalClassInLambda => "LocalClassInLambda",
+            DiagCode::AccessorKept => "AccessorKept",
+            DiagCode::EnumSwitchKept => "EnumSwitchKept",
+            DiagCode::AccessorUnresolved => "AccessorUnresolved",
+            DiagCode::EnumSwitchUnresolved => "EnumSwitchUnresolved",
         }
     }
 
@@ -272,6 +281,8 @@ impl DiagCode {
                 | DiagCode::InternalPanic
                 | DiagCode::LocalClassUnhosted
                 | DiagCode::StandaloneIllegal
+                | DiagCode::AccessorUnresolved
+                | DiagCode::EnumSwitchUnresolved
         )
     }
 
@@ -287,6 +298,8 @@ impl DiagCode {
                 | DiagCode::LocalAnonEscaped
                 | DiagCode::AnonymousShapeDiverged
                 | DiagCode::LocalClassInLambda
+                | DiagCode::AccessorKept
+                | DiagCode::EnumSwitchKept
         )
     }
 
@@ -301,6 +314,8 @@ impl DiagCode {
             | DiagCode::StructDispatchUnsound
             | DiagCode::NestUnresolved
             | DiagCode::Unrepresentable
+            | DiagCode::AccessorUnresolved
+            | DiagCode::EnumSwitchUnresolved
             | DiagCode::EmitFailed => 4,
             DiagCode::CtorUnrepresentable => 5,
             DiagCode::UnsupportedVersion
@@ -1136,7 +1151,7 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
                     let keys = case
                         .keys
                         .iter()
-                        .map(|key| key.to_string())
+                        .map(|key| key.source_text())
                         .collect::<Vec<_>>()
                         .join(", ");
                     let _ = writeln!(out, "{child_indent}case {keys}:");
@@ -1759,7 +1774,7 @@ mod tests {
                 Stmt::Switch {
                     selector: one,
                     cases: vec![crate::ir::body::SwitchCase {
-                        keys: vec![0],
+                        keys: vec![crate::ir::body::SwitchKey::Int(0)],
                         body: vec![Stmt::Empty],
                         falls_through: false,
                         is_default: false,

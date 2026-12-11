@@ -2304,7 +2304,9 @@ mod tests {
             lifted.ctor_head.as_ref(),
         )
         .expect("convert");
-        let _ = passes::pipeline(&mut body, class, None);
+        let plan = crate::model::UnitPlan::single(&class.this_class);
+        let mut synth = crate::model::SyntheticPlan::new();
+        passes::pipeline(&mut body, class, None, &plan, &mut synth).expect("pipeline");
         crate::types::coarse(&mut body, &method.desc, &Budget::default());
         crate::types::fine(&mut body, &method.desc, class);
         (lifted, structured, body)

@@ -5,7 +5,10 @@ pub(crate) mod constant;
 pub(crate) mod ctx;
 pub(crate) mod descriptor;
 pub(crate) mod nest_plan;
+pub(crate) mod shapes;
 pub(crate) mod signature;
+pub(crate) mod synthetic;
+pub(crate) mod unit_plan;
 
 use std::sync::Arc;
 
@@ -19,6 +22,12 @@ pub(crate) use descriptor::{
 };
 pub(crate) use nest_plan::{is_local_like, nest_plan, type_has_local_like, NestLevel, NestPlan};
 pub(crate) use signature::SignatureRef;
+#[allow(unused_imports)]
+pub(crate) use synthetic::{
+    AccessorDisposition, AccessorShape, MemberKey, MethodDecision, SyntheticFamily, SyntheticPlan,
+};
+#[allow(unused_imports)]
+pub(crate) use unit_plan::{Placement, UnitPlan};
 
 bitflags! {
     /// Union of class, field, inner-class and method flags. The same bit means

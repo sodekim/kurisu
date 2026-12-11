@@ -264,7 +264,10 @@ fn hoist_constructor_dispatcher(body: &mut crate::ir::body::Body) {
         }) {
             return;
         }
-        let Some(case) = cases.iter_mut().find(|case| case.keys.contains(&initial)) else {
+        let Some(case) = cases
+            .iter_mut()
+            .find(|case| case.keys.contains(&crate::ir::SwitchKey::Int(initial)))
+        else {
             return;
         };
         let split = case
@@ -1307,6 +1310,7 @@ mod tests {
             body: Some(body),
             elided_params: 0,
             enum_header: false,
+            accessor_marker: false,
             stub,
         }
     }

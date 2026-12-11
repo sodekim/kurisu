@@ -19,7 +19,6 @@ use crate::ir::cfg::Cfg;
 use crate::ir::value::{
     CtorHead, CtorTarget, EffectMask, InvokeKind, LocalId, ValueArena, ValueOp,
 };
-use std::collections::BTreeMap;
 
 use crate::model::{nest_plan, ClassFile, ClassRef, Constant, MethodInfo, NestPlan, TypeRef};
 
@@ -35,8 +34,8 @@ pub(crate) fn lower(
     values: &mut ValueArena,
     ctor_head: &mut Option<CtorHead>,
     plan: &NestPlan,
-    accessors: &BTreeMap<(String, String), AccessorShape>,
     allow_local: bool,
+    synth: &mut crate::model::SyntheticPlan,
 ) -> Result<(), DiagError> {
     let is_ctor = &*method.name == "<init>";
     if plan.restored {
@@ -79,7 +78,7 @@ pub(crate) fn lower(
     }
     for id in 0..values.values.len() {
         reject_unresolved_refs(class, values, id, plan, allow_local)?;
-        rewrite_accessor_invoke(class, values, id, plan, accessors)?;
+        rewrite_accessor_invoke(class, values, id, plan, synth)?;
     }
 
     let extra: Vec<_> = ctor_head
@@ -310,22 +309,13 @@ fn rewrite_accessor_invoke(
     values: &mut ValueArena,
     id: usize,
     plan: &NestPlan,
-    accessors: &BTreeMap<(String, String), AccessorShape>,
+    synth: &mut crate::model::SyntheticPlan,
 ) -> Result<(), DiagError> {
-    if let ValueOp::Invoke { owner, name, .. } = &values.values[id].op {
+    // `access$NNN` call sites are not decided here: `accessors` owns the
+    // inline / keep / refuse ladder (ADR 0022 §3/§4).
+    if let ValueOp::Invoke { name, .. } = &values.values[id].op {
         if name.starts_with("access$") {
-            if owner != &class.this_class {
-                return Err(DiagError::new(
-                    Stage::Nest,
-                    DiagCode::NestUnresolved,
-                    format!(
-                        "accessor {name} is defined outside this unit ({})",
-                        owner.source_name()
-                    ),
-                )
-                .at_bci(values.values[id].bci));
-            }
-            return inline_accessor(values, id, accessors);
+            return Ok(());
         }
     }
     let (owner, desc, args_len) = match &values.values[id].op {
@@ -386,24 +376,15 @@ fn rewrite_accessor_invoke(
         let last_arg = value.args.last().copied();
         (last, last_arg)
     };
-    if !marker_matches(&last, &owner) {
-        if marker_like(&last) && !in_unit(plan, &owner) {
-            return Err(DiagError::new(
-                Stage::Nest,
-                DiagCode::Unrepresentable,
-                format!(
-                    "new {} targets an unresolved accessor constructor",
-                    owner.source_name()
-                ),
-            ));
-        }
-        return Ok(());
-    }
     let Some(last_arg) = last_arg else {
         return Ok(());
     };
+    if !marker_like(&last) {
+        return Ok(());
+    }
+    let own_nest = in_unit(plan, &owner) || owner == class.this_class;
     if !is_null(values, last_arg) {
-        if !in_unit(plan, &owner) {
+        if !own_nest {
             return Err(DiagError::new(
                 Stage::Nest,
                 DiagCode::Unrepresentable,
@@ -415,11 +396,20 @@ fn rewrite_accessor_invoke(
         }
         return Ok(());
     }
-    let value = &mut values.values[id];
-    if let ValueOp::Invoke { desc, .. } = &mut value.op {
-        desc.params.pop();
+    // The constructor belongs to the caller's own nest: the source form uses
+    // the private constructor directly, so the marker goes away (ADR 0015 §7).
+    if own_nest && marker_matches(&last, &owner) {
+        let value = &mut values.values[id];
+        if let ValueOp::Invoke { desc, .. } = &mut value.op {
+            desc.params.pop();
+        }
+        value.args.pop();
+        return Ok(());
     }
-    value.args.pop();
+    // A caller in another output unit cannot name the marker type, but it can
+    // still call the constructor if the marker is spelled `Object` and the
+    // argument is `null` (ADR 0015 §7). The plan keeps that constructor.
+    synth.keep_ctor(crate::model::MemberKey::new(&owner, "<init>", &desc));
     Ok(())
 }
 
@@ -429,214 +419,10 @@ fn is_null(values: &ValueArena, id: crate::ir::value::ValueId) -> bool {
         .is_some_and(|value| matches!(value.op, ValueOp::Const(Constant::Null)))
 }
 
-/// The single effectful node of a synthetic `access$NNN` body, expressed as
-/// formal-parameter slots. `drive` builds these with a throw-away lift; `nest`
-/// maps the slots onto the call-site arguments.
-#[derive(Clone, Debug)]
-pub(crate) enum AccessorShape {
-    FieldGet {
-        owner: ClassRef,
-        name: std::sync::Arc<str>,
-        desc: TypeRef,
-        is_static: bool,
-        slots: Vec<u16>,
-    },
-    FieldPut {
-        owner: ClassRef,
-        name: std::sync::Arc<str>,
-        desc: TypeRef,
-        is_static: bool,
-        slots: Vec<u16>,
-    },
-    Invoke {
-        kind: InvokeKind,
-        owner: ClassRef,
-        name: std::sync::Arc<str>,
-        desc: crate::model::MethodDescriptor,
-        slots: Vec<u16>,
-    },
-}
-
-pub(crate) fn accessor_shape(values: &ValueArena) -> Option<AccessorShape> {
-    let mut target = None;
-    for value in &values.values {
-        match value.op {
-            ValueOp::LocalGet(_) => {}
-            ValueOp::FieldGet { .. } | ValueOp::FieldPut { .. } => {
-                if target.is_some() {
-                    // The body must be exactly one access; anything else is
-                    // not a resolvable accessor.
-                    return None;
-                }
-                target = Some(value);
-            }
-            ValueOp::Invoke {
-                kind: InvokeKind::Dynamic { .. },
-                ..
-            } => return None,
-            ValueOp::Invoke { .. } => {
-                if target.is_some() {
-                    return None;
-                }
-                target = Some(value);
-            }
-            _ => return None,
-        }
-    }
-    let value = target?;
-    let slots: Vec<u16> = value
-        .args
-        .iter()
-        .map(|arg| match values.get(*arg).map(|value| &value.op) {
-            Some(ValueOp::LocalGet(LocalId { slot, version: 0 })) => Some(*slot),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    match &value.op {
-        ValueOp::FieldGet {
-            owner,
-            name,
-            desc,
-            is_static,
-        } => Some(AccessorShape::FieldGet {
-            owner: owner.clone(),
-            name: name.clone(),
-            desc: desc.clone(),
-            is_static: *is_static,
-            slots,
-        }),
-        ValueOp::FieldPut {
-            owner,
-            name,
-            desc,
-            is_static,
-        } => Some(AccessorShape::FieldPut {
-            owner: owner.clone(),
-            name: name.clone(),
-            desc: desc.clone(),
-            is_static: *is_static,
-            slots,
-        }),
-        ValueOp::Invoke {
-            kind,
-            owner,
-            name,
-            desc,
-        } => Some(AccessorShape::Invoke {
-            kind: kind.clone(),
-            owner: owner.clone(),
-            name: name.clone(),
-            desc: desc.clone(),
-            slots,
-        }),
-        _ => None,
-    }
-}
-
-fn inline_accessor(
-    values: &mut ValueArena,
-    id: usize,
-    accessors: &BTreeMap<(String, String), AccessorShape>,
-) -> Result<(), DiagError> {
-    let (name, desc, args, bci, uses) = match &values.values[id].op {
-        ValueOp::Invoke { name, desc, .. } => (
-            name.clone(),
-            desc.to_string(),
-            values.values[id].args.clone(),
-            values.values[id].bci,
-            values.uses.get(id).copied().unwrap_or(0),
-        ),
-        _ => return Ok(()),
-    };
-    let Some(shape) = accessors.get(&(name.to_string(), desc)) else {
-        return Err(DiagError::new(
-            Stage::Nest,
-            DiagCode::NestUnresolved,
-            format!("accessor {name} is not defined in this unit"),
-        )
-        .at_bci(bci));
-    };
-    let mapped = |slots: &[u16]| -> Result<Vec<crate::ir::value::ValueId>, DiagError> {
-        slots
-            .iter()
-            .map(|slot| {
-                args.get(usize::from(*slot)).copied().ok_or_else(|| {
-                    DiagError::new(
-                        Stage::Nest,
-                        DiagCode::NestUnresolved,
-                        format!("accessor {name} reads a parameter the call site does not pass"),
-                    )
-                    .at_bci(bci)
-                })
-            })
-            .collect()
-    };
-    let value = &mut values.values[id];
-    match shape {
-        AccessorShape::FieldGet {
-            owner,
-            name,
-            desc,
-            is_static,
-            slots,
-        } => {
-            value.op = ValueOp::FieldGet {
-                owner: owner.clone(),
-                name: name.clone(),
-                desc: desc.clone(),
-                is_static: *is_static,
-            };
-            value.args = mapped(slots)?.into();
-            value.effects = EffectMask::READS | EffectMask::MAY_THROW;
-        }
-        AccessorShape::Invoke {
-            kind,
-            owner,
-            name,
-            desc,
-            slots,
-        } => {
-            value.op = ValueOp::Invoke {
-                kind: kind.clone(),
-                owner: owner.clone(),
-                name: name.clone(),
-                desc: desc.clone(),
-            };
-            value.args = mapped(slots)?.into();
-            value.effects = EffectMask::CALLS;
-        }
-        AccessorShape::FieldPut {
-            owner,
-            name,
-            desc,
-            is_static,
-            slots,
-        } => {
-            if uses > 0 {
-                return Err(DiagError::new(
-                    Stage::Nest,
-                    DiagCode::NestUnresolved,
-                    format!("accessor {name} writes a field and is used as a value"),
-                )
-                .at_bci(bci));
-            }
-            value.op = ValueOp::FieldPut {
-                owner: owner.clone(),
-                name: name.clone(),
-                desc: desc.clone(),
-                is_static: *is_static,
-            };
-            value.args = mapped(slots)?.into();
-            value.effects = EffectMask::WRITES | EffectMask::MAY_THROW;
-        }
-    }
-    Ok(())
-}
-
 /// Body-level reference rules: `$SwitchMap$...` holders and local/anonymous
 /// classes stay outside the unit, so the method cannot be expressed.
 fn reject_unresolved_refs(
-    class: &ClassFile,
+    _class: &ClassFile,
     values: &ValueArena,
     id: usize,
     _plan: &NestPlan,
@@ -658,8 +444,10 @@ fn reject_unresolved_refs(
         | ValueOp::FieldPut {
             owner, name, desc, ..
         } => {
-            if name.starts_with("$SwitchMap$") && owner != &class.this_class {
-                return Err(reject("an enum switch map"));
+            // `$SwitchMap$…` references are `enum_switch`'s job: restore,
+            // keep, or refuse the method (ADR 0022 §5/§6).
+            if name.starts_with("$SwitchMap$") {
+                return Ok(());
             }
             if crate::model::is_local_like(owner) && !allow_local {
                 return Err(reject(&format!(
@@ -860,50 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn accessor_field_get_inlines_into_the_call_site() {
-        let mut arena = arena(vec![value(
-            ValueOp::LocalGet(LocalId::new(0, 0)),
-            &[],
-            TypeRef::object(),
-            0,
-        )]);
-        let field = arena.push(value(
-            ValueOp::FieldGet {
-                owner: ClassRef::new("demo/Outer"),
-                name: Arc::from("x"),
-                desc: TypeRef::int(),
-                is_static: false,
-            },
-            &[ValueId(0)],
-            TypeRef::int(),
-            2,
-        ));
-        let shape = accessor_shape(&arena).expect("shape");
-        let call = arena.push(value(
-            ValueOp::Invoke {
-                kind: InvokeKind::Static,
-                owner: ClassRef::new("demo/Outer"),
-                name: Arc::from("access$000"),
-                desc: MethodDescriptor::parse("(Ldemo/Outer;)I").expect("descriptor"),
-            },
-            &[field],
-            TypeRef::int(),
-            4,
-        ));
-        let mut accessors = BTreeMap::new();
-        accessors.insert(
-            ("access$000".to_string(), "(Ldemo/Outer;)I".to_string()),
-            shape,
-        );
-        inline_accessor(&mut arena, call.0 as usize, &accessors).expect("inline");
-        assert!(matches!(
-            arena.values[call.0 as usize].op,
-            ValueOp::FieldGet { ref name, .. } if &**name == "x"
-        ));
-        assert_eq!(&arena.values[call.0 as usize].args[..], &[field]);
-    }
-
-    #[test]
     fn new_call_site_trims_the_accessor_marker_and_null() {
         let mut arena = arena(vec![
             value(
@@ -926,12 +670,13 @@ mod tests {
             TypeRef::object(),
             3,
         ));
+        let mut synth = crate::model::SyntheticPlan::new();
         rewrite_accessor_invoke(
             &class_file(),
             &mut arena,
             call.0 as usize,
             &NestPlan::default(),
-            &BTreeMap::new(),
+            &mut synth,
         )
         .expect("trim");
         let ValueOp::Invoke { desc, .. } = &arena.values[call.0 as usize].op else {
@@ -979,12 +724,13 @@ mod tests {
             TypeRef::object(),
             3,
         ));
+        let mut synth = crate::model::SyntheticPlan::new();
         rewrite_accessor_invoke(
             &class_file(),
             &mut arena,
             call.0 as usize,
             &plan,
-            &BTreeMap::new(),
+            &mut synth,
         )
         .expect("drop enclosing arg");
         let ValueOp::Invoke { desc, .. } = &arena.values[call.0 as usize].op else {
@@ -995,30 +741,6 @@ mod tests {
             &arena.values[call.0 as usize].args[..],
             &[ValueId(0), ValueId(2)]
         );
-    }
-
-    #[test]
-    fn accessor_without_a_unit_definition_is_nest_unresolved() {
-        let mut arena = arena(vec![value(
-            ValueOp::LocalGet(LocalId::new(0, 0)),
-            &[],
-            TypeRef::object(),
-            0,
-        )]);
-        let call = arena.push(value(
-            ValueOp::Invoke {
-                kind: InvokeKind::Static,
-                owner: ClassRef::new("demo/Outer"),
-                name: Arc::from("access$000"),
-                desc: MethodDescriptor::parse("(Ldemo/Outer;)I").expect("descriptor"),
-            },
-            &[ValueId(0)],
-            TypeRef::int(),
-            2,
-        ));
-        let error = inline_accessor(&mut arena, call.0 as usize, &BTreeMap::new())
-            .expect_err("must reject");
-        assert_eq!(error.code, DiagCode::NestUnresolved);
     }
 
     #[test]
@@ -1043,12 +765,10 @@ mod tests {
                 1,
             ),
         ]);
-        assert_eq!(
-            reject_unresolved_refs(&class_file(), &arena, 0, &plan, false)
-                .expect_err("switch map")
-                .code,
-            DiagCode::NestUnresolved
-        );
+        // A `$SwitchMap$…` reference is legal now: `enum_switch` decides
+        // whether it is restored, kept or refused (ADR 0022 §5).
+        reject_unresolved_refs(&class_file(), &arena, 0, &plan, false)
+            .expect("a switch map reference is not a nest rejection");
         assert_eq!(
             reject_unresolved_refs(&class_file(), &arena, 1, &plan, false)
                 .expect_err("local")

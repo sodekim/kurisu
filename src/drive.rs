@@ -19,7 +19,9 @@ use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::value::ValueArena;
 use crate::lambda;
 use crate::lift;
-use crate::model::{ClassFile, Ctx, MethodHandleRef, MethodInfo, NestPlan};
+use crate::model::{
+    ClassFile, Ctx, MethodHandleRef, MethodInfo, NestPlan, SyntheticPlan, UnitPlan,
+};
 use crate::nest;
 use crate::passes;
 use crate::structure;
@@ -187,8 +189,9 @@ pub(crate) fn decompile_methods(
     view: &PoolView,
     nest: &NestPlan,
     allow_local: bool,
+    unit: &UnitPlan,
+    synth: &mut SyntheticPlan,
 ) -> Result<MethodOutcome, DiagError> {
-    let accessors = collect_accessors(class, &opts.budget);
     let count = class.methods.len();
     let mut bodies: Vec<Option<Body>> = vec![None; count];
     let mut stubs: Vec<Option<DiagCode>> = vec![None; count];
@@ -204,18 +207,7 @@ pub(crate) fn decompile_methods(
     let dump_after = opts.dump.and_then(|request| request.after);
 
     for (index, method) in class.methods.iter().enumerate() {
-        if &*method.name == "$deserializeLambda$" {
-            collected.push((
-                index,
-                DiagError::new(
-                    Stage::Pass,
-                    DiagCode::SugarDiverged,
-                    "serialization support method $deserializeLambda$ is dropped",
-                )
-                .for_method(index),
-            ));
-        }
-        if method.code.is_none() || is_dropped_synthetic(method) {
+        if method.code.is_none() || crate::model::synthetic::body_unused(method) {
             continue;
         }
         match lift::lift(class, method, &opts.budget) {
@@ -235,8 +227,8 @@ pub(crate) fn decompile_methods(
                     &mut lifted.values,
                     &mut lifted.ctor_head,
                     nest,
-                    &accessors,
                     allow_local,
+                    synth,
                 ) {
                     if error.code == DiagCode::CtorUnrepresentable {
                         return Err(error);
@@ -306,6 +298,8 @@ pub(crate) fn decompile_methods(
                     budget: &opts.budget,
                     depth: 0,
                     allow_local,
+                    unit,
+                    synth: &mut *synth,
                 };
                 if let Err(error) =
                     lambda::lower(&mut values, class, &opts.budget, 0, &mut decompiler)
@@ -344,7 +338,29 @@ pub(crate) fn decompile_methods(
                             &mut collected,
                         );
                         let (report, pass_diags, after_body) =
-                            passes::pipeline(&mut body, view, dump_after);
+                            match passes::pipeline(&mut body, view, dump_after, unit, synth) {
+                                Ok(outcome) => outcome,
+                                Err(error) => {
+                                    stub_method(
+                                        view,
+                                        method,
+                                        index,
+                                        error.stage,
+                                        error.code,
+                                        error.bci,
+                                        error.message,
+                                        lifted.ctor_head.as_ref(),
+                                        &values,
+                                        &lifted.types,
+                                        &lifted.vars,
+                                        &mut bodies,
+                                        &mut stubs,
+                                        &mut stats,
+                                        &mut collected,
+                                    )?;
+                                    continue;
+                                }
+                            };
                         merge_passes(&mut pass_report, &report);
                         collect_stage_diags(index, pass_diags, &mut collected);
                         collect_stage_diags(
@@ -464,18 +480,30 @@ pub(crate) fn decompile_class(
 ) -> Result<Output, DiagError> {
     let view = PoolView::new(class, pool);
     let nest = nest::plan(class);
-    let outcome = decompile_methods(class, opts, &view, &nest, false)?;
-    let mut unit = emit::prepare(class, &nest, &outcome.bodies)?;
+    let plan = UnitPlan::single(&class.this_class);
+    let mut synth = SyntheticPlan::new();
+    let outcome = decompile_methods(class, opts, &view, &nest, false, &plan, &mut synth)?;
+    let prepared = emit::prepare(class, &nest, &synth, &outcome.bodies)?;
+    let mut unit = prepared.unit;
     emit::apply_stubs(&mut unit, class, &outcome.stubs);
     inits::fold(&mut unit)?;
     let MethodOutcome {
         bodies: _,
-        stubs,
+        mut stubs,
         stats,
         irs,
         mut collected,
         passes,
     } = outcome;
+    for (index, diag) in prepared
+        .rejected
+        .get(&class.this_class)
+        .cloned()
+        .unwrap_or_default()
+    {
+        stubs[index] = Some(diag.code);
+        collected.push((index, diag.for_method(index)));
+    }
 
     let artifact = match opts.dump {
         Some(request) => Artifact::Dump {
@@ -571,16 +599,6 @@ fn stub_method(
     Ok(())
 }
 
-fn is_dropped_synthetic(method: &MethodInfo) -> bool {
-    if method.flags.contains(crate::model::AccessFlags::SYNTHETIC)
-        || method.flags.contains(crate::model::AccessFlags::BRIDGE)
-    {
-        return true;
-    }
-    let name = &*method.name;
-    name.starts_with("access$") || name.starts_with("lambda$") || name == "$deserializeLambda$"
-}
-
 fn is_enum_class(ctx: &dyn Ctx) -> bool {
     ctx.super_class(ctx.this_class())
         .is_some_and(|super_| super_.as_str() == "java/lang/Enum")
@@ -622,6 +640,8 @@ struct LambdaBodies<'a> {
     budget: &'a Budget,
     depth: usize,
     allow_local: bool,
+    unit: &'a UnitPlan,
+    synth: &'a mut SyntheticPlan,
 }
 
 impl lambda::MethodDecompiler for LambdaBodies<'_> {
@@ -633,10 +653,13 @@ impl lambda::MethodDecompiler for LambdaBodies<'_> {
             target,
             self.depth.saturating_add(1),
             self.allow_local,
+            self.unit,
+            self.synth,
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decompile_lambda_body(
     class: &ClassFile,
     ctx: &dyn Ctx,
@@ -644,6 +667,8 @@ fn decompile_lambda_body(
     target: &MethodHandleRef,
     depth: usize,
     allow_local: bool,
+    unit: &UnitPlan,
+    synth: &mut SyntheticPlan,
 ) -> Result<Body, DiagError> {
     let method = class
         .methods
@@ -657,7 +682,6 @@ fn decompile_lambda_body(
             )
         })?;
     let nest = nest::plan(class);
-    let accessors = collect_accessors(class, budget);
     let mut lifted = lift::lift(class, method, budget).map_err(|error| {
         DiagError::new(Stage::Lift, error.code, error.message).at_optional(error.bci)
     })?;
@@ -669,8 +693,8 @@ fn decompile_lambda_body(
         &mut lifted.values,
         &mut lifted.ctor_head,
         &nest,
-        &accessors,
         allow_local,
+        synth,
     )?;
     let extra_uses: &[crate::ir::value::ValueId] = lifted
         .ctor_head
@@ -687,6 +711,8 @@ fn decompile_lambda_body(
         budget,
         depth,
         allow_local,
+        unit,
+        synth,
     };
     lambda::lower(&mut values, class, budget, depth, &mut decompiler)?;
     let mut body = convert::convert(
@@ -698,7 +724,7 @@ fn decompile_lambda_body(
         lifted.ctor_head.as_ref(),
     )?;
     let _ = types::coarse(&mut body, &method.desc, budget);
-    let _ = passes::pipeline(&mut body, ctx, None);
+    passes::pipeline(&mut body, ctx, None, unit, synth)?;
     let _ = types::fine(&mut body, &method.desc, ctx);
     Ok(body)
 }
@@ -724,26 +750,6 @@ fn merge_passes(target: &mut PassReport, source: &PassReport) {
             }
         }
     }
-}
-
-fn collect_accessors(
-    class: &ClassFile,
-    budget: &Budget,
-) -> std::collections::BTreeMap<(String, String), nest::AccessorShape> {
-    use std::collections::BTreeMap;
-    let mut accessors = BTreeMap::new();
-    for method in &class.methods {
-        if !method.name.starts_with("access$") || method.code.is_none() {
-            continue;
-        }
-        let Ok(lifted) = lift::lift(class, method, budget) else {
-            continue;
-        };
-        if let Some(shape) = nest::accessor_shape(&lifted.values) {
-            accessors.insert((method.name.to_string(), method.desc.to_string()), shape);
-        }
-    }
-    accessors
 }
 
 pub(crate) fn build_report(
