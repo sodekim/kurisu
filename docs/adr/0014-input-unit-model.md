@@ -48,6 +48,8 @@ v0.1 的输入是「恰好一个 classfile 路径」：`src/main.rs` 直接 `fs:
 
 > 空单元的判定以 [ADR 0017](./0017-multi-class-error-isolation.md) §2 为准：`major != 52` 的条目算**候选类**，全部版本不符走批次 6，不算空单元；只有结构过滤后没有任何候选类（空目录、只有 `module-info`/`package-info`/multi-release 条目）才是空单元（3）。
 
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §1）**：`SwitchMapHolder` 留在索引里但不是候选类；只有 holder 的单元也算空单元（3），单类输入是 holder 时沿用 v0.1 的 `EmitFailed`（5）。
+
 ### 4 输入识别按内容
 
 位置参数先做文件系统判断（`is_dir()` → 目录形态）；普通文件读头部 `CAFEBABE` → classfile，读尾部 EOCD 找 ZIP 签名 → jar/zip（改名的 jar、带前置头的自解压 jar 都能认）；都不匹配即输入错误（3）。扩展名只用于报错文案。v0.2 **不加** `--as class|dir|jar`：内容嗅探已覆盖 class/jar 的全部合法形态，识别不出就是输入错误；等真出现反例再开逃生口。
@@ -81,6 +83,8 @@ v0.1 的输入是「恰好一个 classfile 路径」：`src/main.rs` 直接 `fs:
 ### 9 枚举与根选择分家
 
 输入单元只给出：有哪些类（确定顺序）、每个类的字节怎么取、哪些条目被跳过及原因。谁是输出根由输出阶段从类元数据（`InnerClasses`/`EnclosingMethod`）推导，归 #47。推论：「单元里的类数」≠「写出的 root 数」≠「折叠的嵌套数」，报告要分开计（措辞归 #49）。这也给 #44 的约束留了正确位置：宿主必须与内层同单元，是输出阶段对单元名字集合做的校验，不是输入阶段的过滤。
+
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §1）**：根选择多一类非根类 `SwitchMapHolder`；它不属于「跳过条目」，不参与同名判定以外的任何输入层规则。
 
 ### 10 缺失宿主：跳过并报错，绝不合成壳
 

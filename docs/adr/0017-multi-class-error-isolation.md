@@ -91,6 +91,8 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 | `placeholders` | 写出源码中的方法占位体数量 |
 | `degraded` | 以 degraded 形态写出的候选类数，按类去重；含独立回退、保留合成捕获成员、`CaptureDiverged` 等 warn 档，不含方法占位 |
 
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §10）**：`degraded` 也含 `AccessorKept`（保留访问器调用 + `$access$NNN` helper）与 `EnumSwitchKept`（保留 int switch + 自类 map 字段）；`skipped` 不含 `SwitchMapHolder`（它是索引内的非根类，不参与任何汇总栏）。
+
 - 每个候选类最终要么有输出、要么在 `failed` 里；`candidates - failed` 是有输出的候选类数。`files` 通常小于它，因为成员/局部/匿名类会折叠进宿主文件。
 - `failed` 包含写失败：一个类的源码已经生成但文件没写成功，仍然「没有任何输出」。
 - `degraded` 只统计**已写出**的类；源码生成后写失败的类不重复计入 degraded。

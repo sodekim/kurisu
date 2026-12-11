@@ -191,6 +191,8 @@ lambda / 方法引用   （识别成功，首选）
 - `FLAG_BRIDGES` 非空 → 先按第 6 节的相容性判定：bridge `MethodType` 与 `instantiatedMethodType` 形状相容（仅是擦除差异）就忽略，lambda 会重新推断桥接；不相容才落到第 2 档。javac 8 实测从不产出该位。
 - `$deserializeLambda$`：`ACC_SYNTHETIC`，`prepare` 现有过滤即可丢弃。丢弃不影响编译与运行，只破坏序列化往返 → 记一条 `SugarDiverged` warn。
 
+> **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §8）**：丢弃是重编译的**必要条件**——源码手写同名方法会与 javac 合成的方法硬冲突，javac 会按可序列化 lambda 重新生成；warn 的理由改为「既有序列化流不可往返」，档位不变。
+
 ### 10 合成方法的去留
 
 | 合成方法 | 处理 |

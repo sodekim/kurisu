@@ -159,6 +159,8 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - 一个阈值一个码（ADR 0005 先例），T2 直方图才能按 reason 分开数。
 - 单元自有的解析失败不新增码：沿用 `InvalidClassfile` 的逐类诊断。
 - 变换因缺类拒绝的方法级 error 归 #48（如 `$SwitchMap`/`access$` 的 `Sibling...` 码），本 ADR 只保证调用方能拿到 `Absent`/`Failed`/`Unavailable` 原因。
+
+  > **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md) §10）**：这两个码定名为 `AccessorUnresolved` 与 `EnumSwitchUnresolved`（error/4），另加 `AccessorKept`/`EnumSwitchKept`（warn/0）；跨类方法体只经 `method_code` 取 `CodeView` 匹配，不把外部方法 lift 成 IR。
 - 批次退出码、stderr 聚合、`DuplicateClass`/`MissingHost`/`UnsupportedVersion` 的最终命名归 #49；#49 不得重命名上述 6 码。
 - 诊断渲染：pool 只记录 `PoolReport`（失败名字、预算命中、计数），由驱动在输出单元结束时按 `(code, name)` 排序渲染；`HashMap` 迭代顺序不得进入 stderr 或 golden。
 

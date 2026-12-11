@@ -123,7 +123,7 @@ _Avoid_: 闭包体、函数体
 _Avoid_: 方法指针、lambda 简写
 
 **合成方法**:
-编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 在**局部类内联**时按访问关系内联或按引用点保留定义，不再一律丢弃（[ADR 0015](docs/adr/0015-output-unit-local-anon.md)）。
+编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`、`$closeResource`）；是否声明由**合成成员计划**与引用闭包决定：`access$...` 走**访问器内联**或**访问器保留**，`$deserializeLambda$` 丢弃后由 javac 重新生成，`$closeResource` 按普通方法处理（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
 _Avoid_: 编译器方法、隐藏方法
 
 ### 嵌套类与合成成员
@@ -147,6 +147,14 @@ _Avoid_: this$0 字段、外部引用
 **访问器构造器 (Accessor Constructor)**:
 javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；**局部类内联**时丢弃，**独立回退类**按引用点保留并把 marker 类型改写为 `Object`，调用点传 `null`。
 _Avoid_: 合成构造器、桥接构造器
+
+**访问器内联 (Accessor Inlining)**:
+把 `access$NNN` 调用点按访问器体的单条成员访问改写成 `recv.field` / `recv.method(args)`；要求成员声明类与调用方在同一**输出单元**、且是真实声明（含**宿主壳**）。写访问器只在结果被丢弃时内联（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
+_Avoid_: 访问器消除、内联优化
+
+**访问器保留 (Accessor Retention)**:
+形状命中但不能**访问器内联**、且成员声明类在本次运行被写出时，保留访问器调用并配一个改名为 `$access$NNN` 的静态包级 helper（体由形状直接写成单条成员访问）；是**降级**形态，记 `AccessorKept`。原名字 `access$NNN` 在源码里不可编译，所以不能原样保留（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
+_Avoid_: 保留合成方法、访问器桩
 
 ### 局部类与匿名类
 
@@ -190,6 +198,14 @@ _Avoid_: 枚举匿名类、常量类
 把带**枚举常量匿名体**的复杂 enum 从 v0.1 的降级形态恢复成 `enum` 语法；常量体写回常量列表，`<clinit>` 里的枚举机器码被摘除，其余静态初始化保留为 `static {}`（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
 _Avoid_: enum 还原、枚举语法化
 
+**切换映射持有者 (Switch Map Holder)**:
+javac 为枚举 switch 生成的 `ACC_SYNTHETIC` 顶层类，只有 `$SwitchMap$...` 字段与 `<clinit>`，编号与匿名类/枚举常量体共用；它留在**类池**索引里但不是**候选类**、永不产出（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
+_Avoid_: SwitchMap 类、map 类
+
+**枚举 switch 还原 (Enum Switch Restoration)**:
+从**切换映射持有者**的 `<clinit>` 反推 `k → Enum.CONST`，把 `switch (map[e.ordinal()])` 改写成 `switch (e) { case CONST: ... }`；映射不全时方法级拒绝，绝不输出数组访问（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
+_Avoid_: enum switch 糖、switch map 展开
+
 ### 输入单元
 
 **输入单元 (InputUnit)**:
@@ -219,7 +235,7 @@ _Avoid_: 库类、依赖类
 _Avoid_: 失败隔离、容错
 
 **候选类 (Candidate Class)**:
-**输入单元**中通过结构过滤、进入反编译尝试的 class 条目；版本不符或头部损坏的条目也算候选，计入失败。
+**输入单元**中通过结构过滤、进入反编译尝试的 class 条目；版本不符或头部损坏的条目也算候选，计入失败。**切换映射持有者**不是候选类。
 _Avoid_: 输入类、待处理类
 
 **失败类 (Failed Class)**:
@@ -310,5 +326,5 @@ _Avoid_: 警告阈值、软限制
 _Avoid_: 绝对上限、最大限制
 
 **降级 (degraded)**:
-输出层无法表达某构造时，退到合法但语义更弱或形状更粗糙的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举、**独立回退类**、保留合成捕获成员），并记录诊断；不静默丢弃。
+输出层无法表达某构造时，退到合法但语义更弱或形状更粗糙的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举、**独立回退类**、保留合成捕获成员、**访问器保留**、kept 的 `$SwitchMap` 形态），并记录诊断；不静默丢弃。
 _Avoid_: 回退、忽略
