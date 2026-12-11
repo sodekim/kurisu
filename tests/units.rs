@@ -846,10 +846,6 @@ fn a_holder_input_is_a_unit_error_or_a_class_failure() {
     // a local/anonymous class, so `EmitFailed` and exit 5).
     let error = kurisu::decompile(&bytes).expect_err("a holder is not an output unit");
     assert_eq!(error.code, DiagCode::EmitFailed);
-    // Exit 5 is the class-level failure code for a single-class input. The
-    // binary is the only place that maps a code to the process exit status, so
-    // this asserts the code, not the number.
-    assert_eq!(error.code, DiagCode::EmitFailed);
 
     // A unit that holds nothing but the holder is an empty unit.
     let only = work.join("only-holder");
@@ -865,11 +861,26 @@ fn a_holder_input_is_a_unit_error_or_a_class_failure() {
     )
     .expect_err("a holder-only unit is an input error");
     assert_eq!(error.code, DiagCode::InvalidClassfile);
-    assert_eq!(error.code, DiagCode::InvalidClassfile);
     assert!(
         !out.exists(),
         "an input-level failure never writes an output tree"
     );
+
+    // The process exit codes are part of the contract (spec §7.5): 3 for the
+    // unit, 5 for the single class.
+    let binary = std::process::Command::new(env!("CARGO_BIN_EXE_kurisu"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&only)
+        .output()
+        .expect("run kurisu");
+    assert_eq!(binary.status.code(), Some(3), "holder-only unit");
+    assert!(binary.stdout.is_empty(), "a unit error writes no stdout");
+    let binary = std::process::Command::new(env!("CARGO_BIN_EXE_kurisu"))
+        .arg(&holder)
+        .output()
+        .expect("run kurisu");
+    assert_eq!(binary.status.code(), Some(5), "holder as a single class");
 }
 
 /// M1b handoff, ADR 0015 §7: a standalone class calling a member class's
