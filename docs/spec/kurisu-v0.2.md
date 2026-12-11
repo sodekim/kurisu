@@ -710,7 +710,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 | --- | --- |
 | 0 / 4 | 退出码；stdout 空；诊断多重集；summary（格式 + 声明时的取值）；**整树重编译**；ADR 0019 §4 三条后置断言；声明 `stdout` 时比 `B\|` 序列 |
 | 6 / 7 | 退出码；stdout 空；诊断多重集；summary；`outputs` 精确集合；**不重编译** |
-| 3 | 退出码；stdout 空；**无 summary**；诊断多重集；输出树为空或不存在；不重编译 |
+| 3 | 退出码；stdout 空；**无 summary**；诊断多重集（只有中止的那一条 `error`，不保留已收集的条目 warn；中止消息点名被跳过的条目，ADR 0017 §4）；输出树为空或不存在；不重编译 |
 | 2 | 退出码；stdout 空；**无 summary**；不重编译 |
 
 **重编译门**（契约位逐条满足，ADR 0019 §2）：

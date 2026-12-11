@@ -104,6 +104,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 ### 4 诊断聚合与顺序
 
 - **单元级诊断先于逐类诊断**（如 `UnsupportedMultiRelease`），逐类诊断按 ADR 0014 的确定顺序（类内部名字节序；同名以定位串打破平局）流式输出。
+- **exit 3 不保留已收集的条目诊断**（M4c 决定）：单元级中止是「处理前」的一行错误，进程还没进入批次输出阶段，所以 `warn[UnsupportedEntry]`/`UnsupportedMultiRelease` 这类已经收集的 warn 不打印——否则 3 会出现「warn 说完就错误退出」的半截输出，与「3 没有产物」的口径冲突。信息不丢：中止消息里点名被跳过的条目（`input contains no Java 8 classes (2 skipped: module-info.class, p/package-info.class)`），T0 的 `OnlySynthetic` 仍只锁一条 `error[InvalidClassfile]`。
 - 最后一行是批次汇总；之前是诊断行。没有单独的失败清单文件。
 - **失败按根因报一行**：宿主类级失败只报宿主自己的 error；随宿主失败的成员/局部/匿名类计入 `failed`，不再逐个打诊断。`MissingHost` 是各自独立的根因（宿主本来就不在单元里），仍每类一行。写失败只在失败的目标文件上报 `WriteFailed`；因宿主写失败而不再写的依赖类计入 `failed`，不重复报。
 - 处理顺序保证宿主先于依赖类：宿主写失败后，依赖类不再写出，也不产生独立文件。
