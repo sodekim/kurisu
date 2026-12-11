@@ -192,11 +192,14 @@ ADR 0017 §7 的码表只收了它自己引入的批次码；ADR 0015 §9 / ADR 
 | --- | --- | --- | --- | --- |
 | `LocalClassUnhosted` | ADR 0015 §9 | error | 该类无输出 | 6 |
 | `StandaloneIllegal` | ADR 0015 §9 | error | 该类无输出 | 6 |
-| `EnumConstantHostUnsupported` | ADR 0015 §9 | error | 该类无输出 | 6 |
+| `EnumConstantBodyUnsupported` | ADR 0021 §6 | error | 该类无输出 | 6 |
+| `EnumConstantBodyUnhosted` | ADR 0021 §6 | error | 该类无输出 | 6 |
 | `AccessorKept` | ADR 0022 §4 | warn | 写出（`$access$NNN` 改名片） | 0，计 degraded |
 | `EnumSwitchKept` | ADR 0022 §6 | warn | 写出（kept 的 int switch + 自类 map） | 0，计 degraded |
 | `CaptureDiverged` / `LocalAnonEscaped` / `AnonymousShapeDiverged` / `LocalClassInLambda` / `LocalClassHostFailed` | ADR 0015 §9 | warn | 写出 | 0，计 degraded（档 2 的 4 来自宿主占位） |
 | `AccessorUnresolved` / `EnumSwitchUnresolved` | ADR 0022 §4/§6 | error | 方法占位 | 4 |
+
+> **v0.2 修订（[ADR 0021](./0021-enum-constant-body.md) §6）**：本表原列 `EnumConstantHostUnsupported`（ADR 0015 §9），该码已由 ADR 0021 删除，换成 `EnumConstantBodyUnsupported` / `EnumConstantBodyUnhosted` 两行；§6 「刻意不做的构造型负例」里对它的说明按此理解。
 
 ### 8 不做
 
