@@ -1,6 +1,6 @@
 # v0.2 输出单元划分与局部/匿名类形态
 
-[#47](https://github.com/sodekim/kurisu/issues/47) 要回答的是 v0.2 最核心的算法形状：一个输出 `.java` 承载什么，局部类与匿名类内联回宿主还是独立成文，宿主方法失败时怎么回退，捕获值写成什么源码形态。v0.1 的 `Unit` 是「一个 classfile 一个根」：顶层类作输入时它自己就是 `root`，成员嵌套类输入时合成**宿主壳**，局部/匿名类输入一律类级拒绝（[ADR 0011](./0011-nested-class-synthetic-members.md) §3）。v0.2 改成跨 classfile 输入单元之后，这条拒绝路径必须拆成「有宿主则还原、无宿主/宿主不可还原则回退或失败」的**形态阶梯**。
+[#47](https://github.com/sodekim/kurisu/issues/47) 要回答的是 v0.2 最核心的算法形状：一个输出 `.java` 承载什么，局部类与匿名类内联回宿主还是独立成文，宿主方法失败时怎么回退，捕获值写成什么源码形态。v0.1 的 `Unit` 是「一个 classfile 一个根」：顶层类作输入时它自己就是 `root`，成员嵌套类输入时合成**宿主壳**，局部/匿名类输入一律类级拒绝（[ADR 0011](./0011-nested-class-synthetic-members.md) §3）。v0.2 改成跨 classfile 输入单元之后，这条拒绝路径必须拆成「有宿主则还原、无宿主/宿主不可还原则回退或失败」的**形态阶梯**。输入单元的形态、枚举与排序见 [ADR 0014](./0014-input-unit-model.md)；本文只定它之上的输出划分。
 
 本 ADR 的输入是研究票 [#44](https://github.com/sodekim/kurisu/issues/44)（[`docs/research/local-anon.md`](../research/local-anon.md)）与 [#43](https://github.com/sodekim/kurisu/issues/43)（[`docs/research/cli-layout.md`](../research/cli-layout.md)），以及 `temurin-8.0.504+1` 上的 javac 8 / `javap` 实测。本文只定形状与口径，不实现；产品代码不在本票范围。
 

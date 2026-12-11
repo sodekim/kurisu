@@ -119,7 +119,7 @@ _Avoid_: 闭包体、函数体
 _Avoid_: 方法指针、lambda 简写
 
 **合成方法**:
-编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 在**局部类内联**时按访问关系内联或按引用点保留定义，不再一律丢弃（[ADR 0014](docs/adr/0014-output-unit-local-anon.md)）。
+编译器生成、没有源码对应物的方法（`lambda$...`、`access$...`、bridge、`$deserializeLambda$`）；输出默认丢弃。`access$...` 在**局部类内联**时按访问关系内联或按引用点保留定义，不再一律丢弃（[ADR 0015](docs/adr/0015-output-unit-local-anon.md)）。
 _Avoid_: 编译器方法、隐藏方法
 
 ### 嵌套类与合成成员
