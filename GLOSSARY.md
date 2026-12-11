@@ -159,8 +159,12 @@ _Avoid_: 方法内类、内部类
 _Avoid_: 匿名内部类、无名类
 
 **宿主方法 (Host Method)**:
-**EnclosingMethod** 指向的方法/构造器，是**局部类**/**匿名类** 的词法宿主；`method_index == 0` 表示声明在初始化块或字段初始化器里，归到 `<init>`/`<clinit>`。
+**EnclosingMethod** 指向的方法/构造器，是**局部类**/**匿名类** 的词法宿主；`method_index == 0` 表示声明在初始化块或字段初始化器里，归到 `<init>`/`<clinit>`；指向 `lambda$...` 合成方法时，宿主类是 **lambda 体宿主**。
 _Avoid_: 外围方法、声明方法
+
+**lambda 体宿主 (Lambda Body Host)**:
+**宿主方法**是合成 `lambda$...` 方法的**局部类**/**匿名类**；它的词法宿主是一个 **lambda 体**，不是外层源码方法。v0.2 不内联，走**独立回退类**。
+_Avoid_: lambda 内类、闭包宿主
 
 **局部类内联 (Inline Restoration)**:
 把**局部类**/**匿名类** 的 classfile 还原成**宿主方法** body 里的声明或 `new` 表达式；要求宿主与它在同一输入单元、同包，且宿主单元能写出。
