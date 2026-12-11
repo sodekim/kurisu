@@ -13,7 +13,7 @@ public class FoldStatic {
     }
 
     static int run(int a) {
-        Runnable probe = (Runnable) new Runnable() {
+        Runnable probe = new Runnable() {
                 public void run() {
                     java.io.PrintStream t0 = System.out;
                     t0.println(new StringBuilder().append("static ").append(a + FoldStatic.base).toString());

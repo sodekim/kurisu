@@ -380,6 +380,12 @@ impl<'a> PoolView<'a> {
         self.report.diagnostics()
     }
 
+    /// The unit-scoped report a hierarchy walk records into. It is the same
+    /// report whose diagnostics end up on the class after the pipeline.
+    pub(crate) fn report(&self) -> &PoolReport {
+        &self.report
+    }
+
     fn with_meta<T>(
         &self,
         class: &ClassRef,
