@@ -1,0 +1,19 @@
+body andReturn (int, int) -> int access=static
+  seq
+    if
+      cond
+        binop logical-and  ty=boolean  bci=1
+          binop gt  ty=boolean  bci=1
+            local x0.0  ty=int  bci=0
+            const 0  ty=int  bci=1
+          binop gt  ty=boolean  bci=5
+            local x1.0  ty=int  bci=4
+            const 0  ty=int  bci=5
+      then
+        seq
+          return
+            const 1  ty=int  bci=8
+      else
+        seq
+          return
+            const 0  ty=int  bci=10

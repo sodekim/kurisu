@@ -1,0 +1,11 @@
+body <init> (java.lang.String, int, int) -> void access=private
+  seq
+    ctor-call super
+      local x1.0  ty=java.lang.String  bci=1
+      local x2.0  ty=int  bci=2
+    assign field virtual demo.EnumComplex.value : int
+      local x0.0  ty=demo.EnumComplex  bci=6
+      local x3.0  ty=int  bci=7
+    expr
+      invoke static demo.EnumComplex.bump() -> void  ty=void  bci=11
+    return

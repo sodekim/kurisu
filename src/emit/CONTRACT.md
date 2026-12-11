@@ -45,6 +45,7 @@ pub struct Unit {
 
 pub struct ClassDecl {
     pub name: ClassRef,              // 二进制名，嵌套类含 `$`
+    pub inner_name: Option<Arc<str>>, // 源码简单名；Shell 与顶层为 None
     pub flags: AccessFlags,
     pub super_: Option<ClassRef>,
     pub interfaces: Vec<ClassRef>,
@@ -78,7 +79,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 ```
 
 - `root` 是输入类；输入是成员嵌套类时 `root` 是**宿主壳**、输入类在 `inner` 里（§3.3）。`inner` 只装要输出的嵌套成员类与桩，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
-- `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`），源码名由 `emit` 的名字解析按 `Ctx::enclosing` 展开。
+- `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`）；`inner_name` 是 `InnerClasses.inner_name`，`emit` 由它打印嵌套类与构造器的源码名。宿主壳与顶层类为 `None`。
 - `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
@@ -235,6 +236,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
   - `name()` / `ordinal()` / `values()` / `valueOf()` 及其他 `Enum` 专有 API 的调用点所在方法降级为 `throw` + `Unrepresentable`；
   - 成员签名（字段/方法/接口）引用 `java.lang.Enum` 或 `Enum<...>` 时类级 `EmitFailed`；降级类自己的 `super_` 不输出，不算引用。
 - 降级后不再继承 `java.lang.Enum`，`name()`/`ordinal()`/`switch` 语义会丢；这是有意的可编译优先降级，语义由验证层记账。
+- 复杂枚举的 `$VALUES` 字段按 §3.1 规则 A 保留：`<clinit>` 仍引用它，删掉字段会让 `static {}` 指向不存在的成员。`values()`/`valueOf()` 仍丢弃，调用点按方法级 `Unrepresentable` 处理。
+- enum 构造器的 `Signature` 不含合成 `(String, int)` header（javac 只记录源码形参）；渲染时按 §5.3 打印 `elided_params` 之后的形参，复杂枚举的 header 形参回退描述符类型。
 
 ### 5.5 语句
 
@@ -251,6 +254,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
 | `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
 | `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;` |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
 | `Labeled` | `label: { ... }` 或 `label: while (...) ...` |
@@ -272,10 +276,11 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]` |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
-| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])` 用表达式形态，其余用块形态 |
+| `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])`/`Seq([Expr(e), Return(None)])` 用表达式形态，其余用块形态。`captures` 按位置替换嵌套 body 里被捕获的 `this`/形参局部；捕获表达式用外层 `TypeTable`/`VarTable` 渲染，体本身仍用嵌套 body 的表 |
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
 | `New` | 只在 `<init>` 合并中使用；单独出现 → 降级 |
 | `NewArray` | `new elem[dims...]`（见下） |
+| `ArrayInit` | `new elem[] { v0, v1, ... }`；由 `array_init` 提升的初始化列表 |
 | `Cast` | `(Type) value`；`value` 是 cast 优先级以下时加括号 |
 | `BinOp` / `UnOp` | 按优先级与结合性最小括号；不确定时多一组括号 |
 | `InstanceOf` | `value instanceof Type` |
@@ -284,9 +289,9 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 
 - `new` 合并：`Invoke { kind: Special, name: "<init>", owner: Foo, args }` 的 receiver 是 `New(Foo)` → `new Foo(args)`；构造器头只由 `Stmt::CtorCall` 渲染（§5.5），`Invoke(Special)` 不再兼职 `super`/`this`；其余 `Invoke(Special)` → `target.m(args)`。
 - 非 static 成员类的 `new`：`nest` 已把首个外部实例实参处理掉，emit 只看到普通的 `new Foo(rest)`。首实参不是 `this` 的限定形态（`Outer.this.new Inner(...)`、`o.new Inner(...)`）v0.1 不支持，方法级 `Unrepresentable`（ADR 0012 §7）。
-- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。
+- `NewArray { elem: TypeRef, dims: Vec<Expr> }`：`elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。v0.1 支持 `1 <= dims.len() <= rank`：全给定与部分给定都渲染（`new int[n][]` 是 `anewarray [I` 的正常产物，见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)）；`dims.len() == 0` 或 `> rank` 不会出现在 IR-B（`lift` 记 `UnsupportedBytecode`）。`ArrayInit { elem, values }` 只表示一维初始化列表，`emit` 渲染 `new base[] { ... }`；它由 `array_init` 从常量长度分配与连续 `0..n-1` store 提升，不属于 `lift`/`convert` 的直接输出。
 - `InstanceOf.ty` 是 `TypeRef`，支持数组；基本类型 `instanceof` 不合法 → 降级。
-- 匿名类只作为 lambda 的回退形态出现：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
+- 匿名类只作为 lambda 的第 2 档回退形态出现（`ExprKind::Lambda.anon = Some`）：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。匿名方法内是匿名类作用域：嵌套 body 的 `this` 捕获打印 `<外层类>.this`，`super.m()` / `super::m` 打印 `<外层类>.super.m()` / `<外层类>.super::m`，该限定随嵌套 lambda/方法引用继承。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md) §6。
 - **实参位置的 cast**：`Lambda` / `MethodRef` 作为 `Invoke`（含 `new` 的构造器）实参时，`emit` 一律包 `(Iface)`，`Iface` 是调用点返回类型；赋值右值、返回、三元支、字段初值不加。
 - **交集 cast**：`TypeRef::Intersection` 只用于 lambda 的 `(Runnable & Serializable)` 形态，渲染为 `(A & B) value`，只打印、不进类型格。
 

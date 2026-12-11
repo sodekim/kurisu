@@ -1,0 +1,6 @@
+body charArg (int) -> int access=static
+  seq
+    return
+      invoke static demo.TypesCasts.consumes(char) -> int  ty=int  bci=2
+        cast char  ty=int  bci=1
+          local x0.0  ty=int  bci=0

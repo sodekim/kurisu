@@ -1,0 +1,2592 @@
+//! Java 8 source rendering for the straight-line skeleton.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::diag::{DiagCode, DiagError, Stage};
+use crate::emit::name_table::NameTable;
+use crate::emit::EmitOutput;
+use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
+use crate::ir::table::{TypeTable, VarTable};
+use crate::ir::unit::{ClassDecl, FieldDecl, MethodDecl, Unit};
+use crate::ir::value::{CtorTarget, ErasedSam, LocalId, MethodRefForm};
+use crate::model::signature;
+use crate::model::Ctx;
+use crate::model::{
+    format_constant, AccessFlags, BinOpKind, ClassRef, Constant, MethodDescriptor, TypeRef,
+    UnOpKind,
+};
+
+pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {
+    let table = NameTable::new(unit);
+    let mut diags = Vec::new();
+    let mut lines = Vec::new();
+    if let Some(package) = &unit.package {
+        lines.push(format!("package {package};"));
+        lines.push(String::new());
+    }
+    render_class(&unit.root, &table, 0, &mut lines, &mut diags).map_err(|error| {
+        // `Err` is class-level: the public contract allows only `EmitFailed`
+        // and `CtorUnrepresentable`. A method-level code that escaped while
+        // rendering a class-level construct (a field initializer, a `static`
+        // block) is an emit failure, not a class-level `Unrepresentable`.
+        if error.code == DiagCode::CtorUnrepresentable || error.code == DiagCode::EmitFailed {
+            error
+        } else {
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("class rendering failed: {}", error.message),
+            )
+        }
+    })?;
+    let mut source = lines.join("\n");
+    while source.ends_with("\n\n") {
+        source.pop();
+    }
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    Ok(EmitOutput { source, diags })
+}
+
+fn render_class(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    lines: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+) -> Result<(), DiagError> {
+    if class.flags.contains(AccessFlags::MODULE) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            "module-info classes are not supported",
+        ));
+    }
+    let is_annotation = class.flags.contains(AccessFlags::ANNOTATION);
+    if is_annotation {
+        // Annotation uses are not emitted in v0.1; the annotation type keeps
+        // the empty-element-set form so the declaration itself compiles.
+        let pad = "    ".repeat(indent);
+        let mut header = format!(
+            "{pad}{}@interface {}",
+            interface_modifiers(class, indent > 0),
+            source_simple_name(class)
+        );
+        if let Some(raw) = &class.signature {
+            if let Ok(sig) = signature::parse_class(raw.as_str()) {
+                header.push_str(&signature::render_type_params(&sig.type_params));
+            }
+        }
+        header.push_str(" {");
+        lines.push(header);
+        lines.push(format!("{pad}}}"));
+        return Ok(());
+    }
+    let is_interface = class.flags.contains(AccessFlags::INTERFACE);
+    if is_interface {
+        if class
+            .methods
+            .iter()
+            .any(|method| method.info.flags.contains(AccessFlags::PRIVATE))
+        {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                "Java 9+ private interface methods are not supported",
+            ));
+        }
+        if class
+            .methods
+            .iter()
+            .any(|method| &*method.info.name == "<init>")
+        {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                "interface constructors are not legal Java",
+            ));
+        }
+        if class.static_init.is_some() {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                "interface static initializer could not be folded into field initializers",
+            ));
+        }
+    }
+    let is_enum = class.flags.contains(AccessFlags::ENUM);
+    let simple_enum = is_enum && class.methods.iter().any(|method| method.enum_header);
+    let pad = "    ".repeat(indent);
+    let mut class_params: Vec<signature::TypeParam> = Vec::new();
+    let mut type_params = String::new();
+    let mut super_text: Option<String> = None;
+    let mut interfaces_text: Vec<String> = class
+        .interfaces
+        .iter()
+        .map(|interface| table.class_name(interface))
+        .collect();
+    if let Some(raw) = &class.signature {
+        match signature::parse_class(raw.as_str()) {
+            Ok(sig)
+                if signature::validate_class(&sig, class.super_.as_ref(), &class.interfaces) =>
+            {
+                type_params = signature::render_type_params(&sig.type_params);
+                class_params = sig.type_params.clone();
+                if !is_enum {
+                    if let Some(super_) = &class.super_ {
+                        if super_.as_str() != "java/lang/Object" {
+                            super_text = Some(signature::render_type(&sig.super_));
+                        }
+                    }
+                }
+                interfaces_text = sig.interfaces.iter().map(signature::render_type).collect();
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                "class signature does not match the class descriptor; falling back",
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!("class signature is malformed ({message}); falling back"),
+            )),
+        }
+    }
+    if super_text.is_none() && !is_enum && !is_interface {
+        if let Some(super_) = &class.super_ {
+            if super_.as_str() != "java/lang/Object" {
+                super_text = Some(table.class_name(super_));
+            }
+        }
+    }
+    let mut header = String::new();
+    header.push_str(&pad);
+    if simple_enum {
+        header.push_str(&enum_modifiers(class));
+    } else if is_enum {
+        header.push_str(&downgraded_enum_modifiers(class));
+    } else if is_interface {
+        header.push_str(&interface_modifiers(class, indent > 0));
+        header.push_str("interface ");
+    } else {
+        header.push_str(&class_modifiers(class, indent > 0));
+        header.push_str("class ");
+    }
+    header.push_str(&source_simple_name(class));
+    header.push_str(&type_params);
+    if let Some(super_text) = super_text {
+        header.push_str(" extends ");
+        header.push_str(&super_text);
+    }
+    if !interfaces_text.is_empty() {
+        if is_interface {
+            header.push_str(" extends ");
+        } else {
+            header.push_str(" implements ");
+        }
+        header.push_str(&interfaces_text.join(", "));
+    }
+    header.push_str(" {");
+    lines.push(header);
+
+    let mut members: Vec<Vec<String>> = Vec::new();
+    let mut enum_constant_count = 0;
+    if simple_enum {
+        let constants: Vec<&FieldDecl> = class
+            .fields
+            .iter()
+            .filter(|field| field.info.flags.contains(AccessFlags::ENUM))
+            .collect();
+        enum_constant_count = constants.len();
+        if !constants.is_empty() {
+            let constant_pad = "    ".repeat(indent + 1);
+            let mut lines = Vec::new();
+            let last = constants.len().saturating_sub(1);
+            for (index, field) in constants.iter().enumerate() {
+                let terminator = if index == last { ";" } else { "," };
+                lines.push(format!("{constant_pad}{}{terminator}", field.info.name));
+            }
+            members.push(lines);
+        }
+    }
+    for field in &class.fields {
+        if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
+            continue;
+        }
+        let (field_lines, field_diags) =
+            render_field(field, class, table, indent + 1, &class_params)?;
+        diags.extend(field_diags);
+        members.push(field_lines);
+    }
+    if let Some(static_init) = &class.static_init {
+        let (init_lines, init_diags) =
+            render_static_init(static_init, class, table, indent + 1, None, &class_params)?;
+        diags.extend(init_diags);
+        members.push(init_lines);
+    }
+    for method in &class.methods {
+        let (method_lines, method_diags) =
+            render_method(method, class, table, indent + 1, &class_params)?;
+        diags.extend(method_diags);
+        members.push(method_lines);
+    }
+    for inner in &class.inner {
+        let mut nested = Vec::new();
+        render_class(inner, table, indent + 1, &mut nested, diags)?;
+        members.push(nested);
+    }
+    if simple_enum && enum_constant_count == 0 && !members.is_empty() {
+        // A member declaration after an empty constant list needs the
+        // separating `;` of `EnumBodyDeclarations`.
+        members.insert(0, vec![format!("{};", "    ".repeat(indent + 1))]);
+    }
+    for (index, member) in members.into_iter().enumerate() {
+        if index > 0 {
+            lines.push(String::new());
+        }
+        lines.extend(member);
+    }
+    lines.push(format!("{pad}}}"));
+    Ok(())
+}
+
+fn class_modifiers(class: &ClassDecl, nested: bool) -> String {
+    let mut parts = Vec::new();
+    if nested {
+        if class.flags.contains(AccessFlags::PUBLIC) {
+            parts.push("public");
+        } else if class.flags.contains(AccessFlags::PROTECTED) {
+            parts.push("protected");
+        } else if class.flags.contains(AccessFlags::PRIVATE) {
+            parts.push("private");
+        }
+        if class.flags.contains(AccessFlags::STATIC) {
+            parts.push("static");
+        }
+    } else if class.flags.contains(AccessFlags::PUBLIC) {
+        parts.push("public");
+    }
+    if class.flags.contains(AccessFlags::ABSTRACT) {
+        parts.push("abstract");
+    } else if class.flags.contains(AccessFlags::FINAL) {
+        parts.push("final");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    }
+}
+
+fn interface_modifiers(class: &ClassDecl, nested: bool) -> String {
+    let mut parts = Vec::new();
+    if nested {
+        if class.flags.contains(AccessFlags::PUBLIC) {
+            parts.push("public");
+        } else if class.flags.contains(AccessFlags::PROTECTED) {
+            parts.push("protected");
+        } else if class.flags.contains(AccessFlags::PRIVATE) {
+            parts.push("private");
+        }
+        if class.flags.contains(AccessFlags::STATIC) {
+            parts.push("static");
+        }
+    } else if class.flags.contains(AccessFlags::PUBLIC) {
+        parts.push("public");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    }
+}
+
+fn source_simple_name(class: &ClassDecl) -> String {
+    match &class.inner_name {
+        Some(name) => name.to_string(),
+        None => class.name.top_level_simple_name().to_string(),
+    }
+}
+
+/// `enum` replaces `final`/`abstract` in the class header.
+fn enum_modifiers(class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+    ] {
+        if class.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    parts.push("enum");
+    format!("{} ", parts.join(" "))
+}
+
+/// Complex enums are downgraded to a plain `final class`; they no longer
+/// extend `java.lang.Enum` and keep their `(String, int, ...)` constructors.
+fn downgraded_enum_modifiers(class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+    ] {
+        if class.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    parts.push("final");
+    parts.push("class");
+    format!("{} ", parts.join(" "))
+}
+
+fn render_field(
+    field: &FieldDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    class_params: &[signature::TypeParam],
+) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
+    let mut diags = Vec::new();
+    let mut mods = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+        (AccessFlags::FINAL, "final"),
+        (AccessFlags::TRANSIENT, "transient"),
+        (AccessFlags::VOLATILE, "volatile"),
+    ] {
+        if field.info.flags.contains(flag) {
+            mods.push(text);
+        }
+    }
+    let pad = "    ".repeat(indent);
+    let mut line = pad.clone();
+    if !mods.is_empty() {
+        line.push_str(&mods.join(" "));
+        line.push(' ');
+    }
+    let mut rendered = table.type_name(&field.info.desc);
+    if let Some(raw) = &field.info.signature {
+        match signature::parse_field(raw.as_str()) {
+            Ok(sig) if signature::validate_field(&sig, &field.info.desc, class_params) => {
+                rendered = signature::render_type(&sig);
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "field signature of {} does not match its descriptor; falling back",
+                    field.info.name
+                ),
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "field signature of {} is malformed ({message}); falling back",
+                    field.info.name
+                ),
+            )),
+        }
+    }
+    line.push_str(&rendered);
+    line.push(' ');
+    line.push_str(&field.info.name);
+    if let Some(init) = &field.init {
+        let expr = expr_text(
+            &init.expr,
+            &init.types,
+            None,
+            None,
+            class,
+            table,
+            &field.info.desc,
+            PREC_TERNARY,
+            &mut diags,
+            None,
+        )?;
+        line.push_str(" = ");
+        line.push_str(&init_expr(&expr, &pad));
+    }
+    line.push(';');
+    Ok((vec![line], diags))
+}
+
+fn render_static_init(
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    method_index: Option<usize>,
+    class_params: &[signature::TypeParam],
+) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
+    let mut diags = Vec::new();
+    let pad = "    ".repeat(indent);
+    // A blank `static final` field may only be assigned by its simple name in
+    // a static initializer (JLS 16); `Owner.FIELD = ...` does not compile.
+    let blank_finals: BTreeSet<&str> = class
+        .fields
+        .iter()
+        .filter(|field| {
+            field
+                .info
+                .flags
+                .contains(AccessFlags::STATIC | AccessFlags::FINAL)
+                && field.init.is_none()
+        })
+        .map(|field| &*field.info.name)
+        .collect();
+    let mut lines = vec![format!("{pad}static {{")];
+    match &body.root {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                // A `<clinit>` ends with the JVM's `return`; it has no Java
+                // statement form inside a static initializer.
+                if matches!(stmt, Stmt::Return(None)) {
+                    continue;
+                }
+                render_stmt(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    Some(&blank_finals),
+                    &mut lines,
+                    &mut diags,
+                    method_index,
+                    None,
+                    class_params,
+                )?;
+            }
+        }
+        stmt => {
+            if !matches!(stmt, Stmt::Return(None)) {
+                render_stmt(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    Some(&blank_finals),
+                    &mut lines,
+                    &mut diags,
+                    method_index,
+                    None,
+                    class_params,
+                )?;
+            }
+        }
+    }
+    lines.push(format!("{pad}}}"));
+    Ok((lines, diags))
+}
+
+fn render_method(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    class_params: &[signature::TypeParam],
+) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
+    let pad = "    ".repeat(indent);
+    let mut diags = Vec::new();
+    let (signature, signature_diags) =
+        method_signature(method, class, table, indent, class_params)?;
+    diags.extend(
+        signature_diags
+            .into_iter()
+            .map(|diag| diag.for_method(usize::from(method.id.0))),
+    );
+
+    let is_interface = class.flags.contains(AccessFlags::INTERFACE);
+    let is_abstract = method.info.flags.contains(AccessFlags::ABSTRACT)
+        || method.info.flags.contains(AccessFlags::NATIVE)
+        || (is_interface && method.body.is_none() && method.stub.is_none());
+    if is_abstract {
+        return Ok((vec![format!("{signature};")], diags));
+    }
+
+    let mut body_lines = Vec::new();
+    if let Some(code) = method.stub {
+        body_lines.extend(placeholder(&pad, method, class, table, code));
+    } else if let Some(body) = &method.body {
+        match render_body_stmts(
+            body,
+            class,
+            table,
+            indent + 1,
+            &mut body_lines,
+            &mut diags,
+            Some(usize::from(method.id.0)),
+            None,
+            class_params,
+        ) {
+            Ok(()) => {}
+            Err(error) => {
+                let code = error.code;
+                diags.push(error.for_method(usize::from(method.id.0)));
+                body_lines.clear();
+                body_lines.extend(placeholder(&pad, method, class, table, code));
+            }
+        }
+    } else {
+        let code = DiagCode::Unrepresentable;
+        diags.push(
+            DiagError::new(
+                Stage::Emit,
+                code,
+                "method has no body but is not abstract or native",
+            )
+            .for_method(usize::from(method.id.0)),
+        );
+        body_lines.extend(placeholder(&pad, method, class, table, code));
+    }
+
+    let mut lines = vec![format!("{signature} {{")];
+    lines.extend(body_lines);
+    lines.push(format!("{pad}}}"));
+    Ok((lines, diags))
+}
+
+fn method_signature(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    class_params: &[signature::TypeParam],
+) -> Result<(String, Vec<DiagError>), DiagError> {
+    let pad = "    ".repeat(indent);
+    let mut diags = Vec::new();
+    let visible = usize::from(method.elided_params);
+    // Enum constructors hide the synthesized `(String, int)` header from the
+    // source signature; complex enums keep it in the descriptor.
+    let signature_offset =
+        if class.flags.contains(AccessFlags::ENUM) && &*method.info.name == "<init>" {
+            2
+        } else {
+            0
+        };
+    let varargs = method.info.flags.contains(AccessFlags::VARARGS);
+    let name = if &*method.info.name == "<init>" {
+        source_simple_name(class)
+    } else {
+        method.info.name.to_string()
+    };
+
+    if let Some(raw) = &method.info.signature {
+        let visible_desc = visible_descriptor(&method.info.desc, signature_offset);
+        match signature::parse_method(raw.as_str()) {
+            Ok(sig) if signature::validate_method(&sig, &visible_desc, class_params) => {
+                let mut line = pad.clone();
+                line.push_str(&method_modifiers(method, class));
+                line.push_str(&signature::render_type_params(&sig.type_params));
+                // A constructor omits its return type; every other method,
+                // including a void one, must spell it. Otherwise a generic
+                // `void add(T)` signature becomes `add(T)`.
+                let constructor = &*method.info.name == "<init>";
+                if !constructor
+                    || !matches!(
+                        &sig.ret,
+                        signature::TypeSig::Primitive(crate::model::Primitive::Void)
+                    )
+                {
+                    line.push_str(&signature::render_type(&sig.ret));
+                    line.push(' ');
+                }
+                line.push_str(&name);
+                line.push('(');
+                match render_params_with_types(
+                    method,
+                    table,
+                    &sig.params,
+                    visible,
+                    signature_offset,
+                ) {
+                    Ok(rendered) => {
+                        line.push_str(&rendered);
+                    }
+                    Err(error) => {
+                        diags.push(error);
+                        let mut fallback = pad.clone();
+                        fallback
+                            .push_str(&method_signature_fallback(method, class, table, indent)?);
+                        return Ok((fallback, diags));
+                    }
+                }
+                line.push(')');
+                let throws: Vec<String> = if sig.throws.is_empty() {
+                    method
+                        .info
+                        .exceptions
+                        .iter()
+                        .map(|class| table.class_name(class))
+                        .collect()
+                } else {
+                    sig.throws.iter().map(signature::render_type).collect()
+                };
+                if !throws.is_empty() {
+                    line.push_str(" throws ");
+                    line.push_str(&throws.join(", "));
+                }
+                return Ok((line, diags));
+            }
+            Ok(_) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "method signature of {} does not match its descriptor; falling back",
+                    method.info.name
+                ),
+            )),
+            Err(message) => diags.push(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "method signature of {} is malformed ({message}); falling back",
+                    method.info.name
+                ),
+            )),
+        }
+    }
+
+    let mut line = pad;
+    line.push_str(&method_signature_fallback(method, class, table, indent)?);
+    let _ = varargs;
+    Ok((line, diags))
+}
+
+fn render_params_with_types(
+    method: &MethodDecl,
+    table: &NameTable,
+    types: &[signature::TypeSig],
+    visible: usize,
+    signature_offset: usize,
+) -> Result<String, DiagError> {
+    let mut params = Vec::new();
+    let mut slot = if method.info.flags.contains(AccessFlags::STATIC) {
+        0
+    } else {
+        1
+    };
+    let varargs = method.info.flags.contains(AccessFlags::VARARGS);
+    let last = method.info.desc.params.len().saturating_sub(1);
+    for (index, param) in method.info.desc.params.iter().enumerate() {
+        if index >= visible {
+            let name = param_name(method, slot, index)?;
+            let signature_index = index.saturating_sub(signature_offset);
+            let mut text = if index < signature_offset {
+                table.type_name(param)
+            } else {
+                match types.get(signature_index) {
+                    Some(ty) => signature::render_type(ty),
+                    None => table.type_name(param),
+                }
+            };
+            if varargs
+                && index == last
+                && types.len() > signature_index
+                && index >= signature_offset
+            {
+                if let Some(signature::TypeSig::Array(elem)) = types.get(signature_index) {
+                    text = format!("{}...", signature::render_type(elem));
+                } else {
+                    text.push_str("...");
+                }
+            }
+            params.push(format!("{text} {name}"));
+        }
+        slot = slot.saturating_add(param.slot_width());
+    }
+    Ok(params.join(", "))
+}
+
+fn visible_descriptor(desc: &MethodDescriptor, elided: usize) -> MethodDescriptor {
+    MethodDescriptor {
+        params: desc.params.iter().skip(elided).cloned().collect(),
+        ret: desc.ret.clone(),
+    }
+}
+
+fn method_signature_fallback(
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    _indent: usize,
+) -> Result<String, DiagError> {
+    let mut line = method_modifiers(method, class);
+    if &*method.info.name == "<init>" {
+        line.push_str(&source_simple_name(class));
+    } else {
+        line.push_str(&table.type_name(&method.info.desc.ret));
+        line.push(' ');
+        line.push_str(&method.info.name);
+    }
+    line.push('(');
+    line.push_str(&render_params(method, table)?);
+    line.push(')');
+    if !method.info.exceptions.is_empty() {
+        line.push_str(" throws ");
+        line.push_str(
+            &method
+                .info
+                .exceptions
+                .iter()
+                .map(|class| table.class_name(class))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    Ok(line)
+}
+
+fn method_modifiers(method: &MethodDecl, class: &ClassDecl) -> String {
+    let mut parts = Vec::new();
+    for (flag, text) in [
+        (AccessFlags::PUBLIC, "public"),
+        (AccessFlags::PROTECTED, "protected"),
+        (AccessFlags::PRIVATE, "private"),
+        (AccessFlags::STATIC, "static"),
+        (AccessFlags::FINAL, "final"),
+        (AccessFlags::ABSTRACT, "abstract"),
+        (AccessFlags::SYNCHRONIZED, "synchronized"),
+        (AccessFlags::NATIVE, "native"),
+        (AccessFlags::STRICT, "strictfp"),
+    ] {
+        if method.info.flags.contains(flag) {
+            parts.push(text);
+        }
+    }
+    if class.flags.contains(AccessFlags::INTERFACE) {
+        // Interface members are implicitly public; a method with a body and
+        // no static/abstract flag is a Java 8 default method.
+        if !parts
+            .iter()
+            .any(|part| matches!(*part, "public" | "protected" | "private"))
+        {
+            parts.insert(0, "public");
+        }
+        let is_static = method.info.flags.contains(AccessFlags::STATIC);
+        let is_abstract = method.info.flags.contains(AccessFlags::ABSTRACT)
+            || method.info.flags.contains(AccessFlags::NATIVE);
+        if !is_static && !is_abstract {
+            let insert_at = usize::from(
+                parts
+                    .first()
+                    .is_some_and(|part| matches!(*part, "public" | "protected" | "private")),
+            );
+            parts.insert(insert_at, "default");
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    }
+}
+
+fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagError> {
+    let mut params = Vec::new();
+    let mut slot = if method.info.flags.contains(AccessFlags::STATIC) {
+        0
+    } else {
+        1
+    };
+    let visible = usize::from(method.elided_params);
+    for (index, param) in method.info.desc.params.iter().enumerate() {
+        if index >= visible {
+            let name = param_name(method, slot, index)?;
+            let mut text = format!("{} {name}", table.type_name(param));
+            if method.info.flags.contains(AccessFlags::VARARGS)
+                && index + 1 == method.info.desc.params.len()
+            {
+                let element = param.element_type().unwrap_or_else(|| param.clone());
+                text = format!("{}... {name}", table.type_name(&element));
+            }
+            params.push(text);
+        }
+        slot = slot.saturating_add(param.slot_width());
+    }
+    Ok(params.join(", "))
+}
+
+fn param_name(method: &MethodDecl, slot: u16, index: usize) -> Result<String, DiagError> {
+    let Some(body) = &method.body else {
+        return Ok(format!("p{index}"));
+    };
+    body.vars
+        .vars
+        .iter()
+        .find(|info| info.is_param && info.local.slot == slot)
+        .and_then(|info| info.name.as_ref())
+        .map(|name| name.to_string())
+        .ok_or_else(|| {
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("parameter {index} has no name"),
+            )
+        })
+}
+
+fn placeholder(
+    pad: &str,
+    method: &MethodDecl,
+    class: &ClassDecl,
+    table: &NameTable,
+    code: DiagCode,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if &*method.info.name == "<init>" {
+        if let Some(body) = &method.body {
+            if let Some(Stmt::CtorCall { target, args }) = body.root.root_first() {
+                let args = args
+                    .iter()
+                    .map(|arg| {
+                        expr_text(
+                            arg,
+                            &body.types,
+                            Some(&body.vars),
+                            None,
+                            class,
+                            table,
+                            &TypeRef::void(),
+                            PREC_TERNARY,
+                            &mut Vec::new(),
+                            None,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>();
+                if let Ok(args) = args {
+                    let target = match target {
+                        CtorTarget::Super => "super",
+                        CtorTarget::This => "this",
+                    };
+                    lines.push(format!("{pad}    {target}({});", args.join(", ")));
+                }
+            }
+        }
+    }
+    lines.push(format!(
+        "{pad}    throw new UnsupportedOperationException(\"kurisu: {}\");",
+        code.as_str()
+    ));
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_body_stmts(
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    out: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+    class_params: &[signature::TypeParam],
+) -> Result<(), DiagError> {
+    match &body.root {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                render_stmt(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    indent,
+                    None,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            Ok(())
+        }
+        stmt => render_stmt(
+            stmt,
+            body,
+            class,
+            table,
+            indent,
+            None,
+            out,
+            diags,
+            method_index,
+            captures,
+            class_params,
+        ),
+    }
+}
+
+/// The printed declaration type of a local. LVTT is declaration-site
+/// evidence and may name a type variable (`TT;`); validate it against the
+/// class signature's erasure, not against an empty parameter list.
+fn render_local_type(
+    body: &Body,
+    table: &NameTable,
+    ty: crate::ir::table::TypeVarId,
+    class_params: &[signature::TypeParam],
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    name: &str,
+) -> Result<String, DiagError> {
+    let resolved = body.types.resolved(ty);
+    let mut rendered = table.type_name(&resolved);
+    if let Some(raw) = body.types.get(ty).and_then(|var| var.signature.as_ref()) {
+        match signature::parse_field(raw.as_str()) {
+            Ok(sig) if signature::validate_field(&sig, &resolved, class_params) => {
+                rendered = signature::render_type(&sig);
+            }
+            Ok(_) => diags.push(
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    format!("local signature of {name} does not match its type; falling back"),
+                )
+                .for_optional_method(method_index),
+            ),
+            Err(message) => diags.push(
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    format!("local signature of {name} is malformed ({message}); falling back"),
+                )
+                .for_optional_method(method_index),
+            ),
+        }
+    }
+    Ok(rendered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_stmt(
+    stmt: &Stmt,
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    out: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+    class_params: &[signature::TypeParam],
+) -> Result<(), DiagError> {
+    let pad = "    ".repeat(indent);
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                render_stmt(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    indent,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            Ok(())
+        }
+        Stmt::VarDecl { local, ty, init } => {
+            let name = local_name(body, *local)?;
+            let rendered =
+                render_local_type(body, table, *ty, class_params, diags, method_index, &name)?;
+            let mut line = format!("{pad}{rendered} {name}");
+            if let Some(init) = init {
+                line.push_str(" = ");
+                let init = expr_text(
+                    init,
+                    &body.types,
+                    Some(&body.vars),
+                    captures,
+                    class,
+                    table,
+                    &body.types.resolved(*ty),
+                    PREC_TERNARY,
+                    diags,
+                    method_index,
+                )?;
+                line.push_str(&init_expr(&init, &pad));
+            }
+            line.push(';');
+            out.push(line);
+            Ok(())
+        }
+        Stmt::Assign { target, op, value } => {
+            let target = lvalue_text(
+                target,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
+            let value = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(value.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            let value = init_expr(&value, &pad);
+            out.push(format!("{pad}{};", assign_text(&target, *op, &value)));
+            Ok(())
+        }
+        Stmt::CtorCall { target, args } => {
+            let name = match target {
+                CtorTarget::Super => "super",
+                CtorTarget::This => "this",
+            };
+            let args = args
+                .iter()
+                .map(|arg| {
+                    expr_text(
+                        arg,
+                        &body.types,
+                        Some(&body.vars),
+                        captures,
+                        class,
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                        diags,
+                        method_index,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(format!("{pad}{name}({});", args.join(", ")));
+            Ok(())
+        }
+        Stmt::Expr(expr) => {
+            let value = expr_text(
+                expr,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::void(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}{};", init_expr(&value, &pad)));
+            Ok(())
+        }
+        Stmt::If { cond, then_, else_ } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}if ({cond}) {{"));
+            render_stmt(
+                then_,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            if let Some(else_) = else_ {
+                out.push(format!("{pad}}} else {{"));
+                render_stmt(
+                    else_,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            let selector = expr_text(
+                selector,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(selector.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}switch ({selector}) {{"));
+            for case in cases {
+                if case.is_default {
+                    out.push(format!("{pad}    default:"));
+                }
+                for key in &case.keys {
+                    out.push(format!("{pad}    case {key}:"));
+                }
+                for stmt in &case.body {
+                    render_stmt(
+                        stmt,
+                        body,
+                        class,
+                        table,
+                        indent + 2,
+                        blank_static_finals,
+                        out,
+                        diags,
+                        method_index,
+                        captures,
+                        class_params,
+                    )?;
+                }
+                if !case.falls_through && stmt_list_completes(&case.body) {
+                    out.push(format!("{pad}        break;"));
+                }
+            }
+            if let Some(default) = default {
+                out.push(format!("{pad}    default:"));
+                render_stmt(
+                    default,
+                    body,
+                    class,
+                    table,
+                    indent + 2,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::While {
+            cond,
+            body: loop_body,
+        } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}while ({cond}) {{"));
+            render_stmt(
+                loop_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::DoWhile {
+            body: loop_body,
+            cond,
+        } => {
+            out.push(format!("{pad}do {{"));
+            render_stmt(
+                loop_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}}} while ({cond});"));
+            Ok(())
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body: loop_body,
+        } => {
+            let init = init
+                .iter()
+                .map(|stmt| {
+                    for_clause_text(
+                        stmt,
+                        body,
+                        class,
+                        table,
+                        blank_static_finals,
+                        diags,
+                        method_index,
+                        captures,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            let cond = match cond {
+                Some(cond) => expr_text(
+                    cond,
+                    &body.types,
+                    Some(&body.vars),
+                    captures,
+                    class,
+                    table,
+                    &TypeRef::boolean(),
+                    PREC_TERNARY,
+                    diags,
+                    method_index,
+                )?,
+                None => String::new(),
+            };
+            let update = update
+                .iter()
+                .map(|stmt| {
+                    for_clause_text(
+                        stmt,
+                        body,
+                        class,
+                        table,
+                        blank_static_finals,
+                        diags,
+                        method_index,
+                        captures,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
+            render_stmt(
+                loop_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::ForEach {
+            local,
+            ty,
+            iterable,
+            body: loop_body,
+        } => {
+            let name = local_name(body, *local)?;
+            let iterable = expr_text(
+                iterable,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(iterable.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            let element_ty =
+                render_local_type(body, table, *ty, class_params, diags, method_index, &name)?;
+            out.push(format!("{pad}for ({element_ty} {name} : {iterable}) {{"));
+            render_stmt(
+                loop_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::Labeled {
+            label,
+            body: labeled,
+        } => {
+            let is_loop = matches!(
+                &**labeled,
+                Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForEach { .. }
+            );
+            if is_loop {
+                let start = out.len();
+                render_stmt(
+                    labeled,
+                    body,
+                    class,
+                    table,
+                    indent,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+                if let Some(line) = out.get_mut(start) {
+                    let rest = line.trim_start_matches(&pad);
+                    *line = format!("{pad}{}: {rest}", label_name(*label));
+                }
+            } else {
+                out.push(format!("{pad}{}: {{", label_name(*label)));
+                render_stmt(
+                    labeled,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+                out.push(format!("{pad}}}"));
+            }
+            Ok(())
+        }
+        Stmt::Break(label) => {
+            out.push(match label {
+                Some(label) => format!("{pad}break {};", label_name(*label)),
+                None => format!("{pad}break;"),
+            });
+            Ok(())
+        }
+        Stmt::Continue(label) => {
+            out.push(match label {
+                Some(label) => format!("{pad}continue {};", label_name(*label)),
+                None => format!("{pad}continue;"),
+            });
+            Ok(())
+        }
+        Stmt::Try {
+            resources,
+            body: try_body,
+            catches,
+            finally_,
+        } => {
+            let mut header = String::new();
+            if !resources.is_empty() {
+                let mut declared = Vec::with_capacity(resources.len());
+                for resource in resources {
+                    let name = local_name(body, resource.local)?;
+                    let init = expr_text(
+                        &resource.init,
+                        &body.types,
+                        Some(&body.vars),
+                        captures,
+                        class,
+                        table,
+                        &body.types.resolved(resource.ty),
+                        PREC_TERNARY,
+                        diags,
+                        method_index,
+                    )?;
+                    declared.push(format!(
+                        "{} {name} = {init}",
+                        table.type_name(&body.types.resolved(resource.ty))
+                    ));
+                }
+                header = format!(" ({})", declared.join("; "));
+            }
+            out.push(format!("{pad}try{header} {{"));
+            render_stmt(
+                try_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            for clause in catches {
+                let name = local_name(body, clause.param)?;
+                let kinds = match &clause.kinds {
+                    crate::ir::region::CatchKinds::Any => "Throwable".to_string(),
+                    crate::ir::region::CatchKinds::Types(types) => types
+                        .iter()
+                        .map(|class| table.class_name(class))
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                };
+                out.push(format!("{pad}}} catch ({kinds} {name}) {{"));
+                render_stmt(
+                    &clause.body,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            if let Some(finally_) = finally_ {
+                out.push(format!("{pad}}} finally {{"));
+                render_stmt(
+                    finally_,
+                    body,
+                    class,
+                    table,
+                    indent + 1,
+                    blank_static_finals,
+                    out,
+                    diags,
+                    method_index,
+                    captures,
+                    class_params,
+                )?;
+            }
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::Synchronized {
+            lock,
+            body: sync_body,
+        } => {
+            let lock = expr_text(
+                lock,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(lock.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}synchronized ({lock}) {{"));
+            render_stmt(
+                sync_body,
+                body,
+                class,
+                table,
+                indent + 1,
+                blank_static_finals,
+                out,
+                diags,
+                method_index,
+                captures,
+                class_params,
+            )?;
+            out.push(format!("{pad}}}"));
+            Ok(())
+        }
+        Stmt::MonitorEnter(_) | Stmt::MonitorExit(_) => Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::SyncUnpaired,
+            "monitor operation was not paired into synchronized",
+        )),
+        Stmt::Return(value) => {
+            match value {
+                Some(value) => {
+                    let text = expr_text(
+                        value,
+                        &body.types,
+                        Some(&body.vars),
+                        captures,
+                        class,
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                        diags,
+                        method_index,
+                    )?;
+                    out.push(format!("{pad}return {};", init_expr(&text, &pad)));
+                }
+                None => out.push(format!("{pad}return;")),
+            }
+            Ok(())
+        }
+        Stmt::Throw(value) => {
+            let text = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::void(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
+            Ok(())
+        }
+        Stmt::Empty => Ok(()),
+    }
+}
+
+/// Whether a statement list can complete normally (JLS 14.21). Used to keep
+/// the `break;` that a non-falling `SwitchCase` needs off an unreachable
+/// position after `return`/`throw`/`break`/`continue`.
+fn stmt_list_completes(stmts: &[Stmt]) -> bool {
+    stmts.last().is_none_or(stmt_completes)
+}
+
+fn stmt_completes(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Seq(stmts) => stmt_list_completes(stmts),
+        Stmt::If {
+            then_,
+            else_: Some(else_),
+            ..
+        } => stmt_completes(then_) || stmt_completes(else_),
+        // JLS 14.21: with a `finally`, completion needs the `finally` to
+        // complete and the body or some clause to complete (an uncaught try
+        // body with no clauses cannot complete normally, but a finally that
+        // returns swallows that).
+        Stmt::Synchronized { body, .. } => stmt_completes(body),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => match finally_ {
+            Some(finally_) => {
+                stmt_completes(finally_)
+                    && (catches.is_empty()
+                        || stmt_completes(body)
+                        || catches.iter().any(|clause| stmt_completes(&clause.body)))
+            }
+            None => {
+                stmt_completes(body) || catches.iter().any(|clause| stmt_completes(&clause.body))
+            }
+        },
+        Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
+        _ => true,
+    }
+}
+
+fn label_name(label: crate::ir::region::LabelId) -> String {
+    format!("L{}", label.0)
+}
+
+fn array_base_rank(ty: &TypeRef) -> (&TypeRef, u8) {
+    let mut base = ty;
+    let mut rank = 0u8;
+    while let TypeRef::Array(inner, dimensions) = base {
+        rank = rank.saturating_add(*dimensions);
+        base = inner;
+    }
+    (base, rank)
+}
+
+fn assign_text(target: &str, op: Option<BinOpKind>, value: &str) -> String {
+    let Some(op) = op else {
+        return format!("{target} = {value}");
+    };
+    if matches!(value, "1" | "1L") {
+        match op {
+            BinOpKind::Add => return format!("{target}++"),
+            BinOpKind::Sub => return format!("{target}--"),
+            _ => {}
+        }
+    }
+    format!("{target} {}= {value}", op.symbol())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn for_clause_text(
+    stmt: &Stmt,
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    match stmt {
+        Stmt::VarDecl { local, ty, init } => {
+            let name = local_name(body, *local)?;
+            let mut text = format!("{} {name}", table.type_name(&body.types.resolved(*ty)));
+            if let Some(init) = init {
+                let value = expr_text(
+                    init,
+                    &body.types,
+                    Some(&body.vars),
+                    captures,
+                    class,
+                    table,
+                    &body.types.resolved(*ty),
+                    PREC_TERNARY,
+                    diags,
+                    method_index,
+                )?;
+                text.push_str(" = ");
+                text.push_str(&value);
+            }
+            Ok(text)
+        }
+        Stmt::Assign { target, op, value } => {
+            let target = lvalue_text(
+                target,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
+            let value = expr_text(
+                value,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(value.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            Ok(assign_text(&target, *op, &value))
+        }
+        Stmt::Expr(expr) => expr_text(
+            expr,
+            &body.types,
+            Some(&body.vars),
+            captures,
+            class,
+            table,
+            &TypeRef::void(),
+            PREC_TERNARY,
+            diags,
+            method_index,
+        ),
+        _ => Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "statement cannot be rendered in a for clause",
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lvalue_text(
+    target: &LValue,
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    match target {
+        LValue::Local(local) => local_name(body, *local),
+        LValue::Field {
+            target,
+            owner,
+            name,
+            is_static,
+            ..
+        } => {
+            if *is_static {
+                if table.is_root(owner)
+                    && blank_static_finals.is_some_and(|blank| blank.contains(&&**name))
+                {
+                    return Ok(name.to_string());
+                }
+                return Ok(format!("{}.{}", table.class_name(owner), name));
+            }
+            let target = target
+                .as_ref()
+                .ok_or_else(|| internal("instance field write without a target"))?;
+            let target = expr_text(
+                target,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(target.ty),
+                PREC_POSTFIX,
+                diags,
+                method_index,
+            )?;
+            Ok(format!("{target}.{name}"))
+        }
+        LValue::Array { array, index } => {
+            let array = expr_text(
+                array,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(array.ty),
+                PREC_POSTFIX,
+                diags,
+                method_index,
+            )?;
+            let index = expr_text(
+                index,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &body.types.resolved(index.ty),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            Ok(format!("{array}[{index}]"))
+        }
+    }
+}
+
+/// Indent continuation lines of a possibly multi-line expression (block
+/// lambdas) to the statement's pad.
+fn init_expr(text: &str, pad: &str) -> String {
+    if text.contains('\n') {
+        text.replace('\n', &format!("\n{pad}"))
+    } else {
+        text.to_string()
+    }
+}
+
+fn local_name(body: &Body, local: LocalId) -> Result<String, DiagError> {
+    body.vars
+        .get(local)
+        .and_then(|info| info.name.as_ref())
+        .map(|name| name.to_string())
+        .ok_or_else(|| {
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("local x{}.{} has no name", local.slot, local.version),
+            )
+        })
+}
+
+const PREC_TERNARY: u8 = 2;
+const PREC_LOR: u8 = 3;
+const PREC_LAND: u8 = 4;
+const PREC_BOR: u8 = 5;
+const PREC_BXOR: u8 = 6;
+const PREC_BAND: u8 = 7;
+const PREC_EQ: u8 = 8;
+const PREC_REL: u8 = 9;
+const PREC_SHIFT: u8 = 10;
+const PREC_ADD: u8 = 11;
+const PREC_MUL: u8 = 12;
+const PREC_UNARY: u8 = 14;
+const PREC_POSTFIX: u8 = 15;
+const PREC_ATOM: u8 = 16;
+
+/// The enclosing class at `level` (0 = top-level) of a member-nested binary
+/// name. `nest` only emits `OuterThis` for member classes, whose binary names
+/// encode the host chain with `$`.
+fn enclosing_class(current: &ClassRef, level: u32) -> ClassRef {
+    let name = current.as_str();
+    let (package, simple) = match name.rfind('/') {
+        Some(index) => (&name[..=index], &name[index + 1..]),
+        None => ("", name),
+    };
+    let mut segments = simple.split('$');
+    let mut out = String::from(package);
+    if let Some(first) = segments.next() {
+        out.push_str(first);
+    }
+    for _ in 0..level {
+        match segments.next() {
+            Some(segment) => {
+                out.push('$');
+                out.push_str(segment);
+            }
+            None => break,
+        }
+    }
+    ClassRef::new(out)
+}
+
+/// One captured lambda value: the expression lives in the enclosing body's
+/// type and variable space, the nested body stays self-contained.
+#[derive(Clone, Copy)]
+struct Capture<'a> {
+    expr: &'a Expr,
+    types: &'a TypeTable,
+    vars: Option<&'a VarTable>,
+}
+
+impl Capture<'_> {
+    /// Capture expressions are a `Local` or a `Const` (ADR 0008 §4): every
+    /// non-trivial value is materialized at the creation point.
+    fn is_enclosing_this(&self) -> bool {
+        let ExprKind::Local(local) = &self.expr.kind else {
+            return false;
+        };
+        match self.vars {
+            Some(vars) => vars.get(*local).is_some_and(|info| info.is_this),
+            None => local.slot == 0 && local.version == 0,
+        }
+    }
+}
+
+/// Captured locals of one nested body, plus the tier 2 anonymous-class
+/// context. `anon` is inherited by nested lambdas: inside an anonymous class
+/// an unqualified `this`/`super` names the anonymous instance, so the captured
+/// enclosing instance prints as `Outer.this` (and a super call as
+/// `Outer.super.m()`), ADR 0008 §6.
+struct CaptureMap<'a> {
+    map: BTreeMap<LocalId, Capture<'a>>,
+    anon: Option<String>,
+}
+
+impl<'a> CaptureMap<'a> {
+    fn get(&self, local: LocalId) -> Option<&Capture<'a>> {
+        self.map.get(&local)
+    }
+
+    fn anon_class(&self) -> Option<&str> {
+        self.anon.as_deref()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expr_text(
+    expr: &Expr,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    captures: Option<&CaptureMap<'_>>,
+    class: &ClassDecl,
+    table: &NameTable,
+    expected: &TypeRef,
+    min_precedence: u8,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<String, DiagError> {
+    if matches!(expected, TypeRef::Primitive(crate::model::Primitive::Char)) {
+        if let ExprKind::Const(Constant::Int(value)) = &expr.kind {
+            if (0..=0xffff).contains(value) {
+                let text = char::from_u32(*value as u32)
+                    .and_then(|value| format_constant(&Constant::Char(value)))
+                    .unwrap_or_else(|| format!("'\\u{value:04x}'"));
+                return Ok(text);
+            }
+        }
+    }
+    let (text, precedence) = expr_text_inner(
+        expr,
+        types,
+        vars,
+        captures,
+        class,
+        table,
+        diags,
+        method_index,
+    )?;
+    if precedence < min_precedence {
+        Ok(format!("({text})"))
+    } else {
+        Ok(text)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expr_text_inner(
+    expr: &Expr,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    captures: Option<&CaptureMap<'_>>,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    let child = |expr: &Expr, min: u8, diags: &mut Vec<DiagError>| -> Result<String, DiagError> {
+        expr_text(
+            expr,
+            types,
+            vars,
+            captures,
+            class,
+            table,
+            &types.resolved(expr.ty),
+            min,
+            diags,
+            method_index,
+        )
+    };
+    match &expr.kind {
+        ExprKind::Const(constant) => {
+            let text = format_constant(constant).ok_or_else(|| {
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "constant cannot be rendered in source",
+                )
+            })?;
+            Ok((text, PREC_ATOM))
+        }
+        ExprKind::Local(local) => {
+            if let Some(capture) = captures.and_then(|map| map.get(*local)) {
+                if let Some(anon) = captures.and_then(|map| map.anon_class()) {
+                    if capture.is_enclosing_this() {
+                        return Ok((format!("{anon}.this"), PREC_POSTFIX));
+                    }
+                }
+                return expr_text_inner(
+                    capture.expr,
+                    capture.types,
+                    capture.vars,
+                    None,
+                    class,
+                    table,
+                    diags,
+                    method_index,
+                );
+            }
+            if let Some(name) = vars
+                .and_then(|vars| vars.get(*local))
+                .and_then(|info| info.name.as_ref())
+            {
+                return Ok((name.to_string(), PREC_ATOM));
+            }
+            // A recovered field initializer carries no `VarTable`; its only
+            // legal local is `this` (slot 0, version 0).
+            if vars.is_none() && local.slot == 0 && local.version == 0 {
+                return Ok(("this".to_string(), PREC_ATOM));
+            }
+            Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!("local x{}.{} has no name", local.slot, local.version),
+            ))
+        }
+        ExprKind::OuterThis { level } => {
+            let target = enclosing_class(&class.name, *level);
+            Ok((format!("{}.this", table.class_name(&target)), PREC_POSTFIX))
+        }
+        ExprKind::FieldGet {
+            target,
+            owner,
+            name,
+            is_static,
+            ..
+        } => {
+            if *is_static {
+                Ok((
+                    format!("{}.{}", table.class_name(owner), name),
+                    PREC_POSTFIX,
+                ))
+            } else {
+                let target = target
+                    .as_ref()
+                    .ok_or_else(|| internal("instance field read without a target"))?;
+                let text = child(target, PREC_POSTFIX, diags)?;
+                Ok((format!("{text}.{name}"), PREC_POSTFIX))
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            let array = child(array, PREC_POSTFIX, diags)?;
+            let index = child(index, PREC_TERNARY, diags)?;
+            Ok((format!("{array}[{index}]"), PREC_POSTFIX))
+        }
+        ExprKind::Invoke {
+            kind,
+            owner,
+            name,
+            args,
+            ..
+        } => {
+            if matches!(kind, crate::ir::InvokeKind::Dynamic { .. }) {
+                return Err(DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "unresolved invokedynamic call site",
+                ));
+            }
+            if *kind == crate::ir::InvokeKind::Special && &**name == "<init>" {
+                if let Some(first) = args.first() {
+                    if let ExprKind::New(class) = &first.kind {
+                        let rest = args[1..]
+                            .iter()
+                            .map(|arg| child(arg, PREC_TERNARY, diags))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Ok((
+                            format!("new {}({})", table.class_name(class), rest.join(", ")),
+                            PREC_POSTFIX,
+                        ));
+                    }
+                }
+                return Err(DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    "constructor invocation is not attached to a new expression",
+                ));
+            }
+            if *kind == crate::ir::InvokeKind::Special && !table.is_root(owner) {
+                let rest = args[1..]
+                    .iter()
+                    .map(|arg| child(arg, PREC_TERNARY, diags))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // A tier 2 body lives in an anonymous class, where `super`
+                // is the SAM interface; qualify with the enclosing class.
+                if let Some(anon) = captures.and_then(|map| map.anon_class()) {
+                    if receiver_is_captured_this(captures, args.first()) {
+                        return Ok((
+                            format!("{anon}.super.{name}({})", rest.join(", ")),
+                            PREC_POSTFIX,
+                        ));
+                    }
+                }
+                return Ok((format!("super.{name}({})", rest.join(", ")), PREC_POSTFIX));
+            }
+            if *kind == crate::ir::InvokeKind::Static {
+                let args = args
+                    .iter()
+                    .map(|arg| child(arg, PREC_TERNARY, diags))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok((
+                    format!("{}.{}({})", table.class_name(owner), name, args.join(", ")),
+                    PREC_POSTFIX,
+                ));
+            }
+            let receiver = args
+                .first()
+                .ok_or_else(|| internal("instance invoke without a receiver"))?;
+            let receiver = child(receiver, PREC_POSTFIX, diags)?;
+            let rest = args[1..]
+                .iter()
+                .map(|arg| child(arg, PREC_TERNARY, diags))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((
+                format!("{receiver}.{name}({})", rest.join(", ")),
+                PREC_POSTFIX,
+            ))
+        }
+        ExprKind::New(class) => Ok((format!("new {}()", table.class_name(class)), PREC_POSTFIX)),
+        ExprKind::NewArray { elem, dims } => {
+            let (base, rank) = array_base_rank(elem);
+            let mut text = format!("new {}", table.type_name(base));
+            for dim in dims {
+                text.push('[');
+                text.push_str(&child(dim, PREC_TERNARY, diags)?);
+                text.push(']');
+            }
+            for _ in dims.len()..usize::from(rank) {
+                text.push_str("[]");
+            }
+            Ok((text, PREC_POSTFIX))
+        }
+        ExprKind::ArrayInit { elem, values } => {
+            let (base, _) = array_base_rank(elem);
+            let values = values
+                .iter()
+                .map(|value| child(value, PREC_TERNARY, diags))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((
+                format!(
+                    "new {}[] {{ {} }}",
+                    table.type_name(base),
+                    values.join(", ")
+                ),
+                PREC_POSTFIX,
+            ))
+        }
+        ExprKind::Cast { value, to } => {
+            let value = child(value, PREC_UNARY, diags)?;
+            Ok((format!("({}) {value}", table.type_name(to)), PREC_UNARY))
+        }
+        ExprKind::BinOp { op, lhs, rhs } => {
+            let precedence = binop_precedence(*op);
+            let lhs = child(lhs, precedence, diags)?;
+            let rhs = child(rhs, precedence.saturating_add(1), diags)?;
+            Ok((format!("{lhs} {} {rhs}", op.symbol()), precedence))
+        }
+        ExprKind::UnOp { op, value } => {
+            let value = child(value, PREC_UNARY, diags)?;
+            let symbol = match op {
+                UnOpKind::Neg => "-",
+                UnOpKind::Not => "!",
+            };
+            Ok((format!("{symbol}{value}"), PREC_UNARY))
+        }
+        ExprKind::InstanceOf { value, ty } => {
+            let value = child(value, PREC_REL, diags)?;
+            Ok((
+                format!("{value} instanceof {}", table.type_name(ty)),
+                PREC_REL,
+            ))
+        }
+        ExprKind::Length(value) => {
+            let value = child(value, PREC_POSTFIX, diags)?;
+            Ok((format!("{value}.length"), PREC_POSTFIX))
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            let cond = child(cond, PREC_LOR, diags)?;
+            let then_ = child(then_, PREC_TERNARY + 1, diags)?;
+            let else_ = child(else_, PREC_TERNARY, diags)?;
+            Ok((format!("{cond} ? {then_} : {else_}"), PREC_TERNARY))
+        }
+        ExprKind::Lambda {
+            params,
+            body,
+            captures: values,
+            anon,
+        } => {
+            let anon_context = captures.and_then(|map| map.anon_class());
+            if let Some(anon) = anon {
+                let target = types.resolved(expr.ty);
+                render_anonymous_lambda(
+                    params,
+                    body,
+                    values,
+                    anon,
+                    &target,
+                    types,
+                    vars,
+                    class,
+                    table,
+                    diags,
+                    method_index,
+                )
+            } else {
+                render_lambda(
+                    params,
+                    body,
+                    values,
+                    anon_context,
+                    types,
+                    vars,
+                    class,
+                    table,
+                    diags,
+                    method_index,
+                )
+            }
+        }
+        ExprKind::MethodRef {
+            form,
+            owner,
+            name,
+            receiver,
+            ..
+        } => match form {
+            MethodRefForm::Type => {
+                Ok((format!("{}::{name}", table.class_name(owner)), PREC_POSTFIX))
+            }
+            MethodRefForm::Ctor => Ok((format!("{}::new", table.class_name(owner)), PREC_POSTFIX)),
+            MethodRefForm::Bound => {
+                let receiver = receiver
+                    .as_ref()
+                    .ok_or_else(|| internal("bound method reference without a receiver"))?;
+                Ok((
+                    format!("{}::{name}", child(receiver, PREC_POSTFIX, diags)?),
+                    PREC_POSTFIX,
+                ))
+            }
+            MethodRefForm::Super => match captures.and_then(|map| map.anon_class()) {
+                Some(anon) => Ok((format!("{anon}.super::{name}"), PREC_POSTFIX)),
+                None => Ok((format!("super::{name}"), PREC_POSTFIX)),
+            },
+        },
+    }
+}
+
+/// Render a lambda expression. Captured values are substituted by position:
+/// the nested body's `is_this`/`is_param` locals that are not SAM parameters
+/// correspond one-for-one, in slot order, to the enclosing capture list.
+#[allow(clippy::too_many_arguments)]
+fn render_lambda(
+    params: &[LocalId],
+    body: &Body,
+    values: &[Expr],
+    anon: Option<&str>,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    let map = capture_map(params, body, values, types, vars, anon, method_index)?;
+    let params_text = params
+        .iter()
+        .map(|param| local_name(body, *param))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    if let Some(value) = expression_lambda_body(body) {
+        let text = expr_text(
+            value,
+            &body.types,
+            Some(&body.vars),
+            Some(&map),
+            class,
+            table,
+            &body.types.resolved(value.ty),
+            PREC_TERNARY,
+            diags,
+            method_index,
+        )?;
+        return Ok((format!("({params_text}) -> {text}"), PREC_TERNARY));
+    }
+    let mut lines = Vec::new();
+    render_body_stmts(
+        body,
+        class,
+        table,
+        0,
+        &mut lines,
+        diags,
+        method_index,
+        Some(&map),
+        &[],
+    )?;
+    let mut text = format!("({params_text}) -> {{\n");
+    for line in lines {
+        text.push_str("    ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push('}');
+    Ok((text, PREC_ATOM))
+}
+
+/// Map the nested body's captured `is_this`/`is_param` locals (not SAM
+/// parameters, slot order) onto the enclosing capture expressions by position.
+#[allow(clippy::too_many_arguments)]
+fn capture_map<'a>(
+    params: &[LocalId],
+    body: &'a Body,
+    values: &'a [Expr],
+    types: &'a TypeTable,
+    vars: Option<&'a VarTable>,
+    anon: Option<&str>,
+    method_index: Option<usize>,
+) -> Result<CaptureMap<'a>, DiagError> {
+    let mut captured: Vec<LocalId> = body
+        .vars
+        .vars
+        .iter()
+        .filter(|info| (info.is_param || info.is_this) && !params.contains(&info.local))
+        .map(|info| info.local)
+        .collect();
+    captured.sort_by_key(|local| local.slot);
+    if captured.len() != values.len() {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "lambda capture list does not match the nested body's locals",
+        )
+        .for_optional_method(method_index));
+    }
+    let mut map = BTreeMap::new();
+    for (local, value) in captured.iter().zip(values.iter()) {
+        map.insert(
+            *local,
+            Capture {
+                expr: value,
+                types,
+                vars,
+            },
+        );
+    }
+    Ok(CaptureMap {
+        map,
+        anon: anon.map(str::to_string),
+    })
+}
+
+/// True when `receiver` is the nested body's captured enclosing instance; a
+/// `super` invocation always targets that instance.
+fn receiver_is_captured_this(captures: Option<&CaptureMap<'_>>, receiver: Option<&Expr>) -> bool {
+    let Some(captures) = captures else {
+        return false;
+    };
+    let Some(ExprKind::Local(local)) = receiver.map(|expr| &expr.kind) else {
+        return false;
+    };
+    captures.get(*local).is_some_and(Capture::is_enclosing_this)
+}
+
+/// Render a tier 2 (ADR 0008 §6) lambda as an inline anonymous class:
+///
+/// ```text
+/// new Iface() {
+///     public ErasedRet sam(ErasedArgs a0) {
+///         InstantiatedArgs p0 = (InstantiatedArgs) a0;
+///         ... inlined body ...
+///     }
+/// }
+/// ```
+///
+/// The method signature is the erased `samMethodType`; anything else would be
+/// a mere overload and leave the anonymous class abstract. The body is
+/// inlined, so the synthetic `lambda$...` method stays dropped.
+#[allow(clippy::too_many_arguments)]
+fn render_anonymous_lambda(
+    params: &[LocalId],
+    body: &Body,
+    values: &[Expr],
+    anon: &ErasedSam,
+    target: &TypeRef,
+    types: &TypeTable,
+    vars: Option<&VarTable>,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    if !matches!(target, TypeRef::Class(_)) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "anonymous-class fallback target is not a named class type",
+        )
+        .for_optional_method(method_index));
+    }
+    if anon.desc.params.len() != params.len() {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::Unrepresentable,
+            "anonymous-class fallback SAM arity does not match the lambda body",
+        )
+        .for_optional_method(method_index));
+    }
+    diags.push(
+        DiagError::new(
+            Stage::Emit,
+            DiagCode::SugarDiverged,
+            "lambda call site with an incompatible FLAG_BRIDGES entry rendered as an anonymous-class fallback (ADR 0008 §6 tier 2)",
+        )
+        .for_optional_method(method_index),
+    );
+
+    let anon_class = table.class_name(&class.name);
+    let map = capture_map(
+        params,
+        body,
+        values,
+        types,
+        vars,
+        Some(&anon_class),
+        method_index,
+    )?;
+
+    // SAM argument names must not shadow a nested body local or a captured
+    // outer local (both are referenced by name inside the anonymous method).
+    let mut taken: BTreeSet<String> = body
+        .vars
+        .vars
+        .iter()
+        .filter_map(|info| info.name.as_ref().map(|name| name.to_string()))
+        .collect();
+    for value in values {
+        if let ExprKind::Local(local) = &value.kind {
+            if let Some(name) = vars
+                .and_then(|vars| vars.get(*local))
+                .and_then(|info| info.name.as_ref())
+            {
+                taken.insert(name.to_string());
+            }
+        }
+    }
+    let mut argument_names = Vec::with_capacity(params.len());
+    for index in 0..params.len() {
+        let mut name = format!("a{index}");
+        while taken.contains(&name) {
+            name.push('_');
+        }
+        taken.insert(name.clone());
+        argument_names.push(name);
+    }
+
+    let parameters = anon
+        .desc
+        .params
+        .iter()
+        .zip(&argument_names)
+        .map(|(ty, name)| format!("{} {name}", table.type_name(ty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut preamble = Vec::with_capacity(params.len());
+    for (index, local) in params.iter().enumerate() {
+        let info = body
+            .vars
+            .get(*local)
+            .ok_or_else(|| internal("anonymous-class SAM parameter is not in the nested body"))?;
+        let name = info
+            .name
+            .as_ref()
+            .ok_or_else(|| internal("anonymous-class SAM parameter has no name"))?
+            .to_string();
+        let ty = render_local_type(body, table, info.ty, &[], diags, method_index, &name)?;
+        preamble.push(format!("{ty} {name} = ({ty}) {};", argument_names[index]));
+    }
+
+    let mut lines = Vec::new();
+    render_body_stmts(
+        body,
+        class,
+        table,
+        2,
+        &mut lines,
+        diags,
+        method_index,
+        Some(&map),
+        &[],
+    )?;
+
+    let mut text = format!("new {}() {{\n", table.type_name(target));
+    text.push_str(&format!(
+        "    public {} {}({parameters}) {{\n",
+        table.type_name(&anon.desc.ret),
+        anon.name
+    ));
+    for line in preamble {
+        text.push_str("        ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    for line in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str("    }\n}");
+    Ok((text, PREC_POSTFIX))
+}
+
+/// The expression lambda form: `Seq([Return(Some(e))])`, or a void SAM's
+/// `Seq([Expr(e)])` (ADR 0008 §7).
+fn expression_lambda_body(body: &Body) -> Option<&Expr> {
+    let Stmt::Seq(items) = &body.root else {
+        return None;
+    };
+    match items.as_slice() {
+        [Stmt::Return(Some(value))] | [Stmt::Expr(value)] => Some(value),
+        // A void SAM body keeps the JVM's trailing `return`.
+        [Stmt::Expr(value), Stmt::Return(None)] => Some(value),
+        _ => None,
+    }
+}
+
+fn binop_precedence(op: BinOpKind) -> u8 {
+    match op {
+        BinOpKind::Or => PREC_BOR,
+        BinOpKind::Xor => PREC_BXOR,
+        BinOpKind::And => PREC_BAND,
+        BinOpKind::Shl | BinOpKind::Shr | BinOpKind::UShr => PREC_SHIFT,
+        BinOpKind::Add | BinOpKind::Sub => PREC_ADD,
+        BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => PREC_MUL,
+        BinOpKind::Eq | BinOpKind::Ne => PREC_EQ,
+        BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => PREC_REL,
+        BinOpKind::LogicalAnd => PREC_LAND,
+        BinOpKind::LogicalOr => PREC_LOR,
+    }
+}
+
+fn internal(message: impl Into<String>) -> DiagError {
+    DiagError::new(Stage::Emit, DiagCode::EmitFailed, message)
+}
+
+trait RootFirst {
+    fn root_first(&self) -> Option<&Stmt>;
+}
+
+impl RootFirst for Stmt {
+    fn root_first(&self) -> Option<&Stmt> {
+        match self {
+            Stmt::Seq(stmts) => stmts.first(),
+            other => Some(other),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _class_ref(_: &ClassRef) {}

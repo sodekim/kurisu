@@ -1,0 +1,7 @@
+body addBase () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=6
+        fieldget virtual demo.FieldsStatics.value : int  ty=int  bci=1
+          local x0.0  ty=demo.FieldsStatics  bci=0
+        const 99  ty=int  bci=4

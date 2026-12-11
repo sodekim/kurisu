@@ -1,0 +1,11 @@
+region sign (int) -> int access=static  regions=10 labels=0
+  r9 seq
+    r8 if branch=b1 follow=-
+      then r5 seq
+        r4 if branch=b3 follow=-
+          then r1 seq
+            r0 block b5
+          else r3 seq
+            r2 block b4
+      else r7 seq
+        r6 block b2

@@ -1,0 +1,20 @@
+body <init> (int, java.lang.String) -> void access=public
+  seq
+    ctor-call super
+      binop add  ty=int  bci=3
+        local x1.0  ty=int  bci=1
+        const 2  ty=int  bci=2
+    assign field virtual demo.CtorChain.shared : int
+      local x0.0  ty=demo.CtorChain  bci=7
+      const 5  ty=int  bci=8
+    assign field virtual demo.CtorChain.name : java.lang.String
+      local x0.0  ty=demo.CtorChain  bci=12
+      const "seed"  ty=java.lang.String  bci=13
+    assign field virtual demo.CtorChain.name : java.lang.String
+      local x0.0  ty=demo.CtorChain  bci=18
+      local x2.0  ty=java.lang.String  bci=19
+    assign field virtual demo.CtorChain.value : int
+      local x0.0  ty=demo.CtorChain  bci=23
+      unop neg  ty=int  bci=25
+        local x1.0  ty=int  bci=24
+    return

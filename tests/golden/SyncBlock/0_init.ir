@@ -1,0 +1,17 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.SyncBlock.lock : java.lang.Object
+      local x0.0  ty=demo.SyncBlock  bci=4
+      invoke special java.lang.Object.<init>() -> void  ty=java.lang.Object  bci=9
+        new java.lang.Object  ty=java.lang.Object  bci=5
+    decl x1.0 : java.lang.Object[]
+      arrayinit java.lang.Object[]  ty=java.lang.Object[]  bci=17
+        invoke special java.lang.Object.<init>() -> void  ty=java.lang.Object  bci=26
+          new java.lang.Object  ty=java.lang.Object  bci=22
+        invoke special java.lang.Object.<init>() -> void  ty=java.lang.Object  bci=36
+          new java.lang.Object  ty=java.lang.Object  bci=32
+    assign field virtual demo.SyncBlock.locks : java.lang.Object[]
+      local x0.0  ty=demo.SyncBlock  bci=15
+      local x1.0  ty=java.lang.Object[]  bci=17
+    return

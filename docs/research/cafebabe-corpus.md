@@ -6,6 +6,8 @@
 
 ## 结论
 
+> 复核（#39，2026-12）：本笔记 §1.1 的 3,244 个 class 是四个库 jar（commons-lang3 3.14.0、guava 33.0.0-jre、jackson-databind 2.17.0、asm 9.6），不是 `cfr_tests/src_8`。`cfr_tests` 的 `src_8` 只有 297 个 `.java`；规格 §9.4 的早期写法已在 v0.1 验收勘误中更正。语料组成与校验和见 `corpus/MANIFEST.toml`。
+
 **采用 `cafebabe` 0.9.0 作为解析地基，不做带新 API 的长期 fork；用一层薄 adapter 补齐反编译需要的派生信息，并 vendor 两个最小补丁（未发布的 panic 修复 + 大 switch 分配保护）。**
 
 - 在 **22,837 个 `.class`**（JDK 8 `rt.jar` 全量 19,502 + 4 个常用库 3,244 + `javac` 生成的 91 个边缘/变体类）上，`cafebabe 0.9.0` **解析失败 0 个**，`ParseOptions::parse_bytecode(false)` 同样 0 失败。

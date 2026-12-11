@@ -1,0 +1,4 @@
+body staticRef () -> java.util.function.IntUnaryOperator access=static
+  seq
+    return
+      methodref type demo.MethodRefs.twice(int) -> int  ty=java.util.function.IntUnaryOperator  bci=0

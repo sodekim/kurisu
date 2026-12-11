@@ -1,0 +1,11 @@
+body superRef () -> java.util.function.Supplier access=-
+  seq
+    return
+      lambda params=[]  ty=java.util.function.Supplier  bci=1
+        capture
+          local x0.0  ty=demo.MethodRefs  bci=0
+        body
+          seq
+            return
+              invoke special java.util.ArrayList.size() -> int  ty=java.lang.Integer  bci=1
+                local x0.0  ty=demo.MethodRefs  bci=0

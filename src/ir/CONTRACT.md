@@ -46,7 +46,7 @@ main ───────► 全部
 ```text
 bytes
   └─ classfile::parse ──► model::ClassFile        （拥有全部字符串）
-       └─ lift::lift ───► LiftOutput { cfg, values, types, ctor_head }
+       └─ lift::lift ───► LiftOutput { cfg, values, types, ctor_head, diags }
             └─ nest::lower ──► Cfg（原地改写外部实例读取）
                  └─ structure::structure ──► StructureOutput { arena, stats }
                       └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
@@ -58,8 +58,10 @@ bytes
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
-- `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。
+- `LiftOutput` 之后原始 `CodeView` 可以丢弃；IR 只保留 `bci` 与已解析的类型/常量。`LiftOutput.diags` 承载软约束阶段的非致命诊断（目前是 `DropFrame`），由 `drive` 附上方法索引后并入 `Output.diags`。
 - `StructureOutput.arena` 只引用 `BlockId`/`ValueId`；`stats` 是本次结构的回退统计；`convert` 后可以丢弃 `Cfg`/`ValueArena`/`RegionArena`，`Body` 自包含。
+- `model::CodeView.frames` 是 `StackMapTable` 的解析结果（帧偏移 + slot 对齐的 locals/stack，只有引用类型有值）：`lift` 只在声明候选为 `Unknown` 的块入口使用它；与声明冲突时整帧丢弃并记 `DropFrame`。帧缺失或解析失败不致命，表为空。
+- `model::ClassFile.signature` 是类级泛型签名；`emit::prepare` 原样放进 `ClassDecl.signature`，只供打印，不进类型格。
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
@@ -89,6 +91,7 @@ pub struct Block {
     pub start_pc: u32,
     pub end_pc: u32,
     pub instrs: Range<usize>,       // model::CodeView 指令下标
+    pub trampoline: bool,           // 恰好一条 goto、无语句；E 折叠用
     pub stack_in: Vec<ValueId>,
     pub term: Term,
     pub succ: SmallVec<[BlockId; 2]>,
@@ -125,6 +128,7 @@ pub struct ValueId(pub(crate) u32);
 
 pub struct CtorHead {
     pub target: CtorTarget,
+    pub desc: MethodDescriptor,     // 目标构造器描述符；nest 用它删访问器标记参数
     pub args: Vec<ValueId>,
 }
 
@@ -142,6 +146,8 @@ pub struct Value {
 pub enum ValueOp {
     Const(Constant),
     LocalGet(LocalId),
+    LocalPut(LocalId),              // 局部写：args = [value]；v0.1 的语句落位节点
+    Caught,                         // 处理器入口栈上的异常对象；只被 astore 的 LocalPut 消费
     OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
@@ -167,12 +173,23 @@ pub enum InvokeKind {
     Virtual,
     Special,
     Interface,
-    Dynamic { bootstrap: BootstrapRef },
+    Dynamic { bootstrap: Box<BootstrapRef> }, // 装箱只为尺寸；形状仍是 §3.2 的 BootstrapRef
 }
 
 pub struct LambdaBody {
     pub params: Vec<LocalId>,   // lambda 形参，属 body.vars
     pub body: Body,             // 成品 IR-B，已跑完自身的 passes
+    pub markers: Vec<ClassRef>, // FLAG_MARKERS；只生成 Intersection cast
+    pub anon: Option<ErasedSam>,// 第 2 档（ADR 0008 §6）：渲染成匿名类
+}
+
+// ADR 0008 §6 第 2 档：bridge 与 instantiatedMethodType 不相容时，
+// lambda 语法承载不了该调用点，改用匿名类。`name` 是 bootstrap
+// `invokedName`（SAM 名），`desc` 是擦除的 `samMethodType`；匿名方法的签名
+// 必须逐字用它，不能换成 instantiatedMethodType（那只是重载，匿名类仍抽象）。
+pub struct ErasedSam {
+    pub name: Arc<str>,
+    pub desc: MethodDescriptor,
 }
 
 pub struct MethodRefInfo {
@@ -180,6 +197,7 @@ pub struct MethodRefInfo {
     pub owner: ClassRef,
     pub name: Arc<str>,         // 构造器引用写 "<init>"
     pub desc: MethodDescriptor,
+    pub markers: Vec<ClassRef>, // 同上
 }
 
 pub enum MethodRefForm { Type, Ctor, Bound, Super }
@@ -198,6 +216,7 @@ pub enum BootstrapArg {
     Class(ClassRef),
     Int(i32),
     String(Arc<str>),
+    Other,                      // v0.1 不建模的实参（字段 handle、long/float/double 字面量）；出现即不识别
 }
 
 pub struct MethodHandleRef {
@@ -225,6 +244,8 @@ impl EffectMask {
 | `ValueOp` | `args` |
 | --- | --- |
 | `Const` / `LocalGet` / `OuterThis` / `New` | `[]` |
+| `LocalPut` | `[value]` |
+| `Caught` | `[]` |
 | `FieldGet` | `[target]`（非 static）；static 为 `[]` |
 | `FieldPut` | `[target, value]`（非 static）；static 为 `[value]` |
 | `ArrayLoad` | `[array, index]` |
@@ -245,6 +266,7 @@ impl EffectMask {
 
 | `ValueOp` | `effects` |
 | --- | --- |
+| `LocalPut` | `WRITES`（局部定义点；不可删除、不可越过重排） |
 | `NewArray` | `MAY_THROW`（`NegativeArraySizeException` / `OOME`） |
 | `FieldPut` | `WRITES \| MAY_THROW`（非 static 的 `NPE`；静态写还可能触发类初始化） |
 | `ArrayStore` | `WRITES \| MAY_THROW`（`NPE` / `AIOOBE` / `ArrayStoreException`） |
@@ -260,6 +282,8 @@ impl EffectMask {
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
 - `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
+
+`ValueOp::Phi` 同时承载两类汇合：局部变量版本与操作数栈槽。栈 `Phi` 的 `def_block` 是汇合块，`args` 的每条 `(pred, value)` 是沿该前驱边进入汇合点的值；`convert` 把它物化成合成临时变量，并在每条前驱边上发一次 `Assign`。局部变量汇合另在汇合块落一条 `LocalPut(phi_local)`，后续 `LocalGet` 读该版本。
 
 `Lambda` / `MethodRef` 只由 `lambda` 阶段产出，`lift` 只记录 `InvokeKind::Dynamic`。捕获值与接收者放进 `args` 而非 `LambdaBody`，是为了让 def-use 的 `uses` 计数看得到它们，避免被 §3.4 的死值规则删除。
 
@@ -294,6 +318,7 @@ pub struct VarInfo {
     pub range: Option<(u32, u32)>,  // LVT 作用域
     pub is_param: bool,
     pub is_this: bool,
+    pub synthetic: bool,            // `convert` 物化出的临时变量；`names` 命名 `t<k>`
 }
 ```
 
@@ -316,8 +341,8 @@ pub struct VarInfo {
 9. `Invoke` 的 `args[0]` 是 receiver（非 static）；`FieldGet` 非 static 时 `args[0]` 是 target。
 10. `bci` 是产生该值的字节码绝对偏移；`Phi` 取汇合块入口 pc。值的归属由 `def_block` 决定，`bci` 只做块内排序与区间必要条件（§3.5）。
 11. 非 `PURE` 的值不重排、不丢弃；`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit` 是 effect-only 节点，`ty` 解析为 void，从不被内联进消费者表达式。
-12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。
-13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。
+12. `ValueOp::Lambda.body` 是成品 IR-B（它自己的那一趟 `passes` 已经跑完）；外层 `passes` 只读不改，遇到 `Lambda` 透传不递归。`LambdaBody.params` 属 `body.vars`，与外层 `VarTable` 无关。`ExprKind::Lambda.captures` 是**外层**空间的表达式：`body` 里被捕获的 `is_this`/`is_param` 局部（不在 `params` 内，按 slot 升序）与 `captures` 一一对应，`emit` 按位置替换后打印；捕获值的物化只发生在外层，`body` 内部不得前奏赋值。`LambdaBody.anon` / `ExprKind::Lambda.anon` 只在第 2 档（[ADR 0008](../../docs/adr/0008-lambda-invokedynamic.md) §6）为 `Some`；此时 `markers` 必须为空（Java 8 不能对匿名类写交集 cast），`emit` 输出 `new Iface() { public <擦除返回> <SAM 名>(...) { … } }` 并记 `SugarDiverged`。
+13. `ValueOp::MethodRef` 的 `args` 在 `Bound`/`Super` 时恰为 `[receiver]`，`Type`/`Ctor` 为 `[]`；`name` 为构造器引用时写 `"<init>"`。`markers` 非空时 `convert` 把创建点包成 `TypeRef::Intersection` 的 cast（只打印）。
 14. `def_block` 必须是有效块；`analysis::split` 重建图时把它与 `Term`、`Phi`、`handlers`、`stack_in` 一起按新的 `BlockId` 重映射。
 
 ### 3.5 语句落位与死值
@@ -333,6 +358,7 @@ pub struct VarInfo {
 
 | 情形 | 落法 |
 | --- | --- |
+| `LocalPut` | 首次定义 `Stmt::VarDecl { init: Some(value) }`；`coalesce` 之后可落 `Stmt::Assign { target: LValue::Local }` |
 | `FieldPut` / `ArrayStore` | `Stmt::Assign { target: LValue::Field / LValue::Array, op: None }` |
 | `MonitorEnter` / `MonitorExit` | `Stmt::MonitorEnter` / `MonitorExit` |
 | `uses == 0` 的 void `Invoke` | `Stmt::Expr(invoke)`（方法调用是合法 StatementExpression） |
@@ -341,7 +367,7 @@ pub struct VarInfo {
 - 数组创建不是 Java 的 StatementExpression（`new int[5];` 不可编译），死数组创建只能物化，不能进 `Stmt::Expr`；也不丢——它可能是方法里唯一的 `NegativeArraySizeException` / `OOME` 来源。
 - 内联与否走 [`docs/adr/0002-type-expression-boundary.md`](../../docs/adr/0002-type-expression-boundary.md) §3，屏障是 `CALLS | WRITES | SYNC`。
 
-构造器头的落位是 `convert` 的第一步：`CtorHead` 降成 `Stmt::CtorCall` 并固定为构造器 body 的第一条语句，不参与 `(bci, ValueId)` 排序。`CtorHead` 只由 `lift` 填（构造器里首个以 `this`（slot 0）为接收者的 `invokespecial <init>`）；`lift` 在 body 提升之前先做一次受限的 head 扫描，使 body 提升失败时 head 仍可交给 `convert::ctor_stub`。`CtorTarget` 在 IR-A/IR-B 共用。
+构造器头的落位是 `convert` 的第一步：`CtorHead` 降成 `Stmt::CtorCall` 并固定为构造器 body 的第一条语句，不参与 `(bci, ValueId)` 排序。head 实参及其子树必须内联进 `CtorCall`，不得物化成声明在 head 之后的临时变量（Java 不允许 `super(...)` 之前有语句）；无法内联的实参使构造器不可表达。`CtorHead` 只由 `lift` 填（构造器里首个以 `this`（slot 0）为接收者的 `invokespecial <init>`）；`lift` 在 body 提升之前先做一次受限的 head 扫描，使 body 提升失败时 head 仍可交给 `convert::ctor_stub`。`CtorTarget` 在 IR-A/IR-B 共用。
 
 ### 3.6 有界复制与 `analysis::split`
 
@@ -450,12 +476,14 @@ pub enum CatchKinds {
 
 ### 4.2 Region 不变量
 
-1. `regions` 是森林/树，无环；每个 `RegionId` 只被父节点引用一次。
+1. `regions` 是森林/树，无环；每个 `RegionId` 只被父节点引用一次。唯一例外是 `Switch.cases`：多个 key 指向同一 case body 时共享同一个 `RegionId`（`convert` 按 `RegionId` 分组合并 keys，`dump_region` 也按 `RegionId` 合并打印），语义上仍是一棵每个 body 只有一个父的树。
 2. `Seq` 不直接嵌 `Seq`、不嵌空；单元素 `Seq` 折叠。
-3. 每个 Region 引用的块集合等于其作用域；子 Region 的块集合互不相交（`Try` 的 body/catches/finally 各占独立块）。
+3. 每个 Region 引用的块集合等于其作用域；子 Region 的块集合互不相交（`Try` 的 body/catches/finally 各占独立块）。例外是 `If` 的两臂：javac 会让两臂共用一个 `return`/`throw` 收尾块，`||` 形状里 then 体也被复制一份，因此两臂可以各持同一块的副本（两臂是各自的 Java 块作用域，副本不产生重复声明）；`structure` 按块记账只在 case body 上强制执行，因为同一 switch 的所有 case 共用一个 Java 块作用域。
 4. `If.branch` 的 `Term::Branch` 指向 then/else 入口；`then_` 是“不是 `follow` 的那一侧”，`else_` 只在另一侧非空时存在；`follow` 是区域内以区域出口封顶的立即后支配点，两侧都以 `Return`/`Throw` 终止时为 `None`。条件极性由 `convert` 决定，`Region` 不存极性。
 5. `Loop.header` 是回边目标且支配所有 latch；`While` 的 `header` 是条件分支且恰好一个后继在循环外；`DoWhile` 没有顶部条件分支且循环体内恰好一个 latch 分支回 `header`，多于一个 latch 时降为 `Infinite`；`Infinite` 的出口只能是 `Break`/`Return`/`Throw`。`follow` 在出口唯一时给出，否则 `None`。
-6. `Switch` 只在所有 case/default 目标都能在 `follow` 闭合时生成；`cases` 按 key 升序存，`convert` 按目标 `start_pc` 排序输出；多个 key 指向同一目标时重复 key；`default` 目标等于 `follow` 时为 `None`；case 目标等于 `follow` 时用 `Break` 叶子表示空 case；fallthrough 由 case body 的终结符（`Goto(下一个 case 入口)`）推导，不另存字段。
+6. `Switch` 只在所有 case/default 目标都能在 `follow` 闭合时生成；`cases` 按 key 升序存，`convert` 按目标 `start_pc` 排序输出；多个 key 指向同一区域时共享同一个 `RegionId`（见不变量 1），`convert` 把它们合并成一个 `SwitchCase.keys`；`default` 目标等于 `follow` 时为 `None`；case 目标等于 `follow` 时用 `Break` 叶子表示空 case；fallthrough 由 case body 的终结符推导（`Goto(下一个 case 入口)` 或 `If.follow = 该入口` 为 fallthrough，`Goto(follow)`/`Return`/`Throw` 为补 `break`），不另存字段。
+
+   `follow` 的首选仍是「以区域出口封顶的 `ipdom(header)`」，`Some(boundary)` 表示封顶到区域出口。javac 常见形态里部分 case body 以 `Return`/`Throw` 结束，此时 `ipdom(header)` 是虚拟出口，真正的汇合只是「所有 case body 的共同正常出口」；`structure` 用一趟可回滚的探测结构化求这个汇合点（用于生成案例里的 `switch { … }` 之后继续的语句），探测不到就退回区域出口。case body 只能从 `follow` 或按 `start_pc` 排序的「下一个 case body 入口」离开；其余情形（跳进别的 case、跳到 follow 之外、多出口）都属于 D/S 边界（[#37](https://github.com/sodekim/kurisu/issues/37)），当前显式拒绝而不是造 if 链。
 7. `Break`/`Continue` 的 label 必须指向外层 `Labeled`/`Loop`；`Continue` 只能指向循环；最内层目标用无 label 形式。
 8. `Labeled` 只在被 `Break`/`Continue` 引用时生成；label 在源与目标的 LCA 分配，按 Region 树前序首次引用稳定编号。
 9. `Return`/`Throw` 只作为 Region 叶子出现；`Seq` 的最后一个元素可以是它们。
@@ -494,6 +522,12 @@ pub enum Stmt {
         update: Vec<Stmt>,
         body: Box<Stmt>,
     },
+    ForEach {
+        local: LocalId,
+        ty: TypeVarId,
+        iterable: Expr,
+        body: Box<Stmt>,
+    },
     Switch {
         selector: Expr,
         cases: Vec<SwitchCase>,
@@ -515,9 +549,10 @@ pub enum Stmt {
 }
 
 pub struct SwitchCase {
-    pub keys: Vec<i32>,          // 共享同一 body 的 case 合并
+    pub keys: Vec<i32>,          // 共享同一 body 的 case 合并；空 = 只有 default 标签
     pub body: Vec<Stmt>,
     pub falls_through: bool,     // false 时 emit 补 break
+    pub is_default: bool,        // 该组同时带 default: 标签（default 不在最后或与 case 共 body）
 }
 
 pub struct Catch {
@@ -577,12 +612,19 @@ pub enum ExprKind {
     },
     New(ClassRef),
     NewArray { elem: TypeRef, dims: Vec<Expr> },
+    /// `new T[] { v0, v1, ... }` restored by the `array_init` pass.
+    ArrayInit { elem: TypeRef, values: Vec<Expr> },
     Cast { value: Box<Expr>, to: TypeRef },
     BinOp { op: BinOpKind, lhs: Box<Expr>, rhs: Box<Expr> },
     UnOp { op: UnOpKind, value: Box<Expr> },
     InstanceOf { value: Box<Expr>, ty: TypeRef },
     Length(Box<Expr>),
-    Lambda { params: Vec<LocalId>, body: Box<Body> },
+    Lambda {
+        params: Vec<LocalId>,        // SAM 形参，属 body.vars
+        body: Box<Body>,             // 成品 IR-B，外层 pass 不进入
+        captures: Vec<Expr>,         // 捕获值，属**外层** body 的类型/变量空间
+        anon: Option<ErasedSam>,     // Some = 第 2 档，渲染成匿名类
+    },
     MethodRef {
         form: MethodRefForm,
         owner: ClassRef,
@@ -596,7 +638,7 @@ pub enum ExprKind {
 
 `Expr` 是嵌套树，不是 arena。`convert` 负责从 `ValueArena` 内联或物化临时变量；物化后的临时变量是 `ExprKind::Local(LocalId)`，由 `VarDecl`/`Assign` 定义。
 
-`NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
+`NewArray.elem` 是数组类型（`TypeRef::Array(base, rank)`），`dims.len() <= rank`；渲染为 `new base[d0]...[dk-1]` 再补 `rank - k` 个 `[]`。`ArrayInit.elem` 同样是完整数组类型，`values` 是 `new T[] { ... }` 的元素；它只由 `array_init` 从常量长度分配加连续 `0..n-1` store 提升，`emit` 不自行构造。`InstanceOf.ty` 收 `TypeRef`，因为 `instanceof` 的操作数可以是数组类型。
 
 `Constant` 是 `model` 的常量视图，v0.1 至少覆盖 `Int(i32)`、`Long(i64)`、`Float(f32)`、`Double(f64)`、`String(Arc<str>)`、`Char(char)`、`Boolean(bool)`、`Null`、`Class(TypeRef)`、`MethodType(MethodDescriptor)`、`MethodHandle(MethodHandleRef)`。后两种只作为 bootstrap 实参被消费；它们出现在源码位置（`LDC`）时输出侧无法表达 → 方法级 `Unrepresentable`（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
 
@@ -621,13 +663,13 @@ pub struct BlockResult {
 3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`（类实例创建）、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量；**数组创建不是语句表达式**，`NewArray` 落到语句位时一律物化成 `VarDecl`（§3.5）。
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
-6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`。
+6. `Stmt::Switch` 的 keys 唯一；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
 7. `Stmt::Try` 的 catches 按异常表顺序；`resources` 按源码顺序；`finally_` 只在折叠成功后存在。
 8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；enter/exit 与 catch 体必须用同一个 `LocalId`；emit 输出 `synchronized`，不输出裸 monitor。
 9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
 10. `Expr.bci` 是源值/指令偏移；合成节点取最小子节点 bci，未知为 `0`。
 11. `Stmt::Block.label` 与 `Stmt::Labeled` 不嵌套同 label；`Labeled` 是通用形式。
-12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。
+12. `ExprKind::Lambda.body` 是成品 IR-B：外层 pass 不进入、不改写；它的 `TypeTable`/`VarTable` 与外层独立。`ExprKind::Lambda.anon` 是第 2 档（ADR 0008 §6）的只读标记，由 `lambda` 阶段写入、`convert` 原样搬运，`emit` 据此改印匿名类；任何 pass 不得改写它。
 13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
@@ -954,14 +996,14 @@ values sumTo (int) -> int access=static  count=14
 - 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  blk=b<k>  args=[..]  eff=<mask>`。`blk=` 是 `Value.def_block`，§3.5 的唯一归属依据：克隆块与被克隆块同 `bci`，只有它能把两者分开。
 - `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls, sync` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
-- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`localput x1.0`、`outer-this <level>`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
 - `invoke dynamic` 的调用点文本是 `invoke dynamic <bootstrap>`，bootstrap 按下面的形态渲染：
 
 ```text
 bootstrap invokestatic java/lang/invoke/LambdaMetafactory.metafactory:(...) args=[methodtype(()->void), methodhandle(invokespecial Shapes.lambda$lambda$0:()V), methodtype(()->void)]
 ```
 
-  `BootstrapArg` 依次渲染为 `methodtype(<desc>)`、`methodhandle(<kind> <owner>.<name><desc>)`、`class <owner>`、`int <n>`、`"<string>"`；`kind` 用 `invokestatic`/`invokevirtual`/`invokespecial`/`invokeinterface`/`newinvokespecial`。
+  `BootstrapArg` 依次渲染为 `methodtype(<desc>)`、`methodhandle(<kind> <owner>.<name><desc>)`、`class <owner>`、`int <n>`、`"<string>"`、`other`；`kind` 用 `invokestatic`/`invokevirtual`/`invokespecial`/`invokeinterface`/`newinvokespecial`。
 
 ### 8.4 region
 
@@ -978,7 +1020,7 @@ region sumTo (int) -> int access=static  regions=8 labels=1
 ```
 
 - 结构行 `r<id> <kind> [attrs]`，子行缩进一级。
-- `If` 子行加 `then`/`else` 前缀（`else` 缺失时不打印）；`Loop` 的 body 直接缩进，不加前缀；`Try` 用 `body`/`catch <type>:`/`finally:` 前缀；`Switch` 用 `case <key>:`/`default:` 前缀；`Labeled` 写 `r<n> labeled label=lbl<m>` 后接缩进的 body。
+- `If` 子行加 `then`/`else` 前缀（`else` 缺失时不打印）；`Loop` 的 body 直接缩进，不加前缀；`Try` 用 `body`/`catch <type>:`/`finally:` 前缀；`Switch` 写 `r<n> switch header=b<a> follow=b<b|->`，子行用 `case <keys>:`/`default:` 前缀，共享同一 body 的 keys 逗号连接且 body 只打印一次；`Labeled` 写 `r<n> labeled label=lbl<m>` 后接缩进的 body。
 - `break`/`continue` 的 label、`return`/`throw` 的 value 内联在同一行。
 
 ### 8.5 body
@@ -1011,9 +1053,10 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
-- `lambda` 行写 `lambda params=[x0.0,x1.0]`，其 body 直接缩进（它是成品 IR-B，缩进规则与 `body` 头行之下相同）；空形参写 `params=[]`。
+- `outer-this <level>  ty=<type>  bci=<n>` 是 `ExprKind::OuterThis` 的表达式节点行。
+- `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。第 2 档（`anon` 为 `Some`）在 `params=[...]` 之后加 ` fallback=anonymous`，第 1 档不变。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
 - `methodref` 行写 `methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`；`bound`/`super` 的 receiver 作为唯一子节点缩进。
 
 ### 8.6 CLI
@@ -1048,8 +1091,25 @@ body sumTo (int) -> int access=static
 - 模块依赖图变更需要 ADR。
 - 本次 `Region` 形状变更（新增 `Dispatch`、删除 `LoopKind::For`）记录在 [`docs/adr/0003-control-flow-structuring.md`](../../docs/adr/0003-control-flow-structuring.md)。
 - 本次 IR-A 补洞（`NewArray`/`FieldPut`/`ArrayStore`/`MonitorEnter`/`MonitorExit`、`InstanceOf` 收 `TypeRef`、`ClassRef` 含数组二进制名、`EffectMask::SYNC`、`convert` 补 `&Cfg` 入参与 §3.5 落位规则）记录在 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)。
+- `ValueOp::LocalPut` 与 `VarInfo.synthetic` 是 v0.1 施工时补上的局部写形状：没有 `LocalPut` 时，栈 SSA 的 `LocalGet` 版本变化无法落成语句。它是契约缺口填充（不是重开既有决策）：`convert` 负责落成 `VarDecl`/`Assign`，`names` 用 `synthetic` 区分 `t<k>` 与 `v<n>`。
 - `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
+- `Stmt::ForEach` 是 [#28](https://github.com/sodekim/kurisu/issues/28) 的加法形状：`structure` 只产 `LoopKind::While`，`loop_form` 从规范数组/`Iterator` 形状提升，emit 与 body dump 同步渲染；`Region` 仍不出现 `LoopKind::For`。
+- `ForEach`/`ArrayInit`/`Caught`/`LocalPut` 与 Try 不变量松弛的单一落点见 [`docs/adr/0013-v0.1-implementation-erratum.md`](../../docs/adr/0013-v0.1-implementation-erratum.md)。
 - `Ctx` 方法只增不改；新增方法要给默认实现或同步更新所有实现。
+
+### 9.1 #30 施工补充（异常、finally、TWR）
+
+以下是 [#30](https://github.com/sodekim/kurisu/issues/30) 落地的加法形状与实现约定，均不改既有字段：
+
+- **`ValueOp::Caught`**（IR-A 加法）。`lift` 把异常表 handler 入口作为普通块纳入 CFG，入口栈是 `[Caught]`（`ty` 为 catch 类型，catch_all 为 `java/lang/Throwable`，多类型时退 `Throwable`）。javac 的 handler 以 `astore` 开头，所以它恰好被一条 `LocalPut` 消费；`convert` 把这条 `LocalPut` 当作 `catch` 参数声明（见下），不落语句，值本身没有表达式形态。
+- **handler 入口的局部状态**：只取「所有覆盖块（不含其它 handler 入口）命名同一版本」的槽位，其余为未定义。handler 由任意抛出点进入，跨路径合并会造出只在某条路径存在、且 Java 作用域已经结束的局部（例如嵌套 handler 的 catch 参数）。`StackMapTable` 帧只用于补类型。
+- **`Region::Try` 的来源**：处理器组（共享 handler 的异常表条目，自覆盖条目先丢弃）。组内 `Any` 条目可以有多段（`finally`/`synchronized` 在循环里的多段），typed 条目按 kind 合并后各 kind 的 covered 必须相同（multi-catch）；`Any` 与 typed 不混挂。组间关系按正常可达块集合判真包含/相等/不相交，其余 `TryOverlap`。`structure` 在 `min_start_pc` 处建 `Region::Try`，`body` 由普通 outside-in 递归产出、不裁剪；`follow` 取 covered 出口的局部 ipdom（单出口穿过「只被 covered 块到达」的收尾块与终止尾块）。同一入口的多个组按 covered 从小到大嵌套（内层先建，外层 body = 内层 `Try` + 从它的 follow 起的外层尾部）。`finally_` 在 `structure` 里恒为 `None`，折叠归 IR-B。
+- **`Region::Try` 的 handler 边界只在其组的最早 start_pc 处出现一次**。同一 handler 保护多段代码时（TWR 的 suppression handler 在正常路径与异常路径各有一份），后续段不另开 `Try`——这正是 ADR 0009「structure 不识别收尾块、只建边界」的后果；TWR 的判据因此按「抑制段存在」而非「每份拷贝都带抑制」判，见 `try_resources`。
+- **`Stmt::Try` 的降级**：`Region::Try` 的每个 `CatchClause` 对应一个 `Catch`；handler 入口块的 `LocalPut`（`astore`）就是 `Catch.param` 的声明，不落语句；`Region::Try.finally_` 为 `None` 时 `Stmt::Try.finally_` 也为 `None`。catch 类型 `CatchKinds::Any` 打印为 `Throwable`。
+- **`finally` pass**：仅当 Try 恰有一个 catch_all 子句（且在最后）、子句体为 `F; throw t`（`t` 不在 `F` 读）、`F` 正常完成、try body 的每个 `Return`/`Break`/`Continue` 前有 `F` 的结构同构拷贝（`Throw` 豁免：异常路径由 catch-all 跑 `F`）、正常落出前的那份拷贝也在、且 `F` 在预算内时折叠；否则保留脱糖形态并记 `PassStats.skipped`。同构比较忽略 `bci`/`TypeVarId`，合成临时变量按出现顺序配对，源码变量必须同一 `LocalId`（`coalesce` 已跑过）。
+- **`try_resources` pass**：认 A（javac 7/8：`primary` 局部 + 抑制段）与 B（JDK 9+ `--release 8`：无 `primary`，抑制挂在入站异常）两形态，四项判据齐才合成 `Stmt::Try.resources`；缺一项整体保留脱糖形态并记 `PassStats.skipped`。A 形态若两条编译器生成的 catch 子句无法折成 `try (...)`，合成一条 catch-all（`primary = t` + 收尾体 + `throw t`）——两个 `Throwable` 子句不是合法 Java。`$closeResource` 不识别。
+- **`convert` 的两处作用域修正**（`Region` 语句落位带来的后果）：① `Try` 内声明、`Try` 外读取的局部提升为 `Try` 前的裸声明，内部声明改成赋值；② 从未被读取的槽位写入（含只为它存在的 phi）不再落语句，避免把 catch 参数这类作用域已结束的局部带出子句。
+- **dump 文案**：`region` 的 Try 行是 `try entry=b<n>`，子行 ` body` / ` catch [<kinds>]:` / ` finally:`；`body` 的 Try 是 `try`，资源行 ` resource x<n>.<v> : <type>`，子句行 ` catch [<kinds>] (x<n>.<v>):`。两处文案与 §8.4/§8.5 的原句一致到语义粒度，逐字节以 `tests/golden/` 为准。

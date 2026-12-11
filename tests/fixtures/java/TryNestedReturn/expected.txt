@@ -1,0 +1,16 @@
+nested 3
+4
+nested -3
+3
+inner 5
+2
+inner 0
+-1
+multi 4
+ok4
+multi 1
+state
+multi 2
+unsupported
+multi 3
+runtime

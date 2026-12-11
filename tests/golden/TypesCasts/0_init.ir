@@ -1,0 +1,7 @@
+body <init> () -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.TypesCasts.value : java.lang.Number
+      local x0.0  ty=demo.TypesCasts  bci=4
+      const null  ty=java.lang.Object  bci=5
+    return

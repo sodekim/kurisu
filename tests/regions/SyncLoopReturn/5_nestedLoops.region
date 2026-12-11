@@ -1,0 +1,29 @@
+region nestedLoops (int) -> int access=-  regions=26 labels=0
+  r25 seq
+    r0 block b1
+    r23 try entry=b2
+      body
+        r19 seq
+          r1 block b2
+          r2 loop kind=while header=b3 follow=b12
+            r16 seq
+              r3 block b4
+              r4 loop kind=while header=b5 follow=b9
+                r10 seq
+                  r9 if branch=b6 follow=-
+                    then r7 seq
+                      r5 block b8
+                      r6 continue
+                    else r8 break
+              r15 if branch=b9 follow=-
+                then r13 seq
+                  r11 block b11
+                  r12 continue
+                else r14 break
+          r17 block b12
+          r18 block b13
+      catch [any]:
+        r22 seq
+          r20 block b14
+          r21 block b15
+    r24 block b16

@@ -1,0 +1,11 @@
+body classBlock () -> void access=-
+  seq
+    synchronized
+      lock
+        const demo.SyncBlock.class  ty=java.lang.Class  bci=0
+      body
+        seq
+          assign field virtual demo.SyncBlock.n : int op=add
+            local x0.0  ty=demo.SyncBlock  bci=5
+            const 4  ty=int  bci=10
+    return

@@ -1,0 +1,5 @@
+body boundRef () -> java.lang.Runnable access=-
+  seq
+    return
+      methodref bound demo.LambdaCapture.bump() -> int  ty=java.lang.Runnable  bci=1
+        local x0.0  ty=demo.LambdaCapture  bci=0

@@ -1,0 +1,7 @@
+body <init> (java.lang.String) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.MethodRefs.tag : java.lang.String
+      local x0.0  ty=demo.MethodRefs  bci=4
+      local x1.0  ty=java.lang.String  bci=5
+    return

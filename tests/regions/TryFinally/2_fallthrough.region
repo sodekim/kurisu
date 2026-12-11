@@ -1,0 +1,12 @@
+region fallthrough (int) -> int access=static  regions=9 labels=0
+  r8 seq
+    r0 block b1
+    r7 try entry=b2
+      body
+        r4 seq
+          r1 block b2
+          r2 block b3
+          r3 block b5
+      catch [any]:
+        r6 seq
+          r5 block b4

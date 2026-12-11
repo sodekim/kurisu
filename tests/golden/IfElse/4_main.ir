@@ -1,0 +1,48 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke static demo.IfElse.sign(int) -> int  ty=int  bci=4
+          const 5  ty=int  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=10
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=18
+        local x2.0  ty=java.io.PrintStream  bci=10
+        invoke static demo.IfElse.sign(int) -> int  ty=int  bci=15
+          const -5  ty=int  bci=13
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=21
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=28
+        local x3.0  ty=java.io.PrintStream  bci=21
+        invoke static demo.IfElse.sign(int) -> int  ty=int  bci=25
+          const 0  ty=int  bci=24
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=31
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=65
+        local x4.0  ty=java.io.PrintStream  bci=31
+        binop add  ty=java.lang.String  bci=43
+          binop add  ty=java.lang.String  bci=43
+            invoke static demo.IfElse.classify(int) -> int  ty=int  bci=43
+              const 10  ty=int  bci=41
+            const " "  ty=java.lang.String  bci=49
+          invoke static demo.IfElse.classify(int) -> int  ty=int  bci=56
+            const 9  ty=int  bci=54
+    decl x7.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=68
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=103
+        local x7.0  ty=java.io.PrintStream  bci=68
+        binop add  ty=java.lang.String  bci=81
+          binop add  ty=java.lang.String  bci=81
+            invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=81
+              const 200  ty=int  bci=78
+            const " "  ty=java.lang.String  bci=87
+          invoke static demo.IfElse.clamp(int) -> int  ty=int  bci=94
+            const 50  ty=int  bci=92
+    return

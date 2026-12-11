@@ -1,0 +1,11 @@
+body literal () -> int[] access=static
+  seq
+    decl x1.0 : int[]
+      arrayinit int[]  ty=int[]  bci=1
+        const 3  ty=int  bci=5
+        const 1  ty=int  bci=9
+        const 4  ty=int  bci=13
+        const 1  ty=int  bci=17
+        const 5  ty=int  bci=21
+    return
+      local x1.0  ty=int[]  bci=1

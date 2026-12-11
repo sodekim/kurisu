@@ -1,0 +1,88 @@
+body multi (int) -> java.lang.String access=static
+  seq
+    try
+      body
+        seq
+          if
+            cond
+              binop ne  ty=boolean  bci=2
+                local x0.0  ty=int  bci=0
+                const 1  ty=int  bci=1
+            then
+              seq
+                if
+                  cond
+                    binop ne  ty=boolean  bci=17
+                      local x0.0  ty=int  bci=15
+                      const 2  ty=int  bci=16
+                  then
+                    seq
+                      if
+                        cond
+                          binop ne  ty=boolean  bci=32
+                            local x0.0  ty=int  bci=30
+                            const 3  ty=int  bci=31
+                        then
+                          seq
+                            decl x1.0 : java.lang.String
+                              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=61
+                                invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=58
+                                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=54
+                                    invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=49
+                                      new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=45
+                                    const "ok"  ty=java.lang.String  bci=52
+                                  local x0.0  ty=int  bci=57
+                            decl x5.0 : java.lang.String
+                              local x1.0  ty=java.lang.String  bci=90
+                            return
+                              local x5.0  ty=java.lang.String  bci=90
+                        else
+                          seq
+                            throw
+                              invoke special java.lang.ArithmeticException.<init>(java.lang.String) -> void  ty=java.lang.ArithmeticException  bci=41
+                                new java.lang.ArithmeticException  ty=java.lang.ArithmeticException  bci=35
+                                const "three"  ty=java.lang.String  bci=39
+                  else
+                    seq
+                      throw
+                        invoke special java.lang.UnsupportedOperationException.<init>(java.lang.String) -> void  ty=java.lang.UnsupportedOperationException  bci=26
+                          new java.lang.UnsupportedOperationException  ty=java.lang.UnsupportedOperationException  bci=20
+                          const "two"  ty=java.lang.String  bci=24
+            else
+              seq
+                throw
+                  invoke special java.lang.IllegalStateException.<init>(java.lang.String) -> void  ty=java.lang.IllegalStateException  bci=11
+                    new java.lang.IllegalStateException  ty=java.lang.IllegalStateException  bci=5
+                    const "one"  ty=java.lang.String  bci=9
+      catch [java.lang.IllegalStateException] (x1.1):
+        seq
+          decl x2.0 : java.lang.String
+            const "state"  ty=java.lang.String  bci=93
+          return
+            local x2.0  ty=java.lang.String  bci=121
+      catch [java.lang.UnsupportedOperationException] (x1.2):
+        seq
+          decl x2.1 : java.lang.String
+            const "unsupported"  ty=java.lang.String  bci=124
+          return
+            local x2.1  ty=java.lang.String  bci=152
+      catch [java.lang.RuntimeException] (x1.3):
+        seq
+          decl x2.2 : java.lang.String
+            const "runtime"  ty=java.lang.String  bci=155
+          return
+            local x2.2  ty=java.lang.String  bci=183
+      finally:
+        seq
+          decl x9.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=186
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=208
+              local x9.0  ty=java.io.PrintStream  bci=186
+              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=205
+                invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=202
+                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=198
+                    invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=193
+                      new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=189
+                    const "multi "  ty=java.lang.String  bci=196
+                  local x0.0  ty=int  bci=201

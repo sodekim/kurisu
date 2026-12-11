@@ -1,0 +1,7 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call this
+    assign field virtual demo.FieldInitFinal.partial : int
+      local x0.0  ty=demo.FieldInitFinal  bci=4
+      local x1.0  ty=int  bci=5
+    return

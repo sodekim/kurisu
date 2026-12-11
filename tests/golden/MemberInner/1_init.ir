@@ -1,0 +1,15 @@
+body <init> (demo.MemberInner, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.MemberInner.seed : int
+      outer-this 0  ty=demo.MemberInner  bci=9
+      local x2.0  ty=int  bci=10
+    assign field static demo.MemberInner.calls : int op=add
+      const 1  ty=int  bci=17
+    assign field virtual demo.MemberInner.Inner.total : int
+      local x0.0  ty=demo.MemberInner.Inner  bci=22
+      binop add  ty=int  bci=28
+        fieldget virtual demo.MemberInner.seed : int  ty=int  bci=24
+          outer-this 0  ty=demo.MemberInner  bci=23
+        local x2.0  ty=int  bci=27
+    return

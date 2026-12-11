@@ -1,0 +1,30 @@
+body returnAfterLoop (int) -> int access=-
+  seq
+    decl x2.0 : int
+      const 0  ty=int  bci=0
+    decl x6.0 : java.lang.Object
+      fieldget virtual demo.SyncLoopReturn.lock : java.lang.Object  ty=java.lang.Object  bci=3
+        local x0.0  ty=demo.SyncLoopReturn  bci=2
+    synchronized
+      lock
+        local x6.0  ty=java.lang.Object  bci=3
+      body
+        seq
+          for
+            init
+              decl x4.0 : int
+                const 0  ty=int  bci=9
+            cond
+              unop not  ty=boolean  bci=15
+                binop ge  ty=boolean  bci=15
+                  local x4.0  ty=int  bci=12
+                  local x1.0  ty=int  bci=14
+            step
+              assign x4.0 op=add
+                const 1  ty=int  bci=23
+            body
+              seq
+                assign x2.0 op=add
+                  local x4.0  ty=int  bci=19
+    return
+      local x2.0  ty=int  bci=29

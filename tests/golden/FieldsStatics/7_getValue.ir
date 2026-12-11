@@ -1,0 +1,5 @@
+body getValue () -> int access=-
+  seq
+    return
+      fieldget virtual demo.FieldsStatics.value : int  ty=int  bci=1
+        local x0.0  ty=demo.FieldsStatics  bci=0

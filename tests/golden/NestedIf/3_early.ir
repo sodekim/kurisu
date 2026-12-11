@@ -1,0 +1,26 @@
+body early (int) -> int access=static
+  seq
+    if
+      cond
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+      then
+        seq
+          return
+            const 0  ty=int  bci=16
+      else
+        seq
+          if
+            cond
+              binop le  ty=boolean  bci=7
+                local x0.0  ty=int  bci=4
+                const 10  ty=int  bci=5
+            then
+              seq
+                return
+                  const 12  ty=int  bci=13
+            else
+              seq
+                return
+                  const 11  ty=int  bci=10

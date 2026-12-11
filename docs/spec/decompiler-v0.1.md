@@ -78,7 +78,12 @@ bitflags = "2.13.2"
 
 [dev-dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11.3"          # T2 manifest/tree checksums only
 toml = "1.2.3"
+
+[workspace]
+members = ["vendor/cafebabe"]
+default-members = [".", "vendor/cafebabe"]
 
 [patch.crates-io]
 cafebabe = { path = "vendor/cafebabe" }
@@ -91,7 +96,8 @@ cafebabe = { path = "vendor/cafebabe" }
 - **smallvec**：IR 的 `SmallVec` 形状（`Block.succ/pred`、`Value.args`）。
 - **cesu8**：`Constant::String` 的 `StringBytes` 解码；解码失败回退 `Unrepresentable`，不 `unwrap`。
 - **bitflags**：`model::AccessFlags` 与 `EffectMask`。允许 cafebabe 自带 `bitflags 1.3.2` 与直接依赖 `2.13.2` 共存；不为了省一次编译改版本。
-- **不引入 `anyhow`、`clap`、`rayon`、`serde_json`**：库返回 `DiagError`；CLI 手写参数解析；v0.1 单线程；dev 只加 `serde`/`toml` 读 manifest/baseline。
+- **不引入 `anyhow`、`clap`、`rayon`、`serde_json`**：库返回 `DiagError`；CLI 手写参数解析；v0.1 单线程；dev 只加 `serde`/`toml` 读 manifest/baseline，另加 `sha2` 校验 T2 的 manifest 归档与 class 树（§9.4、附录 D）。
+- **`[workspace]`** 只包含根 crate 与 `vendor/cafebabe`，让 `cargo test --workspace` 同时覆盖 vendor 补丁测试；不改变“单 crate”的公开面。
 - `[profile.release]` 保持默认 `panic = "unwind"`；不设 `abort`。panic 在 CLI 边界 `catch_unwind` 兜底（§7.5）。
 
 ### 3.2 工具链
@@ -352,6 +358,7 @@ bytes
    理由：流水线有 `nest`/`lambda`/`types` 三个 stage，但枚举没有对应项；`NestUnresolved`、lambda 诊断与 `TypeSolveDiverged` 目前无 stage 可写。`Stage` 顺序按流水线：`Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pass, Inits, Emit`。
 3. **`src/ir/CONTRACT.md` §8.8 golden 路径**：`<method>.java` 与“一个 Unit 一个 .java”冲突；改为 `.ir` 按方法（带方法表索引），`.java` 按输出单元（`<Root>.java`）。
 4. **ADR 0011 §7/§8 的引用点延伸**（Q12 确认，不改 21 条决策）：输入类体内引用局部/匿名类（无 `InnerClasses` 自条目、`inner_name == None`，如 `Outer$1`）时，该方法级 `NestUnresolved`（error，4）；该类型出现在签名/字段类型里则类级 `EmitFailed`（5）。`src/emit/CONTRACT.md` §3.3/§6 同步补这一句。
+5. **ADR 0009 的 synchronized 锁身份**（施工记录 #31）：§5.9 的“三处 lock 同一 `LocalId`”按上文修正为“同一锁对象；enter 与 saved 初始化同值，exit/handler 用同一 saved `LocalId`”。不改折叠条件。
 
 除此之外不改契约；ADR 0008/0009/0010/0011/0012 要求的形状已经在两份契约里，施工时按契约执行，不重开。
 
@@ -428,6 +435,7 @@ bytes
 - 捕获值放 `ValueOp::Lambda.args`，实例 impl 的 `args[0]` 是接收者；内联用替换，不用体内前奏赋值；effectively-final 需要时物化一次性合成临时变量。
 - 方法引用形态由 `implMethod` 引用种类 + 形参个数判定：`Type`/`Ctor`/`Bound`/`Super`；不自洽 → 不识别。
 - 阶梯：lambda/方法引用 → 匿名类回退（仅 `FLAG_BRIDGES` 不相容）→ 拒绝（`Unrepresentable`，4）。javac 8 输入第 1 档覆盖全部形状。
+- 匿名类回退：方法签名取擦除的 `samMethodType`，body 前奏 cast 到实例化形参类型并内联，`this` 捕获打印 `Outer.this`，记 `SugarDiverged`（warn，退出码 0）；无 body（方法引用）、body 反编译失败、或 `FLAG_MARKERS` 非空时仍到第 3 档。
 - 序列化：`FLAG_MARKERS` 非空 → `(A & B)` 交集 cast（`TypeRef::Intersection` 只打印）；`$deserializeLambda$` 丢弃 + `SugarDiverged`。
 - `Ctx::sam` 已删除；SAM 名/擦除签名/实例化签名都来自 bootstrap。
 - `Budget::max_lambda_depth`（ADR 0005）；超限调用点走第 3 档，不截断子树、不记 `StructDepthExceeded`。
@@ -493,8 +501,8 @@ coalesce → try_resources → finally → synchronized → names
 - 优先级：机器码 handler（TWR suppression/primary、synchronized 出口）→ finally → typed catch → catch-all。
 - `structure` 只建 `Try` 边界；body 不被 covered 裁剪；handler 入口不进 body；`follow` 取 covered 出口局部 ipdom。
 - `finally` 五条全满足才折：单 catch-all、handler 体 `F + throw(t)`、`F` 正常完成、每个终结符前有同构复制体、预算内；否则保留 `catch (Throwable t) { F; throw t; }`。abrupt finally 不折。
-- `synchronized` 折叠条件：`saved` 单定义、所有使用点都是 monitor、body 每个终结符前有 `MonitorExit(saved)`、catch 体恰两条、三处 lock 同一 `LocalId`。
-- TWR 认 A（javac 7/8）与 B（JDK 9+ `--release 8`）两形态；四项齐才合成 `try (R r = init)`；缺一项整体脱糖，不认半套；`$closeResource` 不认。
+- `synchronized` 折叠条件：`saved` 单定义、所有使用点都是 monitor、body 每个终结符前有 `MonitorExit(saved)`、catch 体恰两条；`saved` 的初始化表达式与 `MonitorEnter` 操作数是同一个值，body/catch 的所有 exit 都是 `MonitorExit(saved)`。**勘误（ADR 0009 施工记录 #31）**：javac 的 `dup; astore saved; monitorenter` 让 enter 用原值、exit 用 saved 副本，因此“三处 lock 同一 `LocalId`”不可实现；三处指同一锁对象，enter 与 saved 初始化同值，exit 与 handler 用 `saved` 的同一 `LocalId`。
+- TWR 认 A（javac 7/8）与 B（JDK 9+ `--release 8`）两形态；四项齐才合成 `try (R r = init)`；缺一项整体脱糖，不认半套；`$closeResource` 不认。**实现边界（ADR 0013 §3）**：v0.1 只折单资源 A/B；多资源嵌套 A 形态的外层 cleanup 与内层 primary 交叉时保留脱糖形态，单资源 A/B 与 TWR+finally 有 T0/T1 覆盖。
 - 合成 pass 顺序 TWR → finally → synchronized；外层用户 catch/finally 在内层 `Try` 外，必要时扁平化。
 - 回退地板：catch/finally/TWR 识别失败一律脱糖，不拒绝；只有 `TryOverlap`（structure）与 `SyncUnpaired`（pass）方法级拒绝。
 
@@ -736,9 +744,9 @@ Try 'kurisu --help' for more information.
 
 ### 9.4 T2
 
-- 语料：`cfr_tests` 的 `src_8`（3,244）+ JDK 8 `rt.jar`（19,502）+ 91 个边缘 class = 22,837；`corpus/MANIFEST.toml` 记录 license/attribution/rev/checksum；`corpus/` 除 `MANIFEST.toml`/`baseline.toml` 外 gitignore。
-- 流程：逐 class 调 `decompile_with`；per-class 120s 看门狗；记录 `Report`；聚合 baseline；任何 panic 算失败。
-- 门：解析 22,837/22,837；无 panic；`class_failures`、每个阈值触发计数 ≤ baseline；D+S 率不比 baseline 高 0.5pp；T1 不新增 S。
+- 语料：四个常用库（commons-lang3 3.14.0、guava 33.0.0-jre、jackson-databind 2.17.0、asm 9.6，合计 3,244）+ JDK 8 `rt.jar`（19,502）+ 91 个边缘 class = 22,837；`corpus/MANIFEST.toml` 记录 license/attribution/rev/checksum；`corpus/` 除 `MANIFEST.toml`/`baseline.toml` 与 `edge/` 生成器/源码外 gitignore。**勘误（#39）**：本规格早期把 3,244 写成 `cfr_tests/src_8`；该目录实际只有 297 个 `.java`，研究笔记的 3,244 是上述四库 jar，逐 jar 计数为 403 + 2,018 + 784 + 39。详见附录 D。
+- 流程：逐 class 调 `decompile_with`；per-class 120s 看门狗；记录 `Report`；聚合 baseline；任何 panic 算失败。语料同时做 cafebabe 解析门（`parsed`/`parse_failures`），以产品 `decompile_with` 结果做 `class_failures` ratchet；major ≠ 52 的输入按 §12 计入 `out_of_scope`，不伪造成功。
+- 门：cafebabe 解析 22,837/22,837（`parse_failures == 0`）；无 panic；`class_failures`、`out_of_scope`、每个阈值触发计数 ≤ baseline；D+S 率不比 baseline 高 0.5pp；T1 不新增 S。
 - 时间只报告；`[timing]` 不参与 ratchet。
 - 收窄循环：每次发布取 T2 中 count 最大的 reason，补一个 fixture、实现对应模式；baseline 只降不升。
 
@@ -831,7 +839,7 @@ M2/M3 都只依赖 M1；发布顺序固定 M2 → M3，但可并行开发、合�
 
 验收：
 
-- T2 22,837/22,837 解析零失败、无 panic、per-class 120s 看门狗。
+- T2 22,837/22,837 parser 成功零失败（`parse_failures == 0`）、无 panic、per-class 120s 看门狗。
 - `class_failures`、每个阈值触发计数 ≤ baseline；D+S 率 ≤ baseline + 0.5pp；T1 不新增 S。
 - 全语料双跑逐字节一致（或逐类一致）；T3 差分报告生成、不设门。
 - `cargo build --release` + CLI 退出码矩阵 + `--help`/`--version` 复验。
@@ -891,6 +899,7 @@ v0.1 成品实现、开 PR、合并 main、性能打磨、真实语料全量跑�
 | [0010 有界复制](../adr/0010-bounded-copy-value-ownership.md) | 值随块克隆、`def_block` 归属、`Phi` 补项、非 `Phi` 槽位拒绝、预算口径、`CopyRejected`。 |
 | [0011 嵌套类与合成成员](../adr/0011-nested-class-synthetic-members.md) | 成员嵌套输入宿主壳、`this$k` → `Outer.this`、`access$`/`$SwitchMap` 拒绝、局部/匿名输入类级失败。 |
 | [0012 构造器与初始化](../adr/0012-constructor-initialization.md) | `inits` 阶段、显式 `CtorCall`、字段初值、final 覆盖、enum header、访问器构造器、`CtorUnrepresentable`。 |
+| [0013 v0.1 施工勘误](../adr/0013-v0.1-implementation-erratum.md) | 加法 IR 形状（`ForEach`/`ArrayInit`/`Caught`/`LocalPut`）、Try 不变量松弛、D/finally/TWR 回退边界。 |
 
 ## 14. 决策落点矩阵
 
@@ -993,8 +1002,9 @@ file_count = 19502
 sha256 = "<rt.jar sha256>"
 ```
 
-- `corpus/` 除 `MANIFEST.toml` 与 `baseline.toml` 外全部 gitignore。
+- `corpus/` 除 `MANIFEST.toml`、`baseline.toml` 与 `edge/`（生成器 + 源码）外全部 gitignore。
 - T2 缺任何 corpus 条目/校验失败必须失败，不 skip。
+- #39 的实现扩展（`source`、`tree_sha256`、`note`、`kind = "generated"`）见附录 D。
 
 ### B.3 `corpus/baseline.toml`
 
@@ -1025,6 +1035,7 @@ peak_rss_kb = 0
 - ratchet：`classes`/`methods` 必须相等；`class_failures`、`placeholders`、三个 `fallback_*`、`reasons` 每项计数 ≤ baseline；`timing` 不设门。
 - 每个 corpus 一个顶级表；新增 corpus 时必须同时加 `MANIFEST.toml` 与 baseline 段。
 - baseline 由 T2 harness 生成，人工评审后提交；不得手写伪造。
+- #39 的实现扩展（`rev`、`parsed`、`parse_failures`、`in_scope`、`out_of_scope`、`decompiled`、`panics`、`failure_codes`、`diag_codes`）见附录 D。
 
 ## 附录 C：契约勘误清单（随本规格落地）
 
@@ -1036,3 +1047,45 @@ peak_rss_kb = 0
 | `src/ir/CONTRACT.md` | §8.8 | `.ir` 按方法（带索引）；`.java` 按输出单元 |
 
 除此之外不改契约。ADR 0008/0009/0010/0011/0012 要求的形状已在两份契约中；本规格的施工按契约执行。
+
+## 附录 D：T2 语料与 baseline 勘误（#39 收口）
+
+### D.1 语料来源
+
+- 规格 §9.4 早期写「`cfr_tests` 的 `src_8`（3,244）」。复核（#39）：`cfr_tests` 的 `src_8` 只有 297 个 `.java`；与 `src_6` 支撑源码一起用 JDK 8 编译得到 2,315 个 class。研究笔记 `docs/research/cafebabe-corpus.md` 的 3,244 是四个库 jar（commons-lang3 3.14.0 403 + guava 33.0.0-jre 2,018 + jackson-databind 2.17.0 784 + asm 9.6 39）。T2 按四库组成执行，`corpus/MANIFEST.toml` 的注释与 attribution 记录同一勘误。
+- 语料总数为 22,837：19,502（rt.jar）+ 3,244（四库）+ 91（边缘）。其中 60 个不是 major 52（13 个 rt.jar 的 major 45 RMI stub/tie、38 个 asm major 49、1 个 asm module-info major 53、8 个边缘 javac7 major 51），按 §12 由产品拒绝并计入 `out_of_scope`。
+- 91 个边缘 class 的原始文件未提交；`corpus/edge/generate.py` 用固定 JDK/参数重建 26 + 26 + 26 + 5 + 8 = 91 的代表性集合；源与生成器入库，class 文件不入库。它不是原 91 个文件的逐字节副本。
+
+### D.2 `MANIFEST.toml` 扩展
+
+在附录 B.2 的字段之外，每个条目可带：
+
+- `source`：本地归档相对 `corpus/` 的路径；T2 校验其 SHA-256。
+- `tree_sha256`：抽取目录内所有 `.class` 按相对路径排序后的
+  `sha256(relpath_utf8 || 0x00 || len_u64_be || file_bytes ...)`；T2 每次校验。
+- `note`：来源、MR 元数据剔除、major 分布、生成器说明。
+- `kind = "generated"`：本地生成语料；`source`/`sha256` 为空，`rev` 指向生成器版本。
+
+### D.3 `baseline.toml` 扩展
+
+在附录 B.3 的字段之外，每个 corpus 表增加：
+
+- `rev`：manifest 的版本/构建标识。
+- `parsed`：cafebabe 解析成功数；必须等于 `classes`。
+- `parse_failures`：解析失败数；必须为 0。
+- `in_scope`：major 52 的 class 数。
+- `out_of_scope`：按 §12 拒绝的非 major-52 class 数。
+- `decompiled`：`decompile_with` 返回 `Ok` 的 class 数。
+- `panics`：必须为 0。
+- `failure_codes`：类级 `Err` 的 `DiagCode` 直方图。
+- `diag_codes`：`Ok` 输出中方法级/类级 `DiagCode` 直方图（含 warning）。
+
+ratchet 扩展为：`classes`/`methods`/`parsed`/`parse_failures`/`in_scope`/`out_of_scope` 必须相等；`class_failures`、`placeholders`、三个 `fallback_*`、`failure_codes`、`diag_codes`、`reasons` 每项计数 ≤ baseline；`timing` 仍不设门。
+
+### D.4 T2 口径
+
+「22,837/22,837 解析」指 cafebabe 的 parser 结果，不是「22,837 个都产出源码」。产品结果分开记录：22,777 个 major-52 输入中 `decompiled` 与 `class_failures` 相加等于 `in_scope`；60 个 `out_of_scope` 是 §12 的预期拒绝。`class_failures` 由 baseline ratchet 管，不以 0 为门。
+
+### D.5 边缘语料变体
+
+`javac8` 26（JDK 8 `-g`）、`javac25` 26（JDK 25 `--release 8 -g`）、`javac8-nodebug` 26（`-g:none`）、`javac8-extra` 5（`-parameters`、`goto_w`、未配对代理对、注解默认值、bridge）、`javac7` 8（`-source 7 -target 7 -g`，major 51）。生成器在 26/26/26/5/8 或 `goto_w` 缺失时失败，不静默降级。

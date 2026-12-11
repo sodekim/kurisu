@@ -1,0 +1,46 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=7
+        local x1.0  ty=java.io.PrintStream  bci=0
+        length  ty=int  bci=6
+          invoke static demo.Enum.values() -> demo.Enum[]  ty=demo.Enum[]  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=10
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=10
+        invoke virtual demo.Enum.name() -> java.lang.String  ty=java.lang.String  bci=18
+          invoke static demo.Enum.valueOf(java.lang.String) -> demo.Enum  ty=demo.Enum  bci=15
+            const "RED"  ty=java.lang.String  bci=13
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=33
+        local x3.0  ty=java.io.PrintStream  bci=24
+        invoke virtual demo.Enum.ordinal() -> int  ty=int  bci=30
+          fieldget static demo.Enum.GREEN : demo.Enum  ty=demo.Enum  bci=27
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=45
+        local x4.0  ty=java.io.PrintStream  bci=36
+        invoke virtual demo.Enum.weight() -> int  ty=int  bci=42
+          fieldget static demo.Enum.RED : demo.Enum  ty=demo.Enum  bci=39
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=57
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=48
+        fieldget virtual demo.Enum.weight : int  ty=int  bci=54
+          fieldget static demo.Enum.RED : demo.Enum  ty=demo.Enum  bci=51
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=60
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=71
+        local x5.0  ty=java.io.PrintStream  bci=60
+        invoke virtual demo.Enum.weight() -> int  ty=int  bci=68
+          arrayload  ty=demo.Enum  bci=67
+            invoke static demo.Enum.values() -> demo.Enum[]  ty=demo.Enum[]  bci=63
+            const 1  ty=int  bci=66
+    return

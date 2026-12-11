@@ -1,0 +1,27 @@
+body withCatch (byte[]) -> int access=static
+  seq
+    decl x3.0 : int
+    try
+      body
+        seq
+          seq
+            empty
+            try
+              resource x1.0 : java.io.InputStream
+                cast java.io.InputStream  ty=java.io.InputStream  bci=5
+                  invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=5
+                    new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=0
+                    local x0.0  ty=byte[]  bci=4
+              body
+                seq
+                  assign x3.0
+                    invoke virtual java.io.InputStream.read() -> int  ty=int  bci=12
+                      local x1.0  ty=java.io.InputStream  bci=11
+      catch [java.io.IOException] (x1.1):
+        seq
+          return
+            const -1  ty=int  bci=89
+    decl x7.0 : int
+      local x3.0  ty=int  bci=46
+    return
+      local x7.0  ty=int  bci=46

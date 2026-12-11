@@ -1,0 +1,35 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.GenericBridge
+      invoke special demo.GenericBridge.<init>() -> void  ty=demo.GenericBridge  bci=4
+        new demo.GenericBridge  ty=demo.GenericBridge  bci=0
+    decl x2.0 : demo.GenericBridge
+      invoke special demo.GenericBridge.<init>() -> void  ty=demo.GenericBridge  bci=12
+        new demo.GenericBridge  ty=demo.GenericBridge  bci=8
+    expr
+      invoke virtual demo.GenericBridge.add(java.lang.String) -> void  ty=void  bci=19
+        local x1.0  ty=demo.GenericBridge  bci=16
+        const "a"  ty=java.lang.String  bci=17
+    expr
+      invoke virtual demo.GenericBridge.add(java.lang.String) -> void  ty=void  bci=25
+        local x1.0  ty=demo.GenericBridge  bci=22
+        const "b"  ty=java.lang.String  bci=23
+    expr
+      invoke virtual demo.GenericBridge.add(java.lang.String) -> void  ty=void  bci=31
+        local x2.0  ty=demo.GenericBridge  bci=28
+        const "c"  ty=java.lang.String  bci=29
+    expr
+      invoke virtual demo.GenericBridge.consume(java.lang.Number) -> void  ty=void  bci=40
+        local x1.0  ty=demo.GenericBridge  bci=34
+        cast java.lang.Number  ty=java.lang.Number  bci=37
+          invoke static java.lang.Integer.valueOf(int) -> java.lang.Integer  ty=java.lang.Integer  bci=37
+            const 7  ty=int  bci=35
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=43
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=51
+        local x3.0  ty=java.io.PrintStream  bci=43
+        invoke virtual demo.GenericBridge.compareTo(demo.GenericBridge) -> int  ty=int  bci=48
+          local x1.0  ty=demo.GenericBridge  bci=46
+          local x2.0  ty=demo.GenericBridge  bci=47
+    return

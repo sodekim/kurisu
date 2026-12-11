@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `.mise.toml` is the single version source for Rust and JDK 8 (spec §9.6).
+      - uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+      - name: Rust components
+        run: mise x -- rustup component add rustfmt clippy
+      - name: Show toolchain
+        run: |
+          mise x -- rustc -V
+          mise x -- cargo -V
+          mise x -- java -version
+          mise x -- javac -version
+      - name: Format
+        run: mise x -- cargo fmt --all --check
+      - name: Clippy
+        run: mise x -- cargo clippy --workspace --all-targets -- -D warnings
+      - name: Product code has no unwrap/expect/panic
+        run: mise x -- python3 tools/check_no_unwrap.py
+      - name: Test
+        run: mise x -- cargo test --workspace

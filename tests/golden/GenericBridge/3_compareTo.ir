@@ -1,0 +1,12 @@
+body compareTo (demo.GenericBridge) -> int access=public
+  seq
+    decl x2.0 : int
+      invoke interface java.util.List.size() -> int  ty=int  bci=4
+        fieldget virtual demo.GenericBridge.items : java.util.List  ty=java.util.List  bci=1
+          local x0.0  ty=demo.GenericBridge  bci=0
+    return
+      binop sub  ty=int  bci=18
+        local x2.0  ty=int  bci=4
+        invoke interface java.util.List.size() -> int  ty=int  bci=13
+          fieldget virtual demo.GenericBridge.items : java.util.List  ty=java.util.List  bci=10
+            local x1.0  ty=demo.GenericBridge  bci=9

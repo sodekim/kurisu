@@ -1,0 +1,23 @@
+body <init> () -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.FieldInitFinal.fixed : int
+      local x0.0  ty=demo.FieldInitFinal  bci=4
+      const 7  ty=int  bci=5
+    assign field virtual demo.FieldInitFinal.a : int
+      local x0.0  ty=demo.FieldInitFinal  bci=10
+      const 2  ty=int  bci=11
+    assign field virtual demo.FieldInitFinal.label : java.lang.String
+      local x0.0  ty=demo.FieldInitFinal  bci=15
+      const "label"  ty=java.lang.String  bci=16
+    assign field virtual demo.FieldInitFinal.computed : int
+      local x0.0  ty=demo.FieldInitFinal  bci=21
+      invoke virtual demo.FieldInitFinal.base() -> int  ty=int  bci=23
+        local x0.0  ty=demo.FieldInitFinal  bci=22
+    expr
+      invoke virtual demo.FieldInitFinal.announce() -> void  ty=void  bci=30
+        local x0.0  ty=demo.FieldInitFinal  bci=29
+    assign field virtual demo.FieldInitFinal.tag : java.lang.String
+      local x0.0  ty=demo.FieldInitFinal  bci=33
+      const "d"  ty=java.lang.String  bci=34
+    return

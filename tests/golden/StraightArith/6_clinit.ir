@@ -1,0 +1,5 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.StraightArith.base : int
+      const 3  ty=int  bci=0
+    return

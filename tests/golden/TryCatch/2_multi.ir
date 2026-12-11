@@ -1,0 +1,46 @@
+body multi (int) -> java.lang.String access=static
+  seq
+    try
+      body
+        seq
+          if
+            cond
+              binop ne  ty=boolean  bci=1
+                local x0.0  ty=int  bci=0
+                const 0  ty=int  bci=1
+            then
+              seq
+                if
+                  cond
+                    binop ge  ty=boolean  bci=15
+                      local x0.0  ty=int  bci=14
+                      const 0  ty=int  bci=15
+                  then
+                    seq
+                      decl x2.0 : java.lang.String
+                        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=44
+                          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=41
+                            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=37
+                              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=32
+                                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=28
+                              const "ok"  ty=java.lang.String  bci=35
+                            local x0.0  ty=int  bci=40
+                      return
+                        local x2.0  ty=java.lang.String  bci=44
+                  else
+                    seq
+                      throw
+                        invoke special java.lang.IllegalArgumentException.<init>(java.lang.String) -> void  ty=java.lang.IllegalArgumentException  bci=24
+                          new java.lang.IllegalArgumentException  ty=java.lang.IllegalArgumentException  bci=18
+                          const "negative"  ty=java.lang.String  bci=22
+            else
+              seq
+                throw
+                  invoke special java.lang.IllegalStateException.<init>(java.lang.String) -> void  ty=java.lang.IllegalStateException  bci=10
+                    new java.lang.IllegalStateException  ty=java.lang.IllegalStateException  bci=4
+                    const "zero"  ty=java.lang.String  bci=8
+      catch [java.lang.IllegalStateException | java.lang.IllegalArgumentException] (x1.0):
+        seq
+          return
+            invoke virtual java.lang.RuntimeException.getMessage() -> java.lang.String  ty=java.lang.String  bci=50
+              local x1.0  ty=java.lang.RuntimeException  bci=49

@@ -1,0 +1,19 @@
+body requirePositive (int) -> void access=static
+  seq
+    if
+      cond
+        binop logical-and  ty=boolean  bci=0
+          unop not  ty=boolean  bci=0
+            fieldget static demo.ArraysVarargs.$assertionsDisabled : boolean  ty=boolean  bci=0
+          binop le  ty=boolean  bci=7
+            local x0.0  ty=int  bci=6
+            const 0  ty=int  bci=7
+      then
+        seq
+          throw
+            invoke special java.lang.AssertionError.<init>(java.lang.Object) -> void  ty=java.lang.AssertionError  bci=16
+              new java.lang.AssertionError  ty=java.lang.AssertionError  bci=10
+              const "negative"  ty=java.lang.String  bci=14
+      else
+        seq
+          return

@@ -1,0 +1,181 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=56
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=11
+          binop add  ty=java.lang.String  bci=11
+            binop add  ty=java.lang.String  bci=11
+              binop add  ty=java.lang.String  bci=11
+                binop add  ty=java.lang.String  bci=11
+                  binop add  ty=java.lang.String  bci=11
+                    invoke static demo.SwitchInt.dense(int) -> int  ty=int  bci=11
+                      const 0  ty=int  bci=10
+                    const " "  ty=java.lang.String  bci=17
+                  invoke static demo.SwitchInt.dense(int) -> int  ty=int  bci=23
+                    const 1  ty=int  bci=22
+                const " "  ty=java.lang.String  bci=29
+              invoke static demo.SwitchInt.dense(int) -> int  ty=int  bci=35
+                const 2  ty=int  bci=34
+            const " "  ty=java.lang.String  bci=41
+          invoke static demo.SwitchInt.dense(int) -> int  ty=int  bci=47
+            const 3  ty=int  bci=46
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=59
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=127
+        local x6.0  ty=java.io.PrintStream  bci=59
+        binop add  ty=java.lang.String  bci=70
+          binop add  ty=java.lang.String  bci=70
+            binop add  ty=java.lang.String  bci=70
+              binop add  ty=java.lang.String  bci=70
+                binop add  ty=java.lang.String  bci=70
+                  binop add  ty=java.lang.String  bci=70
+                    binop add  ty=java.lang.String  bci=70
+                      binop add  ty=java.lang.String  bci=70
+                        invoke static demo.SwitchInt.shared(int) -> int  ty=int  bci=70
+                          const 0  ty=int  bci=69
+                        const " "  ty=java.lang.String  bci=76
+                      invoke static demo.SwitchInt.shared(int) -> int  ty=int  bci=82
+                        const 1  ty=int  bci=81
+                    const " "  ty=java.lang.String  bci=88
+                  invoke static demo.SwitchInt.shared(int) -> int  ty=int  bci=94
+                    const 2  ty=int  bci=93
+                const " "  ty=java.lang.String  bci=100
+              invoke static demo.SwitchInt.shared(int) -> int  ty=int  bci=106
+                const 3  ty=int  bci=105
+            const " "  ty=java.lang.String  bci=112
+          invoke static demo.SwitchInt.shared(int) -> int  ty=int  bci=118
+            const 4  ty=int  bci=117
+    decl x12.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=130
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=188
+        local x12.0  ty=java.io.PrintStream  bci=130
+        binop add  ty=java.lang.String  bci=141
+          binop add  ty=java.lang.String  bci=141
+            binop add  ty=java.lang.String  bci=141
+              binop add  ty=java.lang.String  bci=141
+                binop add  ty=java.lang.String  bci=141
+                  binop add  ty=java.lang.String  bci=141
+                    invoke static demo.SwitchInt.sparse(int) -> java.lang.String  ty=java.lang.String  bci=141
+                      const 1  ty=int  bci=140
+                    const " "  ty=java.lang.String  bci=147
+                  invoke static demo.SwitchInt.sparse(int) -> java.lang.String  ty=java.lang.String  bci=154
+                    const 100  ty=int  bci=152
+                const " "  ty=java.lang.String  bci=160
+              invoke static demo.SwitchInt.sparse(int) -> java.lang.String  ty=java.lang.String  bci=167
+                const -7  ty=int  bci=165
+            const " "  ty=java.lang.String  bci=173
+          invoke static demo.SwitchInt.sparse(int) -> java.lang.String  ty=java.lang.String  bci=179
+            const 5  ty=int  bci=178
+    decl x17.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=191
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=236
+        local x17.0  ty=java.io.PrintStream  bci=191
+        binop add  ty=java.lang.String  bci=202
+          binop add  ty=java.lang.String  bci=202
+            binop add  ty=java.lang.String  bci=202
+              binop add  ty=java.lang.String  bci=202
+                invoke static demo.SwitchInt.middleDefault(int) -> int  ty=int  bci=202
+                  const 0  ty=int  bci=201
+                const " "  ty=java.lang.String  bci=208
+              invoke static demo.SwitchInt.middleDefault(int) -> int  ty=int  bci=214
+                const 2  ty=int  bci=213
+            const " "  ty=java.lang.String  bci=220
+          invoke static demo.SwitchInt.middleDefault(int) -> int  ty=int  bci=227
+            const -3  ty=int  bci=225
+    decl x21.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=239
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=283
+        local x21.0  ty=java.io.PrintStream  bci=239
+        binop add  ty=java.lang.String  bci=250
+          binop add  ty=java.lang.String  bci=250
+            binop add  ty=java.lang.String  bci=250
+              binop add  ty=java.lang.String  bci=250
+                invoke static demo.SwitchInt.noDefault(int) -> int  ty=int  bci=250
+                  const 1  ty=int  bci=249
+                const " "  ty=java.lang.String  bci=256
+              invoke static demo.SwitchInt.noDefault(int) -> int  ty=int  bci=262
+                const 2  ty=int  bci=261
+            const " "  ty=java.lang.String  bci=268
+          invoke static demo.SwitchInt.noDefault(int) -> int  ty=int  bci=274
+            const 3  ty=int  bci=273
+    decl x25.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=286
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=330
+        local x25.0  ty=java.io.PrintStream  bci=286
+        binop add  ty=java.lang.String  bci=297
+          binop add  ty=java.lang.String  bci=297
+            binop add  ty=java.lang.String  bci=297
+              binop add  ty=java.lang.String  bci=297
+                invoke static demo.SwitchInt.partial(int) -> int  ty=int  bci=297
+                  const 0  ty=int  bci=296
+                const " "  ty=java.lang.String  bci=303
+              invoke static demo.SwitchInt.partial(int) -> int  ty=int  bci=309
+                const 1  ty=int  bci=308
+            const " "  ty=java.lang.String  bci=315
+          invoke static demo.SwitchInt.partial(int) -> int  ty=int  bci=321
+            const 5  ty=int  bci=320
+    decl x29.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=333
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=390
+        local x29.0  ty=java.io.PrintStream  bci=333
+        binop add  ty=java.lang.String  bci=344
+          binop add  ty=java.lang.String  bci=344
+            binop add  ty=java.lang.String  bci=344
+              binop add  ty=java.lang.String  bci=344
+                binop add  ty=java.lang.String  bci=344
+                  binop add  ty=java.lang.String  bci=344
+                    invoke static demo.SwitchInt.emptyCase(int) -> int  ty=int  bci=344
+                      const 0  ty=int  bci=343
+                    const " "  ty=java.lang.String  bci=350
+                  invoke static demo.SwitchInt.emptyCase(int) -> int  ty=int  bci=356
+                    const 1  ty=int  bci=355
+                const " "  ty=java.lang.String  bci=362
+              invoke static demo.SwitchInt.emptyCase(int) -> int  ty=int  bci=368
+                const 2  ty=int  bci=367
+            const " "  ty=java.lang.String  bci=374
+          invoke static demo.SwitchInt.emptyCase(int) -> int  ty=int  bci=381
+            const 9  ty=int  bci=379
+    decl x34.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=393
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=438
+        local x34.0  ty=java.io.PrintStream  bci=393
+        binop add  ty=java.lang.String  bci=404
+          binop add  ty=java.lang.String  bci=404
+            binop add  ty=java.lang.String  bci=404
+              binop add  ty=java.lang.String  bci=404
+                invoke static demo.SwitchInt.defaultChain(int) -> int  ty=int  bci=404
+                  const 0  ty=int  bci=403
+                const " "  ty=java.lang.String  bci=410
+              invoke static demo.SwitchInt.defaultChain(int) -> int  ty=int  bci=416
+                const 3  ty=int  bci=415
+            const " "  ty=java.lang.String  bci=422
+          invoke static demo.SwitchInt.defaultChain(int) -> int  ty=int  bci=429
+            const 7  ty=int  bci=427
+    decl x38.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=441
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=486
+        local x38.0  ty=java.io.PrintStream  bci=441
+        binop add  ty=java.lang.String  bci=452
+          binop add  ty=java.lang.String  bci=452
+            binop add  ty=java.lang.String  bci=452
+              binop add  ty=java.lang.String  bci=452
+                invoke static demo.SwitchInt.defaultShared(int) -> int  ty=int  bci=452
+                  const 0  ty=int  bci=451
+                const " "  ty=java.lang.String  bci=458
+              invoke static demo.SwitchInt.defaultShared(int) -> int  ty=int  bci=464
+                const 5  ty=int  bci=463
+            const " "  ty=java.lang.String  bci=470
+          invoke static demo.SwitchInt.defaultShared(int) -> int  ty=int  bci=477
+            const 7  ty=int  bci=475
+    return

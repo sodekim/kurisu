@@ -1,0 +1,21 @@
+region thrower (int) -> int access=static  regions=16 labels=0
+  r15 seq
+    r14 try entry=b1
+      body
+        r10 try entry=b1
+          body
+            r7 seq
+              r6 if branch=b1 follow=-
+                then r3 seq
+                  r0 block b3
+                  r1 block b4
+                  r2 block b5
+                else r5 seq
+                  r4 block b2
+          catch [any]:
+            r9 seq
+              r8 block b6
+      catch [any]:
+        r13 seq
+          r11 block b7
+          r12 block b8

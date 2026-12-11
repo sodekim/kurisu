@@ -1,0 +1,9 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+      lambda params=[]  ty=java.util.function.IntSupplier  bci=1
+        body
+          seq
+            return
+              const 7  ty=int  bci=0
+    return

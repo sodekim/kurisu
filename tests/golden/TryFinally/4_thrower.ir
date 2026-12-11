@@ -1,0 +1,67 @@
+body thrower (int) -> int access=static
+  seq
+    try
+      body
+        seq
+          try
+            body
+              seq
+                if
+                  cond
+                    binop ge  ty=boolean  bci=1
+                      local x0.0  ty=int  bci=0
+                      const 0  ty=int  bci=1
+                  then
+                    seq
+                      decl x1.0 : int
+                        local x0.0  ty=int  bci=14
+                      decl x4.0 : java.io.PrintStream
+                        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=16
+                      expr
+                        invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=38
+                          local x4.0  ty=java.io.PrintStream  bci=16
+                          invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=35
+                            invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=32
+                              invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=28
+                                invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=23
+                                  new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=19
+                                const "inner "  ty=java.lang.String  bci=26
+                              local x0.0  ty=int  bci=31
+                      return
+                        local x1.0  ty=int  bci=66
+                  else
+                    seq
+                      throw
+                        invoke special java.lang.IllegalArgumentException.<init>(java.lang.String) -> void  ty=java.lang.IllegalArgumentException  bci=10
+                          new java.lang.IllegalArgumentException  ty=java.lang.IllegalArgumentException  bci=4
+                          const "neg"  ty=java.lang.String  bci=8
+            catch [any] (x2.0):
+              seq
+                decl x6.0 : java.io.PrintStream
+                  fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=69
+                expr
+                  invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=91
+                    local x6.0  ty=java.io.PrintStream  bci=69
+                    invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=88
+                      invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=85
+                        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=81
+                          invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=76
+                            new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=72
+                          const "inner "  ty=java.lang.String  bci=79
+                        local x0.0  ty=int  bci=84
+                throw
+                  local x2.0  ty=java.lang.Throwable  bci=94
+      finally:
+        seq
+          decl x7.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=97
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=119
+              local x7.0  ty=java.io.PrintStream  bci=97
+              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=116
+                invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=113
+                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=109
+                    invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=104
+                      new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=100
+                    const "outer "  ty=java.lang.String  bci=107
+                  local x0.0  ty=int  bci=112

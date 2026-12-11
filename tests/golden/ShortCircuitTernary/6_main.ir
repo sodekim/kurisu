@@ -1,0 +1,94 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=60
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=12
+          binop add  ty=java.lang.String  bci=12
+            binop add  ty=java.lang.String  bci=12
+              binop add  ty=java.lang.String  bci=12
+                binop add  ty=java.lang.String  bci=12
+                  binop add  ty=java.lang.String  bci=12
+                    invoke static demo.ShortCircuitTernary.andReturn(int, int) -> int  ty=int  bci=12
+                      const 1  ty=int  bci=10
+                      const 1  ty=int  bci=11
+                    const " "  ty=java.lang.String  bci=18
+                  invoke static demo.ShortCircuitTernary.andReturn(int, int) -> int  ty=int  bci=25
+                    const 1  ty=int  bci=23
+                    const 0  ty=int  bci=24
+                const " "  ty=java.lang.String  bci=31
+              invoke static demo.ShortCircuitTernary.andReturn(int, int) -> int  ty=int  bci=38
+                const 0  ty=int  bci=36
+                const 1  ty=int  bci=37
+            const " "  ty=java.lang.String  bci=44
+          invoke static demo.ShortCircuitTernary.andReturn(int, int) -> int  ty=int  bci=51
+            const 0  ty=int  bci=49
+            const 0  ty=int  bci=50
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=63
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=110
+        local x6.0  ty=java.io.PrintStream  bci=63
+        binop add  ty=java.lang.String  bci=75
+          binop add  ty=java.lang.String  bci=75
+            binop add  ty=java.lang.String  bci=75
+              binop add  ty=java.lang.String  bci=75
+                invoke static demo.ShortCircuitTernary.orElse(int, int) -> int  ty=int  bci=75
+                  const 1  ty=int  bci=73
+                  const 0  ty=int  bci=74
+                const " "  ty=java.lang.String  bci=81
+              invoke static demo.ShortCircuitTernary.orElse(int, int) -> int  ty=int  bci=88
+                const 0  ty=int  bci=86
+                const 1  ty=int  bci=87
+            const " "  ty=java.lang.String  bci=94
+          invoke static demo.ShortCircuitTernary.orElse(int, int) -> int  ty=int  bci=101
+            const 0  ty=int  bci=99
+            const 0  ty=int  bci=100
+    decl x10.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=113
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=149
+        local x10.0  ty=java.io.PrintStream  bci=113
+        binop add  ty=java.lang.String  bci=126
+          binop add  ty=java.lang.String  bci=126
+            invoke static demo.ShortCircuitTernary.pick(boolean, int, int) -> int  ty=int  bci=126
+              const true  ty=boolean  bci=123
+              const 3  ty=int  bci=124
+              const 4  ty=int  bci=125
+            const " "  ty=java.lang.String  bci=132
+          invoke static demo.ShortCircuitTernary.pick(boolean, int, int) -> int  ty=int  bci=140
+            const false  ty=boolean  bci=137
+            const 3  ty=int  bci=138
+            const 4  ty=int  bci=139
+    decl x13.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=152
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=185
+        local x13.0  ty=java.io.PrintStream  bci=152
+        binop add  ty=java.lang.String  bci=163
+          binop add  ty=java.lang.String  bci=163
+            invoke static demo.ShortCircuitTernary.label(int) -> java.lang.String  ty=java.lang.String  bci=163
+              const 2  ty=int  bci=162
+            const " "  ty=java.lang.String  bci=169
+          invoke static demo.ShortCircuitTernary.label(int) -> java.lang.String  ty=java.lang.String  bci=176
+            const -2  ty=int  bci=174
+    decl x16.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=188
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=234
+        local x16.0  ty=java.io.PrintStream  bci=188
+        binop add  ty=java.lang.String  bci=200
+          binop add  ty=java.lang.String  bci=200
+            binop add  ty=java.lang.String  bci=200
+              binop add  ty=java.lang.String  bci=200
+                invoke static demo.ShortCircuitTernary.nestedTernary(int) -> int  ty=int  bci=200
+                  const 20  ty=int  bci=198
+                const " "  ty=java.lang.String  bci=206
+              invoke static demo.ShortCircuitTernary.nestedTernary(int) -> int  ty=int  bci=212
+                const 5  ty=int  bci=211
+            const " "  ty=java.lang.String  bci=218
+          invoke static demo.ShortCircuitTernary.nestedTernary(int) -> int  ty=int  bci=225
+            const -5  ty=int  bci=223
+    return

@@ -1,0 +1,6 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.CtorHeadOpaque
+      invoke special demo.CtorHeadOpaque.<init>() -> void  ty=demo.CtorHeadOpaque  bci=4
+        new demo.CtorHeadOpaque  ty=demo.CtorHeadOpaque  bci=0
+    return

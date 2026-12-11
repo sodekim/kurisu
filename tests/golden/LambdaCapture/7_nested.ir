@@ -1,0 +1,25 @@
+body nested (int) -> java.lang.Runnable access=-
+  seq
+    return
+      lambda params=[]  ty=java.lang.Runnable  bci=1
+        capture
+          local x1.0  ty=int  bci=0
+        body
+          seq
+            decl x1.0 : java.lang.Runnable
+              lambda params=[]  ty=java.lang.Runnable  bci=1
+                capture
+                  local x0.0  ty=int  bci=0
+                body
+                  seq
+                    expr
+                      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
+                        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+                        binop add  ty=int  bci=5
+                          local x0.0  ty=int  bci=3
+                          const 1  ty=int  bci=4
+                    return
+            expr
+              invoke interface java.lang.Runnable.run() -> void  ty=void  bci=8
+                local x1.0  ty=java.lang.Runnable  bci=7
+            return

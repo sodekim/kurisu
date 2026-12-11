@@ -1,0 +1,16 @@
+ret 1
+2
+fall 6
+6
+i=0
+fin 0
+fin 1
+i=2
+fin 2
+fin 3
+inner 7
+outer 7
+7
+inner -7
+outer -7
+neg

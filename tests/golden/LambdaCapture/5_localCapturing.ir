@@ -1,0 +1,21 @@
+body localCapturing (int) -> java.lang.Runnable access=-
+  seq
+    decl x2.0 : int
+      binop add  ty=int  bci=2
+        local x1.0  ty=int  bci=0
+        const 2  ty=int  bci=1
+    return
+      lambda params=[]  ty=java.lang.Runnable  bci=6
+        capture
+          local x1.0  ty=int  bci=4
+        capture
+          local x2.0  ty=int  bci=5
+        body
+          seq
+            expr
+              invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
+                fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+                binop add  ty=int  bci=5
+                  local x0.0  ty=int  bci=3
+                  local x1.0  ty=int  bci=4
+            return

@@ -1,0 +1,24 @@
+region loopExits (int) -> void access=static  regions=21 labels=0
+  r20 seq
+    r0 block b1
+    r1 loop kind=while header=b2 follow=b11
+      r18 seq
+        r16 try entry=b3
+          body
+            r13 seq
+              r12 if branch=b3 follow=-
+                then r9 seq
+                  r8 if branch=b5 follow=-
+                    then r4 seq
+                      r2 block b7
+                      r3 block b8
+                    else r7 seq
+                      r5 block b6
+                      r6 break
+                else r11 seq
+                  r10 block b4
+          catch [any]:
+            r15 seq
+              r14 block b9
+        r17 block b10
+    r19 block b11

@@ -219,17 +219,49 @@ bootstrap invokestatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lan
 
 `MethodHandle` / `MethodType` 常量只作为 bootstrap 实参被消费；它们出现在**源码位置**（`LDC`）时 Java 8 源码写不出来 → 方法级 `Unrepresentable`。
 
+## 实现注记（ticket #34，第 2 档补于 ticket 匿名类回退）
+
+- **第 2 档（匿名类回退）已实现**：只有 §6 的判据触发——`FLAG_BRIDGES` 非空且某个 bridge 的 `MethodType` 与 `instantiatedMethodType` 形状不相容（形参个数或返回类型不同，`erasure_compatible` 判据）。`lambda` 阶段此时给 `LambdaBody.anon` / `ExprKind::Lambda.anon` 填 `ErasedSam { name, desc }`（`name` = bootstrap `invokedName`，`desc` = 擦除的 `samMethodType`），`emit` 把整个调用点内联成匿名类：
+
+  ```text
+  new Iface() {
+      public <擦除返回> <SAM 名>(<擦除形参> a0, ...) {
+          <嵌套形参类型> p0 = (<嵌套形参类型>) a0;
+          ...内联 body...
+      }
+  }
+  ```
+
+  方法签名取**擦除的 `samMethodType`**，body 前奏 cast 到嵌套 body 记录的形参类型（javac 把它设成 `instantiatedMethodType` 的形参），body 内联、不保留 `lambda$...`，并记一条 `SugarDiverged`（warn，退出码 0）。相容 bridge 仍走第 1 档：lambda/方法引用自己重新推断桥接。
+- **第 2 档的捕获重写**：外层 effectively-final 局部直接按名引用；匿名类里 `this` 是匿名实例，因此嵌套 body 的 `this` 捕获打印成 `<外层类>.this`（如 `AnonBridge.this`），`super.m()` 打印成 `<外层类>.super.m()`，`super::m` 打印成 `<外层类>.super::m`。匿名类上下文随嵌套 lambda/方法引用继承，所以内层 lambda 捕获外层 `this` 时也加限定。匿名类体不写字段承接捕获值，javac 会为匿名类隐式捕获这些局部（它们本来就满足 effectively final）。
+- **第 2 档的精确边界**（其余一律第 3 档 `Unrepresentable`，退出码 4）：
+  - 只对 lambda 体（本类 `ACC_SYNTHETIC` 且有 `Code` 的 impl）生效；方法引用调用点命中不相容 bridge 时没有可内联的 body，直接拒绝；
+  - impl 递归反编译失败或 `max_lambda_depth` 超限 → 第 3 档，不输出半成品匿名类；
+  - `FLAG_MARKERS` 非空（真正的 marker 接口列表，不是 javac 的 `SERIALIZABLE` 位）且命中不相容 bridge → 第 3 档：Java 8 的交集 cast 只接受 lambda 表达式（`(I & Serializable) new I(){…}` 是编译错误），匿名类也无法追加 marker 接口；
+  - 桥接语义本身不重建：输出只实现主接口的擦除 SAM，不生成 bridge 方法。这就是 §6 第 2 档「显式等价层」的既有取舍，不是逐位等价；
+  - 匿名方法必须拼出擦除 `samMethodType` 的形参/返回类型；类型不可命名或不可访问时（自定义接口用包私有类型）输出不可编译。v0.1 不查 classpath，不预检这一点；
+  - body 的 `return` 表达式必须可赋给擦除返回类型、前奏 cast 必须是合法 cast；javac 形状（擦除返回是实例化返回的超类型、擦除形参是实例化形参的超类型）成立，其余手写形状不保证；
+  - `ExpressionName` 之外的隐式接收者不重写：匿名类体里对内层类 `Outer.this` 的既有 `OuterThis` 节点仍按 `X.this` 打印（X 是词法外层，仍可解析）。
+- javac 8 实测从不产出 `FLAG_BRIDGES`，所以 T0/T1 的 Java 8 输入仍在第 1 档；回归覆盖是手写 classfile（`tests/lambda_bridges.rs`）：静态 impl、实例 impl（`this` 捕获）、实例 impl（`super` 调用）三个调用点，javac 8 重编译并运行，输出与原类一致。
+- 补充三处**加法式**形状，嵌套 body 保持自包含、捕获值留在外层类型空间：
+  - `LambdaBody.markers` / `MethodRefInfo.markers` 承接 `FLAG_MARKERS`，`convert` 只把它变成 `TypeRef::Intersection` 的打印 cast；
+  - `ExprKind::Lambda.captures` 存外层表达式，`emit` 按「嵌套 body 里非 SAM 的 `is_this`/`is_param` 局部（slot 升序）」逐位替换；物化（一次性合成临时变量）只在外层发生，体内不写前奏赋值；
+  - `InvokeKind::Dynamic.bootstrap` 装箱，仅为控制 `ExprKind`/`Stmt` 尺寸。
+- javac 8 把 `(Runnable & Serializable) () -> ...` 编成 indy 返回 `Runnable` + `checkcast Serializable`；`convert` 把「直接 cast 一个 lambda/方法引用」的两步折成一个 `(Runnable & Serializable)` 交集 cast，避免输出把 lambda 目标类型写成非函数式接口。
+- `$deserializeLambda$` 的丢弃诊断由驱动在方法表扫描时记 `SugarDiverged`（warn），`prepare` 仍按 `ACC_SYNTHETIC` 过滤。
+- `super::m`：javac 8 实测把它编成合成 `lambda$...` 方法而不是直接 `invokespecial` 引用，因此 V0.1 的 `Super` 形态在 javac 8 输入上通常走 lambda 路径（输出 `() -> super.m()`）；`Super` 判定仍按 §5 的表保留给直接 `invokespecial` 调用点。
+
 ## 与契约的差异
 
 `src/ir/CONTRACT.md` 与 `src/emit/CONTRACT.md` 需要下列 8 处改动（`#13` 的施工清单）：
 
-1. `ir` §3.2：`ValueOp` 加 `Lambda(Arc<LambdaBody>)`、`MethodRef(Arc<MethodRefInfo>)`；新增 `LambdaBody`、`MethodRefInfo`、`MethodRefForm`、`BootstrapRef`、`BootstrapArg`、`MethodHandleRef`、`RefKind`；`args` 表加两行。
+1. `ir` §3.2：`ValueOp` 加 `Lambda(Arc<LambdaBody>)`、`MethodRef(Arc<MethodRefInfo>)`；新增 `LambdaBody`、`ErasedSam`、`MethodRefInfo`、`MethodRefForm`、`BootstrapRef`、`BootstrapArg`、`MethodHandleRef`、`RefKind`；`args` 表加两行。
 2. `ir` §3.3：`model::TypeRef` 加**只供打印**的 `Intersection(Vec<TypeRef>)`。
 3. `ir` §3.4 / §5.4：新增四条不变量（`Lambda.args` 是捕获值、嵌套 body 是成品、`MethodRef` 的 `args` 形状、`receiver` 的存在条件）。
-4. `ir` §5.2：`ExprKind` 加 `Lambda` / `MethodRef`。
+4. `ir` §5.2：`ExprKind` 加 `Lambda`（含第 2 档的 `anon: Option<ErasedSam>`）/ `MethodRef`。
 5. `ir` §6：删除 `Ctx::sam`。
 6. `ir` §7：`Budget` 加 `max_lambda_depth`（起点 8）。
-7. `ir` §8.3 / §8.5：补 `bootstrap …`、`lambda …`、`methodref …` 的 dump 文本。
+7. `ir` §8.3 / §8.5：补 `bootstrap …`、`lambda …`（第 2 档加 ` fallback=anonymous`）、`methodref …` 的 dump 文本。
 8. `emit` §3.1 / §3.3 / §5.6 / §5.7 / §6：`lambda$` 与 `$deserializeLambda$` 的丢弃依据、`Lambda` / `MethodRef` 渲染、实参位置 cast、交集 cast、匿名类回退档、`MethodHandle` / `MethodType` 降级。
 
 ## 考虑过的选项

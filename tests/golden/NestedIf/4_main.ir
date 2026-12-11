@@ -1,0 +1,66 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=60
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=12
+          binop add  ty=java.lang.String  bci=12
+            binop add  ty=java.lang.String  bci=12
+              binop add  ty=java.lang.String  bci=12
+                binop add  ty=java.lang.String  bci=12
+                  binop add  ty=java.lang.String  bci=12
+                    invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=12
+                      const 1  ty=int  bci=10
+                      const 1  ty=int  bci=11
+                    const " "  ty=java.lang.String  bci=18
+                  invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=25
+                    const 1  ty=int  bci=23
+                    const 0  ty=int  bci=24
+                const " "  ty=java.lang.String  bci=31
+              invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=38
+                const 0  ty=int  bci=36
+                const 5  ty=int  bci=37
+            const " "  ty=java.lang.String  bci=44
+          invoke static demo.NestedIf.nested(int, int) -> int  ty=int  bci=51
+            const -1  ty=int  bci=49
+            const 0  ty=int  bci=50
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=63
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=110
+        local x6.0  ty=java.io.PrintStream  bci=63
+        binop add  ty=java.lang.String  bci=75
+          binop add  ty=java.lang.String  bci=75
+            binop add  ty=java.lang.String  bci=75
+              binop add  ty=java.lang.String  bci=75
+                invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=75
+                  const 1  ty=int  bci=73
+                  const 1  ty=int  bci=74
+                const " "  ty=java.lang.String  bci=81
+              invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=88
+                const 1  ty=int  bci=86
+                const 0  ty=int  bci=87
+            const " "  ty=java.lang.String  bci=94
+          invoke static demo.NestedIf.localJoin(int, int) -> int  ty=int  bci=101
+            const 0  ty=int  bci=99
+            const 1  ty=int  bci=100
+    decl x10.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=113
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=158
+        local x10.0  ty=java.io.PrintStream  bci=113
+        binop add  ty=java.lang.String  bci=125
+          binop add  ty=java.lang.String  bci=125
+            binop add  ty=java.lang.String  bci=125
+              binop add  ty=java.lang.String  bci=125
+                invoke static demo.NestedIf.early(int) -> int  ty=int  bci=125
+                  const 20  ty=int  bci=123
+                const " "  ty=java.lang.String  bci=131
+              invoke static demo.NestedIf.early(int) -> int  ty=int  bci=137
+                const 5  ty=int  bci=136
+            const " "  ty=java.lang.String  bci=143
+          invoke static demo.NestedIf.early(int) -> int  ty=int  bci=149
+            const -1  ty=int  bci=148
+    return

@@ -1,0 +1,419 @@
+schema = 1
+
+[[case]]
+name = "StraightArith"
+kind = "semantic"
+src = "java/StraightArith/StraightArith.java"
+main = "demo.StraightArith"
+stdout = "java/StraightArith/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "Branchy"
+kind = "semantic"
+src = "java/Branchy/Branchy.java"
+main = "Branchy"
+stdout = "java/Branchy/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "IfElse"
+kind = "semantic"
+src = "java/IfElse/IfElse.java"
+main = "demo.IfElse"
+stdout = "java/IfElse/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ShortCircuitTernary"
+kind = "semantic"
+src = "java/ShortCircuitTernary/ShortCircuitTernary.java"
+main = "demo.ShortCircuitTernary"
+stdout = "java/ShortCircuitTernary/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "NestedIf"
+kind = "semantic"
+src = "java/NestedIf/NestedIf.java"
+main = "demo.NestedIf"
+stdout = "java/NestedIf/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SwitchInt"
+kind = "semantic"
+src = "java/SwitchInt/SwitchInt.java"
+main = "demo.SwitchInt"
+stdout = "java/SwitchInt/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SwitchString"
+kind = "semantic"
+src = "java/SwitchString/SwitchString.java"
+main = "demo.SwitchString"
+stdout = "java/SwitchString/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "MemberInner"
+kind = "semantic"
+src = "java/MemberInner/MemberInner.java"
+main = "demo.MemberInner$Inner"
+stdout = "java/MemberInner/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FieldsStatics"
+kind = "semantic"
+src = "java/FieldsStatics/FieldsStatics.java"
+main = "demo.FieldsStatics"
+stdout = "java/FieldsStatics/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "StringsCesu8"
+kind = "semantic"
+src = "java/StringsCesu8/StringsCesu8.java"
+main = "demo.StringsCesu8"
+stdout = "java/StringsCesu8/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TypesCasts"
+kind = "semantic"
+src = "java/TypesCasts/TypesCasts.java"
+main = "demo.TypesCasts"
+stdout = "java/TypesCasts/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "WhileDoFor"
+kind = "semantic"
+src = "java/WhileDoFor/WhileDoFor.java"
+main = "demo.WhileDoFor"
+stdout = "java/WhileDoFor/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ForEach"
+kind = "semantic"
+src = "java/ForEach/ForEach.java"
+main = "demo.ForEach"
+stdout = "java/ForEach/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "NestedLabeled"
+kind = "semantic"
+src = "java/NestedLabeled/NestedLabeled.java"
+main = "demo.NestedLabeled"
+stdout = "java/NestedLabeled/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "CtorChain"
+kind = "semantic"
+src = "java/CtorChain/CtorChain.java"
+main = "demo.CtorChain"
+stdout = "java/CtorChain/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FieldInitFinal"
+kind = "semantic"
+src = "java/FieldInitFinal/FieldInitFinal.java"
+main = "demo.FieldInitFinal"
+stdout = "java/FieldInitFinal/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "Enum"
+kind = "semantic"
+src = "java/Enum/Enum.java"
+main = "demo.Enum"
+stdout = "java/Enum/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumComplex"
+kind = "semantic"
+src = "java/Enum/EnumComplex.java"
+main = "demo.EnumComplex"
+stdout = "java/Enum/expected-complex.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "EnumApi"
+kind = "reject"
+src = "java/Enum/EnumApi.java"
+main = "demo.EnumApi"
+exit = 4
+code = "Unrepresentable"
+
+[[case]]
+name = "CtorHeadLambda"
+kind = "semantic"
+src = "java/CtorHeadOpaque/CtorHeadOpaque.java"
+main = "demo.CtorHeadOpaque"
+stdout = "java/CtorHeadOpaque/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "LambdaCapture"
+kind = "semantic"
+src = "java/LambdaCapture/LambdaCapture.java"
+main = "demo.LambdaCapture"
+stdout = "java/LambdaCapture/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "MethodRefs"
+kind = "semantic"
+src = "java/MethodRefs/MethodRefs.java"
+main = "demo.MethodRefs"
+stdout = "java/MethodRefs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ArraysVarargs"
+kind = "semantic"
+src = "java/ArraysVarargs/ArraysVarargs.java"
+main = "demo.ArraysVarargs"
+stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "GenericBridge"
+kind = "semantic"
+src = "java/GenericBridge/GenericBridge.java"
+main = "demo.GenericBridge"
+stdout = "java/GenericBridge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryResourcesFinally"
+kind = "semantic"
+src = "java/TryResourcesFinally/TryResourcesFinally.java"
+main = "demo.TryResourcesFinally"
+stdout = "java/TryResourcesFinally/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FallbackDuplication"
+kind = "semantic"
+src = "java/FallbackDuplication/FallbackDuplication.java"
+main = "demo.FallbackDuplication"
+stdout = "java/FallbackDuplication/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "FallbackDispatcher"
+kind = "semantic"
+src = "java/FallbackDispatcher/FallbackDispatcher.java"
+main = "demo.FallbackDispatcher"
+stdout = "java/FallbackDispatcher/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "AnnotationsEdge"
+kind = "semantic"
+src = "java/AnnotationsEdge/AnnotationsEdge.java"
+main = "demo.AnnotationsEdge"
+stdout = "java/AnnotationsEdge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "GenericsEdge"
+kind = "semantic"
+src = "java/GenericsEdge/GenericsEdge.java"
+main = "demo.GenericsEdge"
+stdout = "java/GenericsEdge/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryFinallyLoop"
+kind = "semantic"
+src = "java/TryFinallyLoop/TryFinallyLoop.java"
+main = "demo.TryFinallyLoop"
+stdout = "java/TryFinallyLoop/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "AccessBridge"
+kind = "reject"
+src = "java/AccessBridge/AccessBridge.java"
+main = "demo.AccessBridge"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "LocalAnonRef"
+kind = "reject"
+src = "java/LocalAnonRef/LocalAnonRef.java"
+main = "demo.LocalAnonRef"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "LocalClassInput"
+kind = "classfail"
+src = "java/LocalClassInput/LocalClassInput.java"
+main = "demo.LocalClassInput$1Local"
+exit = 5
+code = "EmitFailed"
+
+[[case]]
+name = "AnonymousInput"
+kind = "classfail"
+src = "java/AnonymousInput/AnonymousInput.java"
+main = "demo.AnonymousInput$1"
+exit = 5
+code = "EmitFailed"
+
+[[case]]
+name = "EnumSwitch"
+kind = "reject"
+src = "java/EnumSwitch/EnumSwitch.java"
+main = "demo.EnumSwitch"
+exit = 4
+code = "NestUnresolved"
+
+[[case]]
+name = "ParentInner"
+kind = "classfail"
+src = "java/ParentInner/ParentInner.java"
+main = "demo.ParentInner"
+exit = 5
+code = "CtorUnrepresentable"
+
+[[case]]
+name = "TryCatch"
+kind = "semantic"
+src = "java/TryCatch/TryCatch.java"
+main = "demo.TryCatch"
+stdout = "java/TryCatch/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryFinally"
+kind = "semantic"
+src = "java/TryFinally/TryFinally.java"
+main = "demo.TryFinally"
+stdout = "java/TryFinally/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryNestedReturn"
+kind = "semantic"
+src = "java/TryNestedReturn/TryNestedReturn.java"
+main = "demo.TryNestedReturn"
+stdout = "java/TryNestedReturn/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "TryResources"
+kind = "semantic"
+src = "java/TryResources/TryResources.java"
+main = "demo.TryResources"
+stdout = "java/TryResources/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SyncBlock"
+kind = "semantic"
+src = "java/SyncBlock/SyncBlock.java"
+main = "demo.SyncBlock"
+stdout = "java/SyncBlock/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "SyncLoopReturn"
+kind = "semantic"
+src = "java/SyncLoopReturn/SyncLoopReturn.java"
+main = "demo.SyncLoopReturn"
+stdout = "java/SyncLoopReturn/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "StructLimitFree"
+kind = "semantic"
+src = "java/IfElse/IfElse.java"
+main = "demo.IfElse"
+stdout = "java/IfElse/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "DispatchUnsound"
+kind = "reject"
+src = "java/TryCatch/TryCatch.java"
+main = "demo.TryCatch"
+exit = 4
+code = "StructDispatchUnsound"
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "MethodTooLarge"
+kind = "reject"
+src = "java/MethodTooLarge/MethodTooLarge.java"
+main = "demo.MethodTooLarge"
+exit = 4
+code = "MethodTooLarge"
+
+[[case]]
+name = "StructLimitSwitch"
+kind = "semantic"
+src = "java/SwitchInt/SwitchInt.java"
+main = "demo.SwitchInt"
+stdout = "java/SwitchInt/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]
+
+[[case]]
+name = "StructLimitFields"
+kind = "semantic"
+src = "java/FieldInitFinal/FieldInitFinal.java"
+main = "demo.FieldInitFinal"
+stdout = "java/FieldInitFinal/expected.txt"
+exit = 0
+code = ""
+args = ["--struct-limit=0"]

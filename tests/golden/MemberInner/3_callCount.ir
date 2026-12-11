@@ -1,0 +1,4 @@
+body callCount () -> int access=-
+  seq
+    return
+      fieldget static demo.MemberInner.calls : int  ty=int  bci=0

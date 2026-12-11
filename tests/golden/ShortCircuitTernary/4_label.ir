@@ -1,0 +1,9 @@
+body label (int) -> java.lang.String access=static
+  seq
+    return
+      ternary  ty=java.lang.String  bci=1
+        binop le  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+        const "nonpos"  ty=java.lang.String  bci=9
+        const "pos"  ty=java.lang.String  bci=4

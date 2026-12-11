@@ -1,0 +1,10 @@
+region ret (int) -> int access=static  regions=7 labels=0
+  r6 seq
+    r5 try entry=b1
+      body
+        r2 seq
+          r0 block b1
+          r1 block b2
+      catch [any]:
+        r4 seq
+          r3 block b3

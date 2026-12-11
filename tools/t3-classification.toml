@@ -1,0 +1,95 @@
+# Manual T3 verdicts (#39). The generator reads this file after its
+# heuristics; a missing key keeps the heuristic verdict. Notes must describe
+# observations only - do not paste reference implementation code.
+
+[class."jdk8_rt:com/oracle/net/Sdp.class"]
+category = "结构差异"
+note = "`doPrivileged` 相关方法落方法级占位；其余成员与控制结构计数接近。"
+
+[class."jdk8_rt:com/oracle/webservices/internal/api/databinding/DatabindingFactory.class"]
+category = "同形"
+note = "工厂/构造成员一致；差异仅在 import、FQN 与显式 `return;` 风格。"
+
+[class."jdk8_rt:com/oracle/webservices/internal/api/databinding/DatabindingModeFeature.class"]
+category = "结构差异"
+note = "一个访问器方法落方法级占位；其余成员与控制结构一致。"
+
+[class."commons_lang3:org/apache/commons/lang3/AnnotationUtils.class"]
+category = "结构差异"
+note = "`<clinit>` 无法反编译导致类级 `EmitFailed`；参考实现正常产出。"
+
+[class."commons_lang3:org/apache/commons/lang3/arch/Processor.class"]
+category = "结构差异"
+note = "一个访问器方法落方法级占位；枚举常量与其余成员一致。"
+
+[class."commons_lang3:org/apache/commons/lang3/ArchUtils.class"]
+category = "结构差异"
+note = "`new` 实参物化为临时变量、`<clinit>` 位置与显式 `return;` 不同；语义未见差异。"
+
+[class."guava:com/google/common/base/Absent.class"]
+category = "同形"
+note = "方法集完全一致；仅构造器与返回风格差异。"
+
+[class."guava:com/google/common/base/AbstractIterator.class"]
+category = "结构差异"
+note = "`computeNext` 的状态机/switch 落方法级占位；其余成员一致。"
+
+[class."guava:com/google/common/base/Ascii.class"]
+category = "结构差异"
+note = "`toLowerCase`/`toUpperCase` 落整方法 dispatcher（while(true)+switch）；参考实现为 for/while。"
+
+[class."jackson_databind:com/fasterxml/jackson/databind/AbstractTypeResolver.class"]
+category = "同形"
+note = "抽象方法签名一致；构造器名造成的 token 差异。"
+
+[class."jackson_databind:com/fasterxml/jackson/databind/annotation/NoClass.class"]
+category = "同形"
+note = "字段/构造器形状一致。"
+
+[class."jackson_databind:com/fasterxml/jackson/databind/AnnotationIntrospector.class"]
+category = "同形"
+note = "方法名重合度 99%；少量默认实现的 if 展开差异。"
+
+[class."edge_javac:javac8/edge/Annotations.class"]
+category = "结构差异"
+note = "注解/类型注解不输出；泛型 varargs 的 `E` 类型实参与增强 for 元素类型已修复，生成源码通过 javac 8。"
+
+[class."edge_javac:javac8/edge/Anonymous.class"]
+category = "结构差异"
+note = "匿名类方法落方法级占位（单 classfile 输入边界）；类壳一致。"
+
+[class."edge_javac:javac8/edge/Arrays.class"]
+category = "同形"
+note = "数组/varargs 方法一致；仅 FQN、构造器名与返回风格差异。"
+
+[class."edge_javac:javac8/edge/BitOps.class"]
+category = "同形"
+note = "位运算/窄化方法一致；仅构造器名 token 差异。"
+
+[class."edge_javac:javac8/edge/Constructors.class"]
+category = "同形"
+note = "构造器链/字段初值一致；显式 `return;` 风格差异。"
+
+[class."edge_javac:javac8/edge/Enums.class"]
+category = "结构差异"
+note = "复杂 enum 降级为 `final class`；`values()` 调用点方法级 `Unrepresentable`。"
+
+[class."edge_javac:javac8/edge/EnumSwitch.class"]
+category = "结构差异"
+note = "enum switch 的 `$SwitchMap` 跨类引用，方法级 `NestUnresolved`（ADR 0011）。"
+
+[class."edge_javac:javac8/edge/Generics.class"]
+category = "同形"
+note = "带 Signature 的 void 返回类型与泛型循环元素类型已修复，生成源码通过 javac 8。"
+
+[class."edge_javac:javac8/edge/LambdaCapture.class"]
+category = "结构差异"
+note = "lambda 形态一致；嵌套 lambda 的字符串拼接保留 `StringBuilder` 链。"
+
+[class."edge_javac:javac8/edge/Synchronized.class"]
+category = "同形"
+note = "monitor 配对与 `synchronized` 结构一致；参考工具多出 `monitorexit` token。"
+
+[class."edge_javac:javac8/edge/TryFinally.class"]
+category = "结构差异"
+note = "嵌套 try/finally 方法仍 `UnsupportedBytecode`；`loop` 的循环出口临时变量已初始化且语义与原始类一致，生成源码通过 javac 8。"

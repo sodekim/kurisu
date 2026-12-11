@@ -1,0 +1,27 @@
+body fallthrough (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    try
+      body
+        seq
+          assign x1.0
+            binop mul  ty=int  bci=4
+              local x0.0  ty=int  bci=2
+              const 2  ty=int  bci=3
+          return
+            local x1.0  ty=int  bci=62
+      finally:
+        seq
+          decl x4.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=35
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
+              local x4.0  ty=java.io.PrintStream  bci=35
+              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=54
+                invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=51
+                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=47
+                    invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=42
+                      new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=38
+                    const "fall "  ty=java.lang.String  bci=45
+                  local x1.0  ty=int  bci=50

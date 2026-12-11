@@ -1,0 +1,57 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.SyncBlock
+      invoke special demo.SyncBlock.<init>() -> void  ty=demo.SyncBlock  bci=4
+        new demo.SyncBlock  ty=demo.SyncBlock  bci=0
+    expr
+      invoke virtual demo.SyncBlock.empty() -> void  ty=void  bci=9
+        local x1.0  ty=demo.SyncBlock  bci=8
+    expr
+      invoke virtual demo.SyncBlock.fieldBlock() -> void  ty=void  bci=13
+        local x1.0  ty=demo.SyncBlock  bci=12
+    expr
+      invoke virtual demo.SyncBlock.thisBlock() -> void  ty=void  bci=17
+        local x1.0  ty=demo.SyncBlock  bci=16
+    expr
+      invoke virtual demo.SyncBlock.paramBlock(java.lang.Object) -> void  ty=void  bci=25
+        local x1.0  ty=demo.SyncBlock  bci=20
+        fieldget virtual demo.SyncBlock.lock : java.lang.Object  ty=java.lang.Object  bci=22
+          local x1.0  ty=demo.SyncBlock  bci=21
+    expr
+      invoke virtual demo.SyncBlock.classBlock() -> void  ty=void  bci=29
+        local x1.0  ty=demo.SyncBlock  bci=28
+    expr
+      invoke virtual demo.SyncBlock.localBlock() -> void  ty=void  bci=33
+        local x1.0  ty=demo.SyncBlock  bci=32
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=43
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+        fieldget virtual demo.SyncBlock.n : int  ty=int  bci=40
+          local x1.0  ty=demo.SyncBlock  bci=39
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=46
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=53
+        local x2.0  ty=java.io.PrintStream  bci=46
+        invoke virtual demo.SyncBlock.nested() -> int  ty=int  bci=50
+          local x1.0  ty=demo.SyncBlock  bci=49
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=56
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=63
+        local x3.0  ty=java.io.PrintStream  bci=56
+        invoke virtual demo.SyncBlock.tryOuter() -> int  ty=int  bci=60
+          local x1.0  ty=demo.SyncBlock  bci=59
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=73
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=66
+        fieldget virtual demo.SyncBlock.n : int  ty=int  bci=70
+          local x1.0  ty=demo.SyncBlock  bci=69
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=76
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=83
+        local x4.0  ty=java.io.PrintStream  bci=76
+        invoke virtual demo.SyncBlock.expressionLock() -> int  ty=int  bci=80
+          local x1.0  ty=demo.SyncBlock  bci=79
+    return

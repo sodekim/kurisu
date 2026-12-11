@@ -1,0 +1,61 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x3.0 : byte[]
+      arrayinit byte[]  ty=byte[]  bci=1
+        const 42  ty=byte  bci=5
+        const -56  ty=byte  bci=10
+    decl x1.0 : byte[]
+      local x3.0  ty=byte[]  bci=1
+    try
+      body
+        seq
+          decl x4.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=14
+          expr
+            invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+              local x4.0  ty=java.io.PrintStream  bci=14
+              invoke static demo.TryResources.readFirst(byte[]) -> int  ty=int  bci=18
+                local x1.0  ty=byte[]  bci=17
+          decl x5.0 : java.io.ByteArrayInputStream
+            invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=29
+              new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=24
+              local x1.0  ty=byte[]  bci=28
+          expr
+            invoke static demo.TryResources.copyOne(java.io.Closeable, java.io.Closeable) -> void  ty=void  bci=40
+              cast java.io.Closeable  ty=java.io.Closeable  bci=29
+                local x5.0  ty=java.io.ByteArrayInputStream  bci=29
+              cast java.io.Closeable  ty=java.io.Closeable  bci=37
+                invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=37
+                  new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=32
+                  local x1.0  ty=byte[]  bci=36
+          expr
+            invoke static demo.TryResources.empty(java.io.Closeable) -> void  ty=void  bci=51
+              cast java.io.Closeable  ty=java.io.Closeable  bci=48
+                invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=48
+                  new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=43
+                  local x1.0  ty=byte[]  bci=47
+          decl x6.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=54
+          expr
+            invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=61
+              local x6.0  ty=java.io.PrintStream  bci=54
+              invoke static demo.TryResources.withCatch(byte[]) -> int  ty=int  bci=58
+                local x1.0  ty=byte[]  bci=57
+      catch [java.io.IOException] (x2.0):
+        seq
+          decl x7.0 : java.io.PrintStream
+            fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=68
+          decl x8.0 : java.lang.StringBuilder
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=80
+              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=75
+                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=71
+              const "io "  ty=java.lang.String  bci=78
+          expr
+            invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=93
+              local x7.0  ty=java.io.PrintStream  bci=68
+              invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=90
+                invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=87
+                  local x8.0  ty=java.lang.StringBuilder  bci=80
+                  invoke virtual java.io.IOException.getMessage() -> java.lang.String  ty=java.lang.String  bci=84
+                    local x2.0  ty=java.io.IOException  bci=83
+    return

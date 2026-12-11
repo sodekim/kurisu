@@ -1,0 +1,16 @@
+region returnAfterLoop (int) -> int access=-  regions=13 labels=0
+  r12 seq
+    r0 block b1
+    r11 try entry=b2
+      body
+        r7 seq
+          r1 block b2
+          r2 loop kind=while header=b3 follow=b5
+            r4 seq
+              r3 block b4
+          r5 block b5
+          r6 block b6
+      catch [any]:
+        r10 seq
+          r8 block b7
+          r9 block b8

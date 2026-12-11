@@ -1,0 +1,11 @@
+body empty () -> void access=-
+  seq
+    decl x3.0 : java.lang.Object
+      fieldget virtual demo.SyncBlock.lock : java.lang.Object  ty=java.lang.Object  bci=1
+        local x0.0  ty=demo.SyncBlock  bci=0
+    synchronized
+      lock
+        local x3.0  ty=java.lang.Object  bci=1
+      body
+        seq
+    return
