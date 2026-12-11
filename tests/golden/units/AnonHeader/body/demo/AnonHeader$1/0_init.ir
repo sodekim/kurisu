@@ -1,0 +1,7 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.AnonHeader.1.val$k : int
+      local x0.0  ty=demo.AnonHeader.1  bci=0
+      local x1.0  ty=int  bci=1
+    return

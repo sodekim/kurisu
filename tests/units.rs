@@ -24,6 +24,9 @@ const UNITS: &[(&str, u32)] = &[
     ("LambdaPromote", 2),
     ("LocalInLambda", 1),
     ("CaptureUnused", 2),
+    // B7: the anonymous class built in a `for` header slot inlines, so the
+    // unit writes one file and nothing is degraded.
+    ("AnonHeader", 0),
     ("JarTree", 0),
     // M1c: cross-classfile synthetic members (ADR 0022). The count is the
     // number of degraded *codes* across candidates; `summary.degraded` counts

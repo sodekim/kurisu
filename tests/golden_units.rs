@@ -34,6 +34,9 @@ const UNITS: &[&str] = &[
     "LambdaPromote",
     "LocalInLambda",
     "CaptureUnused",
+    // M1b B7: a `for` header call site that used to be invisible (the
+    // anonymous class fell back standalone instead of inlining).
+    "AnonHeader",
     "JarTree",
     // M1c: cross-classfile synthetic members (ADR 0022).
     "AccessorInline",
@@ -315,6 +318,14 @@ fn check_unit(name: &str) {
             units::assert_same_tree(&out, reference, &format!("{label}: cross-form tree"));
         } else {
             reference_out = Some(out.clone());
+        }
+        // The ordered write list is part of the contract, not just the set:
+        // entry order in the container must not reach the plan (spec §9.3).
+        if let Some((_, reference, _)) = &reference_batch {
+            assert_eq!(
+                batch.writes, reference.writes,
+                "{label}: the three container forms must share one ordered write list"
+            );
         }
         if let Some(reference) = &reference_body {
             assert_eq!(&bodies, reference, "{label}: cross-form body sections");
