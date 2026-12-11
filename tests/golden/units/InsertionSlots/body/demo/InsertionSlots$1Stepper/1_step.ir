@@ -1,0 +1,5 @@
+body step () -> int access=-
+  seq
+    return
+      fieldget virtual demo.InsertionSlots.1Stepper.val$k : int  ty=int  bci=1
+        local x0.0  ty=demo.InsertionSlots.1Stepper  bci=0

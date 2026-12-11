@@ -1,0 +1,5 @@
+body writeStatic (int) -> void access=-
+  seq
+    assign field static demo.AccessorInline.total : int
+      local x1.0  ty=int  bci=0
+    return

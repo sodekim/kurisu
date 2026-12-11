@@ -1,0 +1,11 @@
+body rank () -> int access=-
+  seq
+    decl x1.0 : int
+      fieldget virtual demo.EnumBody.2.extra : int  ty=int  bci=1
+        local x0.0  ty=demo.EnumBody.2  bci=0
+    return
+      binop add  ty=int  bci=11
+        local x1.0  ty=int  bci=1
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=8
+          fieldget virtual demo.EnumBody.2.label : java.lang.String  ty=java.lang.String  bci=5
+            local x0.0  ty=demo.EnumBody.2  bci=4

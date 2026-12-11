@@ -216,6 +216,7 @@ pub struct CandidateReport {
     pub failure: Option<DiagCode>, // Failed 的根因码
     pub degraded: Vec<DiagCode>,   // 命中的 warn 码，去重、按码字典序
     pub report: Option<Report>,    // v0.1 的逐方法报告；Failed 时 None
+    pub dump: Option<Artifact>,    // Options.dump 的逐类产物；无 dump 请求或 Failed 时 None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +235,7 @@ pub struct Summary {
 - `Options.classpath` 是 §3.3 的勘误补漏：`decompile_unit(input, opts)` 没有第二个参数，`-cp` 只能挂在 `Options` 上；单类入口同样读它（未给 `-cp` 时输出与 v0.1 逐字节相同）。
 - `decompile_unit` 与 CLI 共用同一条「临时文件 + rename」写盘路径与同一份写出计划（ADR 0024 §5）；`writes` 只含**成功写出**的文件，写失败不进列表（失败由 `CandidateReport.failure = Some(WriteFailed)` 与 `failed` 计数表达）。
 - `summary` 的六个计数就是 ADR 0017 §3 的定义；CLI 只负责把它渲染成 stderr 末行，不另算一份。
-- `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑。CLI 的 `--dump` 仍只服务单类。
+- `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑；结果落在 `CandidateReport.dump`（`Some(Artifact::Dump { .. })`，与单类入口逐字节同源）。批次**照常写盘**：dump 是附加产物，不替代输出树（ADR 0024 §5 的双跑与三形态依赖这一点）。CLI 的 `--dump` 仍只服务单类。
 - `Report`/`Totals`/`MethodReport`/`PassId` 形状不变；`PassId::ALL` 扩到 14 个（附录 A）。
 - `InputUnit`、`ClassSource`、`ClassPool`、`PoolView`、`TypeHierarchy`、`UnitPlan`、`SyntheticPlan` 都是 `pub(crate)`；**外部 harness**（`tests/`）走 `decompile_unit` 与 CLI，不直接拼装池。crate 内单测按模块边界测池（四态、LRU、预算、环/上限），用测试专用的最小 classfile 构造器与实现 `ClassSource` 的测试替身，不受此限。
 - 新入口的名字若在实现期想改，只允许改 `batch` 里的四个类型名与一个函数名，且同一次提交更新本规格与 `docs/release`；不影响 `decompile*`。
@@ -1097,6 +1098,7 @@ prepare = []                    # file:<path> / dir:<path>
 | `src/ir/CONTRACT.md` §5 | 中间契约 | `UnitPlan`、`SyntheticPlan` 进 `model`；`prepare(class, nest, synth, bodies)` |
 | `src/ir/CONTRACT.md` §5 | `MethodDecl` | 新增 `accessor_marker`：保留的合成访问器构造器，末位 marker 参数印成 `Object` |
 | `src/ir/CONTRACT.md` §8.8 | dump | enum case 词法按实测：int 组十进制、enum 组常量简单名；单元级 dump 只经库入口，不出现在 CLI |
+| 规格 §3.3 | `CandidateReport` | 增加附加 `dump: Option<Artifact>`：`Options.dump` 的逐类产物，批次仍照常写盘（ADR 0024 §4） |
 | `src/emit/CONTRACT.md` §3.1/§3.3/§3.4 | 渲染 | 独立回退类（原名、`this.this$k`、marker → `Object`）、enum 常量体（类体 + `initializer`）、`$access$NNN` helper、`NameTable` 的 `$` 扁平名 |
 | `src/emit/CONTRACT.md` §6 | 引用闭包 | 合成成员的声明集合由 `SyntheticPlan` 决定；任何 body 引用未声明成员 → 方法级 `Unrepresentable` |
 

@@ -1,0 +1,4 @@
+body name () -> java.lang.String access=public
+  seq
+    return
+      const "top"  ty=java.lang.String  bci=0

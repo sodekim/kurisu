@@ -1,0 +1,5 @@
+body bump () -> void access=-
+  seq
+    assign field static demo.EnumBodyStaticOwner.counter : int op=add
+      const 1  ty=int  bci=3
+    return

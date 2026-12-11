@@ -1,0 +1,24 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=9
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual demo.EnumBodyNestedEnum.Kind.size() -> int  ty=int  bci=6
+          fieldget static demo.EnumBodyNestedEnum.Kind.SMALL : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=12
+        invoke virtual demo.EnumBodyNestedEnum.Kind.size() -> int  ty=int  bci=18
+          fieldget static demo.EnumBodyNestedEnum.Kind.LARGE : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=15
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=31
+        local x3.0  ty=java.io.PrintStream  bci=24
+        length  ty=int  bci=30
+          invoke static demo.EnumBodyNestedEnum.Kind.values() -> demo.EnumBodyNestedEnum.Kind[]  ty=demo.EnumBodyNestedEnum.Kind[]  bci=27
+    return

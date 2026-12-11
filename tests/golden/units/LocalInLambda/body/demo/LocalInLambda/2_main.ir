@@ -1,0 +1,9 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=11
+        invoke virtual demo.LocalInLambda.make(int) -> java.lang.Runnable  ty=java.lang.Runnable  bci=8
+          invoke special demo.LocalInLambda.<init>() -> void  ty=demo.LocalInLambda  bci=4
+            new demo.LocalInLambda  ty=demo.LocalInLambda  bci=0
+          const 5  ty=int  bci=7
+    return

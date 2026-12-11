@@ -1236,7 +1236,7 @@ body sumTo (int) -> int access=static
 ### 8.8 golden
 
 - dump 的 switch 词法只按实测输出锁定：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`），逗号分隔、不限定；`source_text()` 是唯一来源。
-- 单元级 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
+- 单元级 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；逐类产物挂在 `CandidateReport.dump`（`Artifact::Dump`），批次照常写盘；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
 - T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<Class>/<index>_<method>.ir`（`<index>` 是 classfile 方法表索引，重载不冲突）；emit 的源码 → `tests/golden/<Class>/<Root>.java`（每个输出单元一份，`<Root>` 是输出根类简单名）。
 - `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。
 - `region` 快照不在本契约内：`docs/adr/0001-ir-shape.md` 允许 `Region` 独立 golden，是否要、放哪里，由 [控制流结构化选型与可编译回退边界](https://github.com/sodekim/kurisu/issues/7) 决定。

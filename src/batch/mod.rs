@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::classfile;
 use crate::classpool::{ClassPool, PoolView};
 use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage, StructureStats};
-use crate::drive::{self, MethodOutcome, Options, PassId, Report};
+use crate::drive::{self, Artifact, MethodOutcome, Options, PassId, Report};
 use crate::emit;
 use crate::enum_body;
 use crate::hierarchy::{AncestorCache, TypeHierarchy};
@@ -63,6 +63,11 @@ pub struct CandidateReport {
     pub degraded: Vec<DiagCode>,
     /// Per-method report; `None` when the class produced no output.
     pub report: Option<Report>,
+    /// This class's dump when `Options.dump` asks for one (spec §3.3): the same
+    /// `Artifact::Dump` a single class input would return, computed from the
+    /// class's own IR by the shared pipeline (ADR 0024 §4). `None` when no dump
+    /// was requested, or when the class produced no output at all.
+    pub dump: Option<Artifact>,
 }
 
 /// The batch summary and the single source of the `kurisu: summary:` line
@@ -153,11 +158,6 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
     let Some(out) = opts.out.clone() else {
         return Err(unit_error("decompile_unit needs Options.out"));
     };
-    if opts.dump.is_some() {
-        return Err(unit_error(
-            "dump output is not available through decompile_unit yet",
-        ));
-    }
     let kind = sniff::detect(input)?;
     let mut unit = InputUnit::build(input, kind)?;
     let plan = roots::plan(&unit)?;
@@ -473,6 +473,10 @@ fn drive_output_unit(
     // is the synthetic plan complete, and only then can `prepare` decide which
     // declarations exist (ADR 0022 §7).
     let mut local_reports: BTreeMap<String, (Report, Vec<(usize, DiagError)>)> = BTreeMap::new();
+    // Dumps of the classes that were driven here and are reported later (locals,
+    // deferred members, constant bodies): the artifact belongs to the class, the
+    // report is only built once the whole output unit is assembled (spec §3.3).
+    let mut local_dumps: BTreeMap<String, Option<Artifact>> = BTreeMap::new();
     let mut local_failures: BTreeMap<String, (DiagCode, String)> = BTreeMap::new();
     let mut driven_locals: Vec<(ClassRef, ClassFile, MethodOutcome)> = Vec::new();
     for local_ref in &planned.locals {
@@ -674,6 +678,7 @@ fn drive_output_unit(
                         class: body_class,
                         decl,
                         report,
+                        dump: outcome.dump.clone(),
                         collected: outcome.collected,
                     },
                 );
@@ -724,6 +729,7 @@ fn drive_output_unit(
                     local_ref.as_str().to_string(),
                     (report, outcome.collected.clone()),
                 );
+                local_dumps.insert(local_ref.as_str().to_string(), outcome.dump.clone());
                 candidates.push(LocalCandidate {
                     class: local_class,
                     decl,
@@ -742,6 +748,7 @@ fn drive_output_unit(
     let mut body_deferred_reports: BTreeMap<String, DeferredReport> = BTreeMap::new();
     for (member_ref, parent, member_class, outcome) in driven_deferred {
         let mut outcome = outcome;
+        let member_dump = outcome.dump.clone();
         let member_nest = nest::plan(&member_class);
         match emit::prepare_local_decl(
             &member_class,
@@ -768,6 +775,7 @@ fn drive_output_unit(
                         member_ref.as_str().to_string(),
                         (parent, report, outcome.collected),
                     );
+                    local_dumps.insert(member_ref.as_str().to_string(), member_dump);
                 } else if let Some(candidate) = candidates
                     .iter_mut()
                     .find(|candidate| candidate.decl.name == parent)
@@ -777,6 +785,7 @@ fn drive_output_unit(
                         member_ref.as_str().to_string(),
                         (parent, report, outcome.collected),
                     );
+                    local_dumps.insert(member_ref.as_str().to_string(), member_dump);
                 } else {
                     local_failures.insert(
                         member_ref.as_str().to_string(),
@@ -876,7 +885,7 @@ fn drive_output_unit(
         bodies: _,
         stubs: mut root_stubs,
         stats: root_stats,
-        irs: _,
+        dump: root_dump,
         collected: mut root_diags,
         passes: root_passes,
     } = root_outcome;
@@ -905,6 +914,7 @@ fn drive_output_unit(
         planned.root.as_str().to_string(),
         UnitVerdict::Output,
         file.clone(),
+        root_dump,
         root_diags,
         root_report,
     ));
@@ -918,7 +928,7 @@ fn drive_output_unit(
             bodies: _,
             mut stubs,
             stats,
-            irs: _,
+            dump,
             mut collected,
             passes,
         } = outcome;
@@ -938,6 +948,7 @@ fn drive_output_unit(
             class.this_class.as_str().to_string(),
             UnitVerdict::Folded,
             file.clone(),
+            dump,
             diags,
             report,
         ));
@@ -952,6 +963,7 @@ fn drive_output_unit(
             body.class.this_class.as_str().to_string(),
             (body.class.this_class.clone(), body.report, body.collected),
         );
+        local_dumps.insert(body.class.this_class.as_str().to_string(), body.dump);
     }
     enum_body_reports.extend(body_deferred_reports);
     for (name, (class, mut report, mut collected)) in enum_body_reports {
@@ -959,10 +971,12 @@ fn drive_output_unit(
         mark_refused(&mut report, &mut collected, &refused);
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class));
+        let dump = local_dumps.remove(&name).flatten();
         outcomes.push(CandidateOutcome::written(
             name,
             UnitVerdict::Folded,
             file.clone(),
+            dump,
             diags,
             report,
         ));
@@ -1028,6 +1042,7 @@ fn drive_output_unit(
         let (mut report, mut collected) = local_reports
             .remove(&name)
             .unwrap_or_else(|| (empty_report(), Vec::new()));
+        let dump = local_dumps.remove(&name).flatten();
         let standalone_refused: Vec<(usize, DiagError)> = standalone_refused
             .into_iter()
             .filter_map(|refused| refused.method.map(|method| (method, refused.diag)))
@@ -1040,6 +1055,7 @@ fn drive_output_unit(
             name,
             UnitVerdict::Output,
             target,
+            dump,
             diags,
             report,
         ));
@@ -1061,6 +1077,7 @@ fn drive_output_unit(
                     name.to_string(),
                     UnitVerdict::Folded,
                     file.clone(),
+                    local_dumps.remove(name).flatten(),
                     all,
                     report,
                 ));
@@ -1117,7 +1134,12 @@ fn drive_output_unit(
             let mut diags = drive::sort_collected_diags(std::mem::take(&mut collected));
             diags.extend(local_class_diags(&local_outcome.diags, &name));
             outcomes.push(CandidateOutcome::written(
-                name, verdict, target, diags, report,
+                name.clone(),
+                verdict,
+                target,
+                local_dumps.remove(&name).flatten(),
+                diags,
+                report,
             ));
         } else {
             outcomes.push(CandidateOutcome::cascaded(
@@ -1276,6 +1298,8 @@ struct BodyDecl {
     class: ClassFile,
     decl: ClassDecl,
     report: Report,
+    /// The body class's dump, when one was requested (spec §3.3).
+    dump: Option<Artifact>,
     collected: Vec<(usize, DiagError)>,
 }
 
@@ -1297,6 +1321,7 @@ impl CandidateOutcome {
                 failure: Some(failure),
                 degraded: Vec::new(),
                 report: None,
+                dump: None,
             },
             diags,
             written: false,
@@ -1314,6 +1339,7 @@ impl CandidateOutcome {
                 failure: Some(failure),
                 degraded: Vec::new(),
                 report: None,
+                dump: None,
             },
             diags: Vec::new(),
             written: false,
@@ -1324,6 +1350,7 @@ impl CandidateOutcome {
         class: String,
         verdict: UnitVerdict,
         file: String,
+        dump: Option<Artifact>,
         diags: Vec<DiagError>,
         report: Report,
     ) -> Self {
@@ -1343,6 +1370,7 @@ impl CandidateOutcome {
                 failure: None,
                 degraded,
                 report: Some(report),
+                dump,
             },
             diags: rendered,
             written: true,
@@ -1585,6 +1613,7 @@ mod tests {
             failure,
             degraded: Vec::new(),
             report: None,
+            dump: None,
         };
         let output =
             |candidates: Vec<CandidateReport>, failed: u32, placeholders: u32| BatchOutput {

@@ -1,0 +1,7 @@
+body values () -> demo.EnumBodyNestedEnum.Kind[] access=public static
+  seq
+    return
+      cast demo.EnumBodyNestedEnum.Kind[]  ty=demo.EnumBodyNestedEnum.Kind[]  bci=6
+        invoke virtual [Ldemo.EnumBodyNestedEnum.Kind;.clone() -> java.lang.Object  ty=java.lang.Object  bci=3
+          cast [Ldemo.EnumBodyNestedEnum.Kind;  ty=[Ldemo.EnumBodyNestedEnum.Kind;  bci=0
+            fieldget static demo.EnumBodyNestedEnum.Kind.$VALUES : demo.EnumBodyNestedEnum.Kind[]  ty=demo.EnumBodyNestedEnum.Kind[]  bci=0

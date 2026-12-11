@@ -1,0 +1,10 @@
+body <init> (demo.CaptureUnused, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.CaptureUnused.1Unused.this$0 : demo.CaptureUnused
+      local x0.0  ty=demo.CaptureUnused.1Unused  bci=0
+      local x1.0  ty=demo.CaptureUnused  bci=1
+    assign field virtual demo.CaptureUnused.1Unused.val$q : int
+      local x0.0  ty=demo.CaptureUnused.1Unused  bci=5
+      local x2.0  ty=int  bci=6
+    return

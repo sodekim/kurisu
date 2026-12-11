@@ -1,0 +1,8 @@
+body pickChain (boolean, demo.Top, demo.Leaf) -> demo.Top access=public static
+  seq
+    return
+      ternary  ty=demo.Top  bci=1
+        unop not  ty=boolean  bci=1
+          local x0.0  ty=boolean  bci=0
+        local x2.0  ty=demo.Leaf  bci=8
+        local x1.0  ty=demo.Top  bci=4

@@ -1,0 +1,7 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.LocalInLambda.base : int
+      local x0.0  ty=demo.LocalInLambda  bci=4
+      const 10  ty=int  bci=5
+    return

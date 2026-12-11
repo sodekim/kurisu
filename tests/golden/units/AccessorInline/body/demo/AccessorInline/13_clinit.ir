@@ -1,0 +1,7 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.AccessorInline.tag : java.lang.String
+      const "t"  ty=java.lang.String  bci=0
+    assign field static demo.AccessorInline.total : int
+      const 0  ty=int  bci=5
+    return

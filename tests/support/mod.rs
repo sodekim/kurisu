@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+pub mod units;
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;

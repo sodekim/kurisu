@@ -1,0 +1,5 @@
+body read () -> int access=-
+  seq
+    return
+      fieldget virtual demo.AccessorInline.count : int  ty=int  bci=4
+        outer-this 0  ty=demo.AccessorInline  bci=1

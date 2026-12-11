@@ -1,0 +1,11 @@
+body run (int) -> int access=-
+  seq
+    decl x2.0 : demo.AnonMemberBase.Inner
+      invoke special demo.AnonMemberBase.1.<init>(demo.AnonMemberBase, int, int) -> void  ty=demo.AnonMemberBase.1  bci=7
+        new demo.AnonMemberBase.1  ty=demo.AnonMemberBase.1  bci=0
+        local x0.0  ty=demo.AnonMemberBase  bci=4
+        const 4  ty=int  bci=5
+        local x1.0  ty=int  bci=6
+    return
+      invoke virtual demo.AnonMemberBase.Inner.value() -> int  ty=int  bci=12
+        local x2.0  ty=demo.AnonMemberBase.Inner  bci=11

@@ -1,0 +1,7 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.AnonMemberBase.base : int
+      local x0.0  ty=demo.AnonMemberBase  bci=4
+      const 7  ty=int  bci=5
+    return

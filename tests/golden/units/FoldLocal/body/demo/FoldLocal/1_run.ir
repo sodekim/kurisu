@@ -1,0 +1,20 @@
+body run (int) -> int access=-
+  seq
+    decl x2.0 : demo.FoldLocal.1Local
+      invoke special demo.FoldLocal.1Local.<init>(demo.FoldLocal, int) -> void  ty=demo.FoldLocal.1Local  bci=6
+        new demo.FoldLocal.1Local  ty=demo.FoldLocal.1Local  bci=0
+        local x0.0  ty=demo.FoldLocal  bci=4
+        local x1.0  ty=int  bci=5
+    decl x3.0 : demo.FoldLocal.1Local
+      invoke special demo.FoldLocal.1Local.<init>(demo.FoldLocal, int) -> void  ty=demo.FoldLocal.1Local  bci=16
+        new demo.FoldLocal.1Local  ty=demo.FoldLocal.1Local  bci=10
+        local x0.0  ty=demo.FoldLocal  bci=14
+        local x1.0  ty=int  bci=15
+    decl x4.0 : int
+      invoke virtual demo.FoldLocal.1Local.value() -> int  ty=int  bci=21
+        local x2.0  ty=demo.FoldLocal.1Local  bci=20
+    return
+      binop add  ty=int  bci=28
+        local x4.0  ty=int  bci=21
+        invoke virtual demo.FoldLocal.1Local.value() -> int  ty=int  bci=25
+          local x3.0  ty=demo.FoldLocal.1Local  bci=24
