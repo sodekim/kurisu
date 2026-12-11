@@ -138,6 +138,7 @@ fn check_class(
     refused: &mut Vec<RefusedSwitch>,
 ) {
     let class = decl.name.clone();
+    let has_superclass = decl.super_.is_some();
     for method in &mut decl.methods {
         let Some(body) = method.body.as_ref() else {
             continue;
@@ -147,8 +148,21 @@ fn check_class(
         };
         let index = usize::from(method.id.0);
         let name = method.info.name.to_string();
-        method.body = None;
-        method.stub = Some(DiagCode::EnumSwitchUnresolved);
+        // A constructor keeps its head; one without a head is a class-level
+        // failure (ADR 0012 §6).
+        if let Err(error) = super::refuse_body(
+            &class,
+            has_superclass,
+            method,
+            DiagCode::EnumSwitchUnresolved,
+        ) {
+            refused.push(RefusedSwitch {
+                class: class.clone(),
+                method: None,
+                diag: error,
+            });
+            return;
+        }
         refused.push(RefusedSwitch {
             class: class.clone(),
             method: Some(index),
@@ -380,6 +394,38 @@ mod tests {
         class
     }
 
+    /// The same declaration as `switch_class`, but the restored switch lives in
+    /// a constructor whose body starts with a `super(...)` call.
+    fn ctor_switch_class(enum_class: &str, head: bool) -> ClassDecl {
+        let mut class = decl("demo/Use", AccessFlags::empty());
+        class.super_ = Some(ClassRef::new("demo/Base"));
+        let mut body = restored_switch(TypeRef::Class(ClassRef::new(enum_class)));
+        let mut stmts = Vec::new();
+        if head {
+            let int = body.types.add_resolved(TypeRef::int());
+            stmts.push(Stmt::CtorCall {
+                target: crate::ir::value::CtorTarget::Super,
+                args: vec![Expr::new(
+                    ExprKind::Const(crate::model::Constant::Int(1)),
+                    int,
+                    0,
+                )],
+            });
+        }
+        stmts.push(body.root);
+        body.root = Stmt::Seq(stmts);
+        class.methods.push(MethodDecl {
+            id: MethodId(0),
+            info: method_info("<init>", "(I)V", AccessFlags::PUBLIC),
+            body: Some(body),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            stub: None,
+        });
+        class
+    }
+
     /// The metadata approximation said "simple enum"; the declaration says
     /// otherwise, and the label has to go (B1).
     #[test]
@@ -458,5 +504,65 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].method, None);
         assert_eq!(refused[0].diag.code, DiagCode::EmitFailed);
+    }
+
+    /// ADR 0012 §6: a constructor refused here keeps its `CtorCall`, so the
+    /// placeholder still calls the base constructor (#65).
+    #[test]
+    fn a_refused_constructor_keeps_its_head() {
+        let mut unit = Unit {
+            package: Some(Arc::from("demo")),
+            root: ctor_switch_class("demo/Color", true),
+            diags: Vec::new(),
+        };
+        unit.root.inner.push(enum_decl("demo/Color", false));
+        let mut plan = UnitPlan::new();
+        plan.add_fixed(&ClassRef::new("demo/Color"), &ClassRef::new("demo/Color"));
+
+        let refused = refuse_degraded_enum_switches(&mut unit, &plan);
+        assert_eq!(refused.len(), 1, "the switch is refused");
+        assert_eq!(refused[0].method, Some(0));
+        assert_eq!(refused[0].diag.code, DiagCode::EnumSwitchUnresolved);
+
+        let method = &unit.root.methods[0];
+        assert_eq!(method.stub, Some(DiagCode::EnumSwitchUnresolved));
+        let body = method
+            .body
+            .as_ref()
+            .expect("the placeholder body keeps the head");
+        let Stmt::Seq(stmts) = &body.root else {
+            panic!("the placeholder body is a statement sequence");
+        };
+        assert_eq!(stmts.len(), 1, "only the head survives: {stmts:?}");
+        assert!(
+            matches!(
+                &stmts[0],
+                Stmt::CtorCall { target: crate::ir::value::CtorTarget::Super, args }
+                    if args.len() == 1
+            ),
+            "the head is `super(1)`: {stmts:?}"
+        );
+    }
+
+    /// A constructor with no head cannot become a method-level placeholder: the
+    /// declaration has no constructor invocation to print (ADR 0012 §6).
+    #[test]
+    fn a_refused_constructor_without_a_head_fails_the_class() {
+        let mut unit = Unit {
+            package: Some(Arc::from("demo")),
+            root: ctor_switch_class("demo/Color", false),
+            diags: Vec::new(),
+        };
+        unit.root.inner.push(enum_decl("demo/Color", false));
+        let mut plan = UnitPlan::new();
+        plan.add_fixed(&ClassRef::new("demo/Color"), &ClassRef::new("demo/Color"));
+
+        let refused = refuse_degraded_enum_switches(&mut unit, &plan);
+        let class_level = refused
+            .iter()
+            .find(|refused| refused.method.is_none())
+            .expect("a headless constructor is a class-level failure");
+        assert_eq!(class_level.class, ClassRef::new("demo/Use"));
+        assert_eq!(class_level.diag.code, DiagCode::CtorUnrepresentable);
     }
 }

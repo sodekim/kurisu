@@ -2308,7 +2308,15 @@ mod tests {
         let mut synth = crate::model::SyntheticPlan::new();
         passes::pipeline(&mut body, class, None, &plan, &mut synth).expect("pipeline");
         crate::types::coarse(&mut body, &method.desc, &Budget::default());
-        crate::types::fine(&mut body, &method.desc, class);
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = crate::hierarchy::TypeHierarchy::new(
+            class,
+            &report,
+            &cache,
+            Budget::default().max_hierarchy_nodes,
+        );
+        crate::types::fine(&mut body, &method.desc, &hierarchy);
         (lifted, structured, body)
     }
 

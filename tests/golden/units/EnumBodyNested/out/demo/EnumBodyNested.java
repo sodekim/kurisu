@@ -3,7 +3,7 @@ package demo;
 public enum EnumBodyNested {
     LOCAL {
         String describe() {
-            Runnable runnable = (Runnable) new Runnable() {
+            Runnable runnable = new Runnable() {
                     public void run() {
                         System.out.println("anon run");
                         return;

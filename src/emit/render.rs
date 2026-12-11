@@ -664,7 +664,7 @@ fn render_method(
 
     let mut body_lines = Vec::new();
     if let Some(code) = method.stub {
-        body_lines.extend(placeholder(&pad, method, class, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code)?);
     } else if let Some(body) = &method.body {
         match render_body_stmts(
             body,
@@ -682,7 +682,7 @@ fn render_method(
                 let code = error.code;
                 diags.push(error.for_method(usize::from(method.id.0)));
                 body_lines.clear();
-                body_lines.extend(placeholder(&pad, method, class, table, code));
+                body_lines.extend(placeholder(&pad, method, class, table, code)?);
             }
         }
     } else {
@@ -695,7 +695,7 @@ fn render_method(
             )
             .for_method(usize::from(method.id.0)),
         );
-        body_lines.extend(placeholder(&pad, method, class, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code)?);
     }
 
     let mut lines = vec![format!("{signature} {{")];
@@ -1000,35 +1000,43 @@ fn placeholder(
     class: &ClassDecl,
     table: &NameTable,
     code: DiagCode,
-) -> Vec<String> {
+) -> Result<Vec<String>, DiagError> {
     let mut lines = Vec::new();
     if &*method.info.name == "<init>" {
         if let Some(body) = &method.body {
             if let Some(Stmt::CtorCall { target, args }) = body.root.root_first() {
-                let args = args
-                    .iter()
-                    .map(|arg| {
-                        expr_text(
-                            arg,
-                            &body.types,
-                            Some(&body.vars),
-                            None,
-                            class,
-                            table,
-                            &TypeRef::void(),
-                            PREC_TERNARY,
-                            &mut Vec::new(),
-                            None,
+                let target = match target {
+                    CtorTarget::Super => "super",
+                    CtorTarget::This => "this",
+                };
+                let mut rendered = Vec::with_capacity(args.len());
+                for arg in args {
+                    let text = expr_text(
+                        arg,
+                        &body.types,
+                        Some(&body.vars),
+                        None,
+                        class,
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                        &mut Vec::new(),
+                        None,
+                    )
+                    .map_err(|error| {
+                        DiagError::new(
+                            Stage::Emit,
+                            DiagCode::CtorUnrepresentable,
+                            format!(
+                                "constructor of {} could not print its head: {}",
+                                class.name.source_name(),
+                                error.message
+                            ),
                         )
-                    })
-                    .collect::<Result<Vec<_>, _>>();
-                if let Ok(args) = args {
-                    let target = match target {
-                        CtorTarget::Super => "super",
-                        CtorTarget::This => "this",
-                    };
-                    lines.push(format!("{pad}    {target}({});", args.join(", ")));
+                    })?;
+                    rendered.push(text);
                 }
+                lines.push(format!("{pad}    {target}({});", rendered.join(", ")));
             }
         }
     }
@@ -1036,7 +1044,7 @@ fn placeholder(
         "{pad}    throw new UnsupportedOperationException(\"kurisu: {}\");",
         code.as_str()
     ));
-    lines
+    Ok(lines)
 }
 
 #[allow(clippy::too_many_arguments)]

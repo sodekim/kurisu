@@ -6,7 +6,7 @@ public enum EnumBodyMembers {
 
         Helper helper = new Helper(1);
 
-        Runnable task = (Runnable) new Runnable() {
+        Runnable task = new Runnable() {
                 public void run() {
                     java.io.PrintStream t0 = System.out;
                     t0.println(new StringBuilder().append("task ").append(helper.value).toString());

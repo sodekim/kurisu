@@ -10,6 +10,7 @@ use crate::diag::{
     self, Budget, DiagCode, DiagError, FallbackLevel, PassStats, Stage, StructureStats,
 };
 use crate::emit;
+use crate::hierarchy::{AncestorCache, TypeHierarchy};
 use crate::inits;
 use crate::input::{ClassSource, ClasspathSource};
 use crate::ir::body::Body;
@@ -183,10 +184,12 @@ pub(crate) fn open_pool(
 /// The batch layer runs it once per class of an output unit and assembles the
 /// declarations itself; the single-class path feeds it straight into
 /// `prepare`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decompile_methods(
     class: &ClassFile,
     opts: &Options,
     view: &PoolView,
+    hierarchy: &TypeHierarchy,
     nest: &NestPlan,
     allow_local: bool,
     unit: &UnitPlan,
@@ -295,6 +298,7 @@ pub(crate) fn decompile_methods(
                 let mut decompiler = LambdaBodies {
                     class,
                     ctx: view,
+                    hierarchy,
                     budget: &opts.budget,
                     depth: 0,
                     allow_local,
@@ -365,7 +369,7 @@ pub(crate) fn decompile_methods(
                         collect_stage_diags(index, pass_diags, &mut collected);
                         collect_stage_diags(
                             index,
-                            types::fine(&mut body, &method.desc, view),
+                            types::fine(&mut body, &method.desc, hierarchy),
                             &mut collected,
                         );
                         stats[index] = Some(structured.stats.clone());
@@ -506,10 +510,19 @@ pub(crate) fn decompile_class(
         }
     }
     let view = PoolView::new(class, pool);
+    let cache = AncestorCache::default();
+    let hierarchy = TypeHierarchy::new(
+        &view,
+        view.report(),
+        &cache,
+        opts.budget.max_hierarchy_nodes,
+    );
     let nest = nest::plan(class);
     let plan = UnitPlan::single(&class.this_class);
     let mut synth = SyntheticPlan::new();
-    let outcome = decompile_methods(class, opts, &view, &nest, false, &plan, &mut synth)?;
+    let outcome = decompile_methods(
+        class, opts, &view, &hierarchy, &nest, false, &plan, &mut synth,
+    )?;
     let prepared = emit::prepare(class, &nest, &synth, &outcome.bodies)?;
     let mut unit = prepared.unit;
     emit::apply_stubs(&mut unit, class, &outcome.stubs);
@@ -661,9 +674,10 @@ fn ctor_failure(ctx: &dyn Ctx) -> DiagError {
 
 /// Recursive lambda-body decompiler. Each level reruns the whole per-method
 /// pipeline, so the nested `Body` is a finished IR-B body with its own passes.
-struct LambdaBodies<'a> {
+struct LambdaBodies<'a, 'h> {
     class: &'a ClassFile,
     ctx: &'a dyn Ctx,
+    hierarchy: &'a TypeHierarchy<'h>,
     budget: &'a Budget,
     depth: usize,
     allow_local: bool,
@@ -671,11 +685,12 @@ struct LambdaBodies<'a> {
     synth: &'a mut SyntheticPlan,
 }
 
-impl lambda::MethodDecompiler for LambdaBodies<'_> {
+impl lambda::MethodDecompiler for LambdaBodies<'_, '_> {
     fn decompile_lambda_body(&mut self, target: &MethodHandleRef) -> Result<Body, DiagError> {
         decompile_lambda_body(
             self.class,
             self.ctx,
+            self.hierarchy,
             self.budget,
             target,
             self.depth.saturating_add(1),
@@ -690,6 +705,7 @@ impl lambda::MethodDecompiler for LambdaBodies<'_> {
 fn decompile_lambda_body(
     class: &ClassFile,
     ctx: &dyn Ctx,
+    hierarchy: &TypeHierarchy,
     budget: &Budget,
     target: &MethodHandleRef,
     depth: usize,
@@ -735,6 +751,7 @@ fn decompile_lambda_body(
     let mut decompiler = LambdaBodies {
         class,
         ctx,
+        hierarchy,
         budget,
         depth,
         allow_local,
@@ -752,7 +769,7 @@ fn decompile_lambda_body(
     )?;
     let _ = types::coarse(&mut body, &method.desc, budget);
     passes::pipeline(&mut body, ctx, None, unit, synth)?;
-    let _ = types::fine(&mut body, &method.desc, ctx);
+    let _ = types::fine(&mut body, &method.desc, hierarchy);
     Ok(body)
 }
 

@@ -8,10 +8,11 @@
 use std::collections::BTreeMap;
 
 use crate::diag::{Budget, DiagCode, DiagError, Stage};
+use crate::hierarchy::{TypeHierarchy, Verdict};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
 use crate::ir::value::LocalId;
-use crate::model::{ClassRef, Constant, Primitive, TypeRef};
+use crate::model::{Constant, Primitive, TypeRef};
 
 /// Which evidence a local variable's declaration carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -396,14 +397,14 @@ fn promote(left: &TypeRef, right: &TypeRef) -> TypeRef {
 pub(crate) fn fine(
     body: &mut Body,
     desc: &crate::model::MethodDescriptor,
-    ctx: &dyn crate::model::Ctx,
+    hierarchy: &TypeHierarchy,
 ) -> Vec<DiagError> {
     let mut diags = Vec::new();
     {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx,
+            hierarchy,
         };
         let root = &mut body.root;
         let ret = desc.ret.clone();
@@ -733,13 +734,13 @@ fn walk_uses_expr(expr: &Expr, expected: Context, uses: &mut BTreeMap<LocalId, U
 // ---------------------------------------------------------------------------
 // Fine pass: casts and boxing restoration.
 
-struct Walker<'a> {
+struct Walker<'a, 'h> {
     types: &'a mut TypeTable,
     vars: &'a VarTable,
-    ctx: &'a dyn crate::model::Ctx,
+    hierarchy: &'a TypeHierarchy<'h>,
 }
 
-impl<'a> Walker<'a> {
+impl<'a, 'h> Walker<'a, 'h> {
     fn stmt(&mut self, stmt: &mut Stmt, ret: &TypeRef) {
         match stmt {
             Stmt::LocalClass(_) => {}
@@ -904,6 +905,9 @@ impl<'a> Walker<'a> {
     }
 
     fn retype_children(&mut self, expr: &mut Expr) {
+        // The Ternary arm refines its own `TypeVar` in place; copy the id
+        // before the `kind` borrow so the arm can write it back.
+        let own_ty = expr.ty;
         match &mut expr.kind {
             ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
             ExprKind::Const(_)
@@ -989,27 +993,95 @@ impl<'a> Walker<'a> {
             ExprKind::Ternary { cond, then_, else_ } => {
                 let boolean = TypeRef::boolean();
                 self.expr(cond, &boolean);
-                let first = self.types.resolved(then_.ty);
-                let second = self.types.resolved(else_.ty);
-                let branch = if first.is_unknown() {
-                    second
-                } else if second.is_unknown() || first == second {
-                    first
-                } else if first.is_void() || second.is_void() {
-                    TypeRef::Unknown
-                } else {
-                    // Erased LUB of the two branches; without a hierarchy we
-                    // keep the first reference type and let casts decide.
-                    if Context::of(&first) == Context::of(&second) {
-                        first
-                    } else {
-                        TypeRef::object()
-                    }
-                };
-                self.expr(then_, &branch);
-                self.expr(else_, &branch);
+                let merge = self.merge_point(own_ty, then_, else_);
+                if let Some(var) = self.types.vars.get_mut(own_ty.0 as usize) {
+                    var.resolved = Some(merge.clone());
+                }
+                self.expr(then_, &merge);
+                self.expr(else_, &merge);
             }
         }
+    }
+
+    /// Evidence order for a merge point (ADR 0023 §2). The result is written
+    /// to the Ternary's own `TypeVar`; the assigned local is never touched.
+    fn merge_point(
+        &self,
+        own_ty: crate::ir::table::TypeVarId,
+        then_: &Expr,
+        else_: &Expr,
+    ) -> TypeRef {
+        let first = self.merge_branch(then_);
+        let second = self.merge_branch(else_);
+        // 1. Both arms solved and equal (non-Unknown/void): use it.
+        if !first.is_unknown() && !second.is_unknown() && !first.is_void() && !second.is_void() {
+            if first == second {
+                return first;
+            }
+        } else if first.is_unknown() != second.is_unknown() {
+            // 2. One arm unknown (typically `null`): use the other.
+            let other = if first.is_unknown() { &second } else { &first };
+            if !other.is_unknown() && !other.is_void() {
+                return other.clone();
+            }
+        }
+        // 3. The merge temporary/assigned local's TypeVar.
+        let seed = self.merge_arm(own_ty);
+        let seed = (!seed.is_unknown()).then_some(seed);
+        if let Some(seed) = &seed {
+            if !seed.is_void() && seed != &TypeRef::object() {
+                return seed.clone();
+            }
+        }
+        let merge = seed.unwrap_or(TypeRef::Unknown);
+        // 4. `Object`/`Unknown` merge point with two classes: common supertype.
+        if merge.is_unknown() || merge == TypeRef::object() {
+            if let (TypeRef::Class(left), TypeRef::Class(right)) = (&first, &second) {
+                if left != right {
+                    if let Some(common) = self.hierarchy.common_supertype(left, right) {
+                        return TypeRef::Class(common);
+                    }
+                }
+            }
+        }
+        // 5. Keep the merge point; primitives still promote instead of
+        // narrowing, everything else falls back to `Object`.
+        if !merge.is_unknown() && !merge.is_void() {
+            return merge;
+        }
+        match (Context::of(&first), Context::of(&second)) {
+            (Context::Numeric, Context::Numeric) => promote(&first, &second),
+            _ => TypeRef::object(),
+        }
+    }
+
+    /// A branch type. A `null` literal is unknown even when its `TypeVar`
+    /// carries an `Object` upper bound, so rule 2 can pick the other arm.
+    fn merge_branch(&self, expr: &Expr) -> TypeRef {
+        if matches!(expr.kind, ExprKind::Const(Constant::Null)) {
+            return TypeRef::Unknown;
+        }
+        self.merge_arm(expr.ty)
+    }
+
+    /// A branch/merge type that keeps `Unknown` unknown: `TypeTable::resolved`
+    /// never returns `Unknown` (it falls back to `int` for printing), which
+    /// would make a `null` arm look like a primitive here.
+    fn merge_arm(&self, id: crate::ir::table::TypeVarId) -> TypeRef {
+        if let Some(var) = self.types.get(id) {
+            if let Some(resolved) = &var.resolved {
+                if !resolved.is_unknown() {
+                    return resolved.clone();
+                }
+            }
+            if !var.lower.is_unknown() {
+                return var.lower.clone();
+            }
+            if !var.upper.is_unknown() && !var.upper.is_void() {
+                return var.upper.clone();
+            }
+        }
+        TypeRef::Unknown
     }
 
     fn coerce(&mut self, expr: &mut Expr, target: &TypeRef) {
@@ -1026,7 +1098,7 @@ impl<'a> Walker<'a> {
             expr.ty = id;
             return;
         }
-        if needs_cast(&source, target, expr, self.ctx) {
+        if needs_cast(&source, target, expr, self.hierarchy) {
             let to = target.clone();
             let id = self.types.add_resolved(to.clone());
             let kind = ExprKind::Cast {
@@ -1152,12 +1224,7 @@ fn primitive_of(ty: &TypeRef) -> Primitive {
     }
 }
 
-fn needs_cast(
-    source: &TypeRef,
-    target: &TypeRef,
-    expr: &Expr,
-    ctx: &dyn crate::model::Ctx,
-) -> bool {
+fn needs_cast(source: &TypeRef, target: &TypeRef, expr: &Expr, hierarchy: &TypeHierarchy) -> bool {
     if source == target {
         return false;
     }
@@ -1201,7 +1268,7 @@ fn needs_cast(
                 return false;
             }
             if let TypeRef::Class(from) = source {
-                if from == to || (ctx.this_class() == from && is_supertype(ctx, to)) {
+                if hierarchy.is_subtype(from, to) == Verdict::Yes {
                     return false;
                 }
             }
@@ -1215,12 +1282,6 @@ fn needs_cast(
         (TypeRef::Intersection(_), _) | (_, TypeRef::Intersection(_)) => false,
         (TypeRef::Unknown, _) | (_, TypeRef::Unknown) => false,
     }
-}
-
-fn is_supertype(ctx: &dyn crate::model::Ctx, target: &ClassRef) -> bool {
-    let this = ctx.this_class();
-    ctx.super_class(this).as_ref() == Some(target)
-        || ctx.interfaces(this).iter().any(|iface| iface == target)
 }
 
 fn widens_target(from: &TypeRef, to: &TypeRef) -> bool {
@@ -1554,7 +1615,7 @@ mod tests {
     use super::*;
     use crate::ir::table::{TypeTable, VarTable};
     use crate::ir::TypeVarId;
-    use crate::model::{ClassFile, MethodDescriptor};
+    use crate::model::{ClassFile, ClassRef, MethodDescriptor};
 
     fn class() -> ClassFile {
         ClassFile {
@@ -1729,6 +1790,9 @@ mod tests {
     #[test]
     fn null_does_not_get_a_cast() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(Vec::new());
         let string = TypeRef::Class(ClassRef::new("java/lang/String"));
         let null_ty = body.types.add(TypeRef::Unknown, TypeRef::object());
@@ -1736,7 +1800,7 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut null, &string);
         assert!(matches!(null.kind, ExprKind::Const(Constant::Null)));
@@ -1788,6 +1852,9 @@ mod tests {
     #[test]
     fn value_of_is_implicit_at_a_wrapper_use_site() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(Vec::new());
         let int_id = body.types.add_resolved(TypeRef::int());
         let integer_id = body
@@ -1811,7 +1878,7 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut expr, &target);
         assert!(matches!(expr.kind, ExprKind::Const(Constant::Int(3))));
@@ -1820,6 +1887,9 @@ mod tests {
     #[test]
     fn value_of_is_kept_when_the_target_is_not_the_wrapper() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(Vec::new());
         let int_id = body.types.add_resolved(TypeRef::int());
         let integer_id = body
@@ -1843,7 +1913,7 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut expr, &target);
         assert!(matches!(expr.kind, ExprKind::Invoke { .. }));
@@ -1852,6 +1922,9 @@ mod tests {
     #[test]
     fn int_value_out_of_char_range_gets_a_cast() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(Vec::new());
         let int_id = body.types.add_resolved(TypeRef::int());
         let mut value = Expr::new(ExprKind::Const(Constant::Int(-1)), int_id, 0);
@@ -1859,7 +1932,7 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut value, &target);
         assert!(matches!(value.kind, ExprKind::Cast { .. }));
@@ -1868,6 +1941,9 @@ mod tests {
     #[test]
     fn int_literal_in_char_range_needs_no_cast() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(Vec::new());
         let int_id = body.types.add_resolved(TypeRef::int());
         let mut value = Expr::new(ExprKind::Const(Constant::Int(65)), int_id, 0);
@@ -1875,15 +1951,201 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut value, &target);
         assert!(matches!(value.kind, ExprKind::Const(Constant::Int(65))));
     }
 
+    fn merge_ternary(
+        ctx: &crate::test_support::MapCtx,
+        first: TypeRef,
+        second: TypeRef,
+        merge: TypeRef,
+    ) -> (Body, crate::ir::table::TypeVarId) {
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(ctx, &report, &cache, 256);
+        let mut types = TypeTable::default();
+        let bool_ty = types.add_resolved(TypeRef::boolean());
+        let first_ty = types.add_resolved(first);
+        let second_ty = types.add_resolved(second);
+        let merge_ty = types.add_resolved(merge);
+        let expr = Expr::new(
+            ExprKind::Ternary {
+                cond: Box::new(Expr::new(
+                    ExprKind::Const(Constant::Boolean(true)),
+                    bool_ty,
+                    0,
+                )),
+                then_: Box::new(Expr::new(ExprKind::Local(LocalId::new(1, 0)), first_ty, 1)),
+                else_: Box::new(Expr::new(ExprKind::Local(LocalId::new(2, 0)), second_ty, 2)),
+            },
+            merge_ty,
+            0,
+        );
+        let mut body = Body {
+            root: Stmt::Return(Some(expr)),
+            types,
+            vars: VarTable::default(),
+        };
+        fine(&mut body, &void_desc(), &hierarchy);
+        let ty = match &body.root {
+            Stmt::Return(Some(Expr {
+                kind: ExprKind::Ternary { .. },
+                ty,
+                ..
+            })) => *ty,
+            other => panic!("unexpected root: {other:?}"),
+        };
+        (body, ty)
+    }
+
+    #[test]
+    fn a_ternary_merge_point_takes_the_minimal_class_supertype() {
+        let mut ctx = crate::test_support::MapCtx::new("demo/Root");
+        for name in ["demo/Animal", "demo/Dog", "demo/Cat"] {
+            ctx.see_flags(
+                name,
+                crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+            );
+        }
+        ctx.see_super("demo/Animal", Some("java/lang/Object"));
+        ctx.see_super("demo/Dog", Some("demo/Animal"));
+        ctx.see_super("demo/Cat", Some("demo/Animal"));
+        let (body, ty) = merge_ternary(
+            &ctx,
+            TypeRef::Class(ClassRef::new("demo/Dog")),
+            TypeRef::Class(ClassRef::new("demo/Cat")),
+            TypeRef::object(),
+        );
+        assert_eq!(
+            body.types.resolved(ty),
+            TypeRef::Class(ClassRef::new("demo/Animal"))
+        );
+    }
+
+    #[test]
+    fn a_ternary_null_arm_uses_the_known_arm() {
+        let ctx = crate::test_support::MapCtx::new("demo/Root");
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
+        let mut types = TypeTable::default();
+        let bool_ty = types.add_resolved(TypeRef::boolean());
+        let base = TypeRef::Class(ClassRef::new("demo/Base"));
+        let base_ty = types.add_resolved(base.clone());
+        let null_ty = types.add(TypeRef::Unknown, TypeRef::object());
+        let merge_ty = types.add_resolved(TypeRef::object());
+        let expr = Expr::new(
+            ExprKind::Ternary {
+                cond: Box::new(Expr::new(
+                    ExprKind::Const(Constant::Boolean(true)),
+                    bool_ty,
+                    0,
+                )),
+                then_: Box::new(Expr::new(ExprKind::Const(Constant::Null), null_ty, 1)),
+                else_: Box::new(Expr::new(ExprKind::Local(LocalId::new(2, 0)), base_ty, 2)),
+            },
+            merge_ty,
+            0,
+        );
+        let mut body = Body {
+            root: Stmt::Return(Some(expr)),
+            types,
+            vars: VarTable::default(),
+        };
+        fine(&mut body, &void_desc(), &hierarchy);
+        match &body.root {
+            Stmt::Return(Some(Expr {
+                kind: ExprKind::Ternary { .. },
+                ty,
+                ..
+            })) => assert_eq!(body.types.resolved(*ty), base),
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ternary_merge_point_takes_a_minimal_interface_without_a_shared_class() {
+        let mut ctx = crate::test_support::MapCtx::new("demo/Root");
+        ctx.see_flags(
+            "demo/Marker",
+            crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::INTERFACE,
+        );
+        ctx.see_super("demo/Marker", Some("java/lang/Object"));
+        for name in ["demo/RunnableDog", "demo/RunnableCat"] {
+            ctx.see_flags(
+                name,
+                crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+            );
+            ctx.see_super(name, Some("java/lang/Object"));
+            ctx.see_interfaces(name, &["demo/Marker"]);
+        }
+        let (body, ty) = merge_ternary(
+            &ctx,
+            TypeRef::Class(ClassRef::new("demo/RunnableDog")),
+            TypeRef::Class(ClassRef::new("demo/RunnableCat")),
+            TypeRef::object(),
+        );
+        assert_eq!(
+            body.types.resolved(ty),
+            TypeRef::Class(ClassRef::new("demo/Marker"))
+        );
+    }
+
+    #[test]
+    fn a_ternary_merge_point_keeps_object_when_the_only_candidate_is_unprintable() {
+        let mut ctx = crate::test_support::MapCtx::new("demo/Root");
+        ctx.see_flags(
+            "demo/CrossA",
+            crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+        );
+        ctx.see_flags(
+            "demo/CrossB",
+            crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+        );
+        ctx.see_flags("other/PackageBase", crate::model::AccessFlags::SUPER);
+        ctx.see_flags(
+            "other/PublicA",
+            crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+        );
+        ctx.see_flags(
+            "other/PublicB",
+            crate::model::AccessFlags::PUBLIC | crate::model::AccessFlags::SUPER,
+        );
+        ctx.see_super("demo/CrossA", Some("other/PublicA"));
+        ctx.see_super("demo/CrossB", Some("other/PublicB"));
+        ctx.see_super("other/PublicA", Some("other/PackageBase"));
+        ctx.see_super("other/PublicB", Some("other/PackageBase"));
+        ctx.see_super("other/PackageBase", Some("java/lang/Object"));
+        let (body, ty) = merge_ternary(
+            &ctx,
+            TypeRef::Class(ClassRef::new("demo/CrossA")),
+            TypeRef::Class(ClassRef::new("demo/CrossB")),
+            TypeRef::object(),
+        );
+        assert_eq!(body.types.resolved(ty), TypeRef::object());
+    }
+
+    #[test]
+    fn a_ternary_merge_point_uses_the_known_arm_and_keeps_equal_arms() {
+        let ctx = crate::test_support::MapCtx::new("demo/Root");
+        let base = TypeRef::Class(ClassRef::new("demo/Base"));
+        let (body, ty) = merge_ternary(&ctx, TypeRef::Unknown, base.clone(), TypeRef::object());
+        assert_eq!(body.types.resolved(ty), base);
+
+        let derived = TypeRef::Class(ClassRef::new("demo/Derived"));
+        let (body, ty) = merge_ternary(&ctx, derived.clone(), derived.clone(), TypeRef::object());
+        assert_eq!(body.types.resolved(ty), derived);
+    }
+
     #[test]
     fn narrowing_int_local_to_char_parameter_gets_a_cast() {
         let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
         let mut body = body_with(vec![(local(1, 0, "n", Some((0, 4))), TypeRef::int())]);
         let local_ty = body.types.add_resolved(TypeRef::int());
         let mut value = Expr::new(ExprKind::Local(LocalId::new(1, 0)), local_ty, 0);
@@ -1891,7 +2153,7 @@ mod tests {
         let mut walker = Walker {
             types: &mut body.types,
             vars: &body.vars,
-            ctx: &ctx,
+            hierarchy: &hierarchy,
         };
         walker.expr(&mut value, &target);
         assert!(matches!(value.kind, ExprKind::Cast { .. }));

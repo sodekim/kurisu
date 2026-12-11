@@ -43,6 +43,8 @@ const UNITS: &[(&str, u32)] = &[
     ("EnumBodyAccess", 0),
     ("EnumBodyStatic", 0),
     ("EnumBodyNestedEnum", 0),
+    // M3: merge-point evidence and the type hierarchy (ADR 0023).
+    ("TypesMerge", 0),
 ];
 
 fn fixture_dir(name: &str) -> PathBuf {

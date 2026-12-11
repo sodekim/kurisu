@@ -1,0 +1,486 @@
+//! The type hierarchy façade (ADR 0023): three-valued subtyping, the common
+//! supertype of two classes and the printable filter for merge points.
+//!
+//! It is built per output unit: one ancestor cache is shared by every class of
+//! the unit, and the pool cursor/report behind the `Ctx` are the unit's. The
+//! cache only changes re-read cost; it never changes an answer (ADR 0023 §7).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::classpool::walk::HierarchyWalker;
+use crate::classpool::PoolReport;
+use crate::model::{AccessFlags, ClassRef, Ctx};
+
+const OBJECT: &str = "java/lang/Object";
+
+/// A three-valued subtype verdict (ADR 0023 §3). Only `Yes` may drop a cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// Ancestors of one class, including the class itself.
+#[derive(Clone, Debug)]
+pub(crate) struct Ancestors {
+    pub classes: BTreeSet<ClassRef>,
+    pub complete: bool,
+}
+
+/// The per-output-unit ancestor cache. A miss walks the hierarchy through the
+/// `Ctx`; a hit never re-reads sources.
+pub(crate) type AncestorCache = RefCell<BTreeMap<ClassRef, Ancestors>>;
+
+pub(crate) struct TypeHierarchy<'a> {
+    ctx: &'a dyn Ctx,
+    report: &'a PoolReport,
+    cache: &'a AncestorCache,
+    max_nodes: usize,
+}
+
+impl<'a> TypeHierarchy<'a> {
+    pub(crate) fn new(
+        ctx: &'a dyn Ctx,
+        report: &'a PoolReport,
+        cache: &'a AncestorCache,
+        max_nodes: usize,
+    ) -> Self {
+        Self {
+            ctx,
+            report,
+            cache,
+            max_nodes,
+        }
+    }
+
+    /// Can `from` be assigned to `to` without a cast? (ADR 0023 §3)
+    pub(crate) fn is_subtype(&self, from: &ClassRef, to: &ClassRef) -> Verdict {
+        if from == to {
+            return Verdict::Yes;
+        }
+        if to.as_str() == OBJECT {
+            return Verdict::Yes;
+        }
+        // Arrays stay out of the type face: only `Object` is provable, the rest
+        // is unknown (ADR 0023 §3; no array covariance in v0.2).
+        if from.as_str().starts_with('[') {
+            return Verdict::Unknown;
+        }
+        if from.as_str() == OBJECT {
+            return Verdict::No;
+        }
+        // Keep the v0.1 single-class behaviour without a pool: the class under
+        // decompilation knows its direct supertypes from its own classfile.
+        if from == self.ctx.this_class() && self.direct_supertype(from, to) {
+            return Verdict::Yes;
+        }
+        let ancestors = self.ancestors(from);
+        if ancestors.classes.contains(to) {
+            return Verdict::Yes;
+        }
+        if ancestors.complete {
+            Verdict::No
+        } else {
+            Verdict::Unknown
+        }
+    }
+
+    /// The minimal provable common supertype of two distinct classes, after the
+    /// printable filter (ADR 0023 §5/§6). `None` keeps the merge-point type.
+    pub(crate) fn common_supertype(&self, left: &ClassRef, right: &ClassRef) -> Option<ClassRef> {
+        if left == right {
+            return Some(left.clone());
+        }
+        let left_ancestors = self.ancestors(left);
+        let right_ancestors = self.ancestors(right);
+        if !left_ancestors.complete || !right_ancestors.complete {
+            return None;
+        }
+        let candidates: Vec<ClassRef> = left_ancestors
+            .classes
+            .intersection(&right_ancestors.classes)
+            .cloned()
+            .collect();
+        let printable: Vec<ClassRef> = candidates
+            .into_iter()
+            .filter(|candidate| self.printable(candidate))
+            .collect();
+        if printable.is_empty() {
+            return None;
+        }
+        // A candidate is minimal unless another printable candidate proves it
+        // is a supertype. `Unknown` never counts as `Yes`.
+        let mut minimal: Vec<ClassRef> = Vec::new();
+        for candidate in &printable {
+            let shadowed = printable.iter().any(|other| {
+                other != candidate && self.is_subtype(other, candidate) == Verdict::Yes
+            });
+            if !shadowed {
+                minimal.push(candidate.clone());
+            }
+        }
+        // One class wins over interfaces; several minimal interfaces (or
+        // several minimal classes on a broken graph) go by internal-name bytes.
+        let smallest = |classes: &[ClassRef]| -> Option<ClassRef> {
+            classes
+                .iter()
+                .min_by(|left, right| left.as_str().as_bytes().cmp(right.as_str().as_bytes()))
+                .cloned()
+        };
+        let minimal_classes: Vec<ClassRef> = minimal
+            .iter()
+            .filter(|candidate| !self.is_interface(candidate))
+            .cloned()
+            .collect();
+        smallest(&minimal_classes).or_else(|| smallest(&minimal))
+    }
+
+    /// Can this type be named from the current output package? (ADR 0023 §6)
+    pub(crate) fn printable(&self, class: &ClassRef) -> bool {
+        if class.as_str() == OBJECT {
+            return true;
+        }
+        let Some(flags) = self.ctx.class_flags(class) else {
+            return false;
+        };
+        let this_class = self.ctx.this_class().clone();
+        let this_package = self.ctx.package_of(&this_class);
+        // Walk the `enclosing` chain. A missing link (flags of the outer class
+        // unavailable) or a cycle is not printable; an anonymous level is not
+        // printable either.
+        let mut chain: Vec<(ClassRef, AccessFlags)> = vec![(class.clone(), flags)];
+        let mut seen: BTreeSet<ClassRef> = BTreeSet::new();
+        seen.insert(class.clone());
+        let mut current = class.clone();
+        while let Some(enclosing) = self.ctx.enclosing(&current) {
+            if enclosing.name.is_none() || !seen.insert(enclosing.outer.clone()) {
+                return false;
+            }
+            let Some(outer_flags) = self.ctx.class_flags(&enclosing.outer) else {
+                return false;
+            };
+            chain.push((enclosing.outer.clone(), outer_flags));
+            current = enclosing.outer;
+        }
+        let Some(outermost) = chain.last() else {
+            return false;
+        };
+        if outermost.0 == this_class {
+            // Same `.java`: access inside one output unit is unrestricted.
+            return true;
+        }
+        let outer_package = self.ctx.package_of(&outermost.0);
+        if !outermost.1.contains(AccessFlags::PUBLIC) && outer_package != this_package {
+            return false;
+        }
+        for (node, node_flags) in chain.iter().take(chain.len().saturating_sub(1)) {
+            if self.ctx.package_of(node) == this_package {
+                if node_flags.contains(AccessFlags::PRIVATE) {
+                    return false;
+                }
+            } else if !node_flags.contains(AccessFlags::PUBLIC) {
+                // `protected` is not printable across packages: the current
+                // class is not necessarily a subtype.
+                return false;
+            }
+        }
+        true
+    }
+
+    fn ancestors(&self, class: &ClassRef) -> Ancestors {
+        if class.as_str() == OBJECT {
+            let mut classes = BTreeSet::new();
+            classes.insert(class.clone());
+            return Ancestors {
+                classes,
+                complete: true,
+            };
+        }
+        if class.as_str().starts_with('[') {
+            let mut classes = BTreeSet::new();
+            classes.insert(class.clone());
+            return Ancestors {
+                classes,
+                complete: false,
+            };
+        }
+        if let Some(cached) = self.cache.borrow().get(class) {
+            return cached.clone();
+        }
+        let walk = HierarchyWalker::new(self.ctx, self.max_nodes).ancestors(class, self.report);
+        let complete = walk.is_complete();
+        let mut classes = BTreeSet::new();
+        classes.insert(class.clone());
+        classes.extend(walk.ancestors);
+        let ancestors = Ancestors { classes, complete };
+        self.cache
+            .borrow_mut()
+            .insert(class.clone(), ancestors.clone());
+        ancestors
+    }
+
+    fn direct_supertype(&self, from: &ClassRef, to: &ClassRef) -> bool {
+        self.ctx.super_class(from).as_ref() == Some(to)
+            || self
+                .ctx
+                .interfaces(from)
+                .iter()
+                .any(|interface| interface == to)
+    }
+
+    fn is_interface(&self, class: &ClassRef) -> bool {
+        self.ctx
+            .class_flags(class)
+            .is_some_and(|flags| flags.contains(AccessFlags::INTERFACE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classpool::PoolReport;
+    use crate::test_support::MapCtx;
+
+    fn hierarchy<'a>(
+        ctx: &'a MapCtx,
+        report: &'a PoolReport,
+        cache: &'a AncestorCache,
+    ) -> TypeHierarchy<'a> {
+        TypeHierarchy::new(ctx, report, cache, 256)
+    }
+
+    fn class(name: &str) -> ClassRef {
+        ClassRef::new(name)
+    }
+
+    #[test]
+    fn subtype_uses_the_ancestor_set_and_stays_three_valued() {
+        let mut ctx = MapCtx::new("demo/A");
+        ctx.see_super("demo/A", Some("demo/Base"));
+        ctx.see_super("demo/Base", Some(OBJECT));
+        ctx.see_super("demo/Derived", Some("demo/A"));
+        ctx.see_super("demo/Unrelated", Some(OBJECT));
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/A")),
+            Verdict::Yes
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/Base")),
+            Verdict::Yes
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class(OBJECT)),
+            Verdict::Yes
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/Derived"), &class("demo/Base")),
+            Verdict::Yes
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/Derived")),
+            Verdict::No
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class(OBJECT), &class("demo/A")),
+            Verdict::No
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/Unrelated")),
+            Verdict::No
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("[I"), &class(OBJECT)),
+            Verdict::Yes
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("[I"), &class("java/lang/Cloneable")),
+            Verdict::Unknown
+        );
+        // Missing metadata behind a named ancestor: the direct answer is Yes,
+        // everything past it is unknown.
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/Ghost"), &class("demo/Missing")),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn common_supertype_takes_the_minimal_printable_ancestor() {
+        let mut ctx = MapCtx::new("demo/A");
+        for (name, super_name) in [
+            ("demo/IOException", "demo/Exception"),
+            ("demo/SQLException", "demo/Exception"),
+            ("demo/Exception", OBJECT),
+            ("java/lang/String", OBJECT),
+            ("java/lang/Integer", OBJECT),
+            ("java/io/Serializable", OBJECT),
+            ("java/lang/Comparable", OBJECT),
+            ("demo/ArrayList", "demo/AbstractList"),
+            ("demo/LinkedList", "demo/AbstractList"),
+            ("demo/AbstractList", OBJECT),
+        ] {
+            ctx.see_super(name, Some(super_name));
+            ctx.see_flags(name, AccessFlags::PUBLIC | AccessFlags::SUPER);
+        }
+        ctx.see_interfaces(
+            "java/lang/String",
+            &["java/io/Serializable", "java/lang/Comparable"],
+        );
+        ctx.see_interfaces(
+            "java/lang/Integer",
+            &["java/io/Serializable", "java/lang/Comparable"],
+        );
+        ctx.see_flags(
+            "java/io/Serializable",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE,
+        );
+        ctx.see_flags(
+            "java/lang/Comparable",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE,
+        );
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+
+        assert_eq!(
+            hierarchy.common_supertype(&class("demo/IOException"), &class("demo/SQLException")),
+            Some(class("demo/Exception"))
+        );
+        assert_eq!(
+            hierarchy.common_supertype(&class("demo/ArrayList"), &class("demo/LinkedList")),
+            Some(class("demo/AbstractList"))
+        );
+        // Two minimal interfaces: internal-name byte order picks Serializable.
+        assert_eq!(
+            hierarchy.common_supertype(&class("java/lang/String"), &class("java/lang/Integer")),
+            Some(class("java/io/Serializable"))
+        );
+    }
+
+    #[test]
+    fn a_class_beats_an_interface_at_the_same_depth() {
+        let mut ctx = MapCtx::new("demo/A");
+        ctx.see_super("demo/Animal", Some(OBJECT));
+        ctx.see_super("demo/Runnable", Some(OBJECT));
+        ctx.see_super("demo/Dog", Some("demo/Animal"));
+        ctx.see_super("demo/Cat", Some("demo/Animal"));
+        ctx.see_interfaces("demo/Dog", &["demo/Runnable"]);
+        ctx.see_interfaces("demo/Cat", &["demo/Runnable"]);
+        ctx.see_flags("demo/Animal", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Dog", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Cat", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags(
+            "demo/Runnable",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE,
+        );
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+        assert_eq!(
+            hierarchy.common_supertype(&class("demo/Dog"), &class("demo/Cat")),
+            Some(class("demo/Animal"))
+        );
+    }
+
+    #[test]
+    fn an_incomplete_side_keeps_the_merge_type() {
+        let mut ctx = MapCtx::new("demo/A");
+        ctx.see_super("demo/Ghost", Some("demo/GhostBase"));
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+        assert_eq!(
+            hierarchy.common_supertype(&class("demo/Ghost"), &class(OBJECT)),
+            None
+        );
+    }
+
+    #[test]
+    fn printable_filters_by_package_and_enclosing_chain() {
+        let mut ctx = MapCtx::new("demo/A");
+        ctx.see_super("demo/A", Some(OBJECT));
+        ctx.see_super("demo/PublicTop", Some(OBJECT));
+        ctx.see_flags("demo/PublicTop", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_super("demo/PackageTop", Some(OBJECT));
+        ctx.see_flags("demo/PackageTop", AccessFlags::SUPER);
+        ctx.see_super("other/PackageTop", Some(OBJECT));
+        ctx.see_flags("other/PackageTop", AccessFlags::SUPER);
+        ctx.see_super("other/PublicTop", Some(OBJECT));
+        ctx.see_flags("other/PublicTop", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Outer", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_enclosing("demo/Outer$Public", "demo/Outer", Some("Public"));
+        ctx.see_flags("demo/Outer$Public", AccessFlags::PUBLIC);
+        ctx.see_enclosing("demo/Outer$Private", "demo/Outer", Some("Private"));
+        ctx.see_flags("demo/Outer$Private", AccessFlags::PRIVATE);
+        ctx.see_enclosing("demo/Outer$Anon", "demo/Outer", None);
+        ctx.see_flags("demo/Outer$Anon", AccessFlags::SUPER);
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+
+        assert!(hierarchy.printable(&class(OBJECT)));
+        assert!(hierarchy.printable(&class("demo/PackageTop")));
+        assert!(!hierarchy.printable(&class("other/PackageTop")));
+        assert!(hierarchy.printable(&class("other/PublicTop")));
+        assert!(hierarchy.printable(&class("demo/Outer$Public")));
+        assert!(!hierarchy.printable(&class("demo/Outer$Private")));
+        assert!(!hierarchy.printable(&class("demo/Outer$Anon")));
+        assert!(!hierarchy.printable(&class("demo/Missing")));
+    }
+
+    #[test]
+    fn a_missing_metadata_side_is_never_a_proof() {
+        let mut ctx = MapCtx::new("demo/A");
+        ctx.see_super("demo/A", Some("demo/Base"));
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/Base")),
+            Verdict::Yes,
+            "the direct supertype is local evidence"
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/A"), &class("demo/Object2")),
+            Verdict::Unknown,
+            "a missing grandparent is unknown, not No"
+        );
+        assert!(!hierarchy.printable(&class("demo/Base")));
+    }
+
+    #[test]
+    fn a_300_level_chain_truncates_instead_of_guessing() {
+        let mut ctx = MapCtx::new("demo/C0");
+        let mut previous = OBJECT.to_string();
+        for level in (0..300).rev() {
+            let name = format!("demo/C{level}");
+            ctx.see_super(&name, Some(&previous));
+            previous = name;
+        }
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let hierarchy = hierarchy(&ctx, &report, &cache);
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/C0"), &class("demo/C255")),
+            Verdict::Yes,
+            "the ceiling still proves everything it visited"
+        );
+        assert_eq!(
+            hierarchy.is_subtype(&class("demo/C0"), &class("demo/C256")),
+            Verdict::Unknown,
+            "past the ceiling is unknown, not No"
+        );
+        let codes = report
+            .diagnostics()
+            .iter()
+            .map(|diag| diag.code)
+            .collect::<Vec<_>>();
+        assert_eq!(codes, [crate::diag::DiagCode::HierarchyTruncated]);
+    }
+}

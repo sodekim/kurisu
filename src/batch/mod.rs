@@ -27,6 +27,7 @@ use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage, StructureSt
 use crate::drive::{self, MethodOutcome, Options, PassId, Report};
 use crate::emit;
 use crate::enum_body;
+use crate::hierarchy::{AncestorCache, TypeHierarchy};
 use crate::inits;
 use crate::input::{self, sniff, CandidateState, InputUnit};
 use crate::ir::unit::{ClassDecl, Unit};
@@ -355,6 +356,9 @@ fn drive_output_unit(
         &opts.budget,
     )));
     let pool_report = std::rc::Rc::new(crate::classpool::PoolReport::default());
+    // One ancestor cache per output unit: root, members and locals share it
+    // (ADR 0023 §7). Eviction only changes re-read cost.
+    let hierarchy_cache = AncestorCache::default();
 
     let unit_plan = &plan.unit_plan;
     // One synthetic plan per output unit: a `$access$NNN` helper or a kept
@@ -371,12 +375,19 @@ fn drive_output_unit(
         }
     };
     let root_view = PoolView::shared(&root_class, pool, cursor.clone(), pool_report.clone());
+    let root_hierarchy = TypeHierarchy::new(
+        &root_view,
+        root_view.report(),
+        &hierarchy_cache,
+        opts.budget.max_hierarchy_nodes,
+    );
     let root_nest = nest::plan(&root_class);
     let root_outcome = match isolate(|| {
         drive::decompile_methods(
             &root_class,
             opts,
             &root_view,
+            &root_hierarchy,
             &root_nest,
             true,
             unit_plan,
@@ -408,12 +419,19 @@ fn drive_output_unit(
             }
         };
         let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
+        let hierarchy = TypeHierarchy::new(
+            &view,
+            view.report(),
+            &hierarchy_cache,
+            opts.budget.max_hierarchy_nodes,
+        );
         let member_nest = nest::plan(&member_class);
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
                 opts,
                 &view,
+                &hierarchy,
                 &member_nest,
                 true,
                 unit_plan,
@@ -458,12 +476,19 @@ fn drive_output_unit(
             }
         };
         let view = PoolView::shared(&local_class, pool, cursor.clone(), pool_report.clone());
+        let hierarchy = TypeHierarchy::new(
+            &view,
+            view.report(),
+            &hierarchy_cache,
+            opts.budget.max_hierarchy_nodes,
+        );
         let local_nest = nest::plan(&local_class);
         let driven = isolate(|| {
             drive::decompile_methods(
                 &local_class,
                 opts,
                 &view,
+                &hierarchy,
                 &local_nest,
                 true,
                 unit_plan,
@@ -503,12 +528,19 @@ fn drive_output_unit(
             }
         };
         let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
+        let hierarchy = TypeHierarchy::new(
+            &view,
+            view.report(),
+            &hierarchy_cache,
+            opts.budget.max_hierarchy_nodes,
+        );
         let member_nest = nest::plan(&member_class);
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
                 opts,
                 &view,
+                &hierarchy,
                 &member_nest,
                 true,
                 unit_plan,
@@ -538,12 +570,19 @@ fn drive_output_unit(
             }
         };
         let view = PoolView::shared(&body_class, pool, cursor.clone(), pool_report.clone());
+        let hierarchy = TypeHierarchy::new(
+            &view,
+            view.report(),
+            &hierarchy_cache,
+            opts.budget.max_hierarchy_nodes,
+        );
         let body_nest = nest::plan(&body_class);
         let driven = isolate(|| {
             drive::decompile_methods(
                 &body_class,
                 opts,
                 &view,
+                &hierarchy,
                 &body_nest,
                 true,
                 unit_plan,

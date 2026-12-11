@@ -142,6 +142,8 @@ pub(crate) fn close_references(
         }
     }
     let mut rejected = Vec::new();
+    let name = decl.name.clone();
+    let has_superclass = decl.super_.is_some();
     for method in &mut decl.methods {
         let Some(body) = &method.body else {
             continue;
@@ -153,8 +155,7 @@ pub(crate) fn close_references(
             (&fields, &methods),
         ) {
             let index = usize::from(method.id.0);
-            method.body = None;
-            method.stub = Some(DiagCode::Unrepresentable);
+            refuse_body(&name, has_superclass, method, DiagCode::Unrepresentable)?;
             rejected.push((
                 index,
                 DiagError::new(
@@ -170,6 +171,61 @@ pub(crate) fn close_references(
         }
     }
     Ok(rejected)
+}
+
+/// ADR 0012 §6: a method-level refusal replaces the body with a placeholder.
+///
+/// A constructor keeps its `CtorCall`, so `render` prints the head before the
+/// fixed throw: a base class without a no-arg constructor leaves nothing to
+/// fall back on, and a headless placeholder would not compile (#65). A
+/// constructor that has no head cannot be written at all — there is no legal
+/// constructor invocation to invent — except for `java/lang/Object`, which has
+/// no superclass.
+fn refuse_body(
+    class: &ClassRef,
+    has_superclass: bool,
+    method: &mut MethodDecl,
+    code: DiagCode,
+) -> Result<(), DiagError> {
+    if &*method.info.name != "<init>" {
+        method.body = None;
+        method.stub = Some(code);
+        return Ok(());
+    }
+    let head = method
+        .body
+        .as_ref()
+        .and_then(|body| match &body.root {
+            Stmt::Seq(stmts) => stmts.first(),
+            stmt => Some(stmt),
+        })
+        .and_then(|stmt| match stmt {
+            Stmt::CtorCall { target, args } => Some((*target, args.clone())),
+            _ => None,
+        });
+    let Some((target, args)) = head else {
+        if has_superclass {
+            return Err(DiagError::new(
+                Stage::Inits,
+                DiagCode::CtorUnrepresentable,
+                format!(
+                    "constructor of {} was refused without a super/this head",
+                    class.source_name()
+                ),
+            ));
+        }
+        method.body = None;
+        method.stub = Some(code);
+        return Ok(());
+    };
+    // The placeholder is the head alone: `render` prints it and the fixed
+    // throw, and `inits` still normalizes enum heads (simple enums drop the
+    // `super(Enum)` call, complex enums reduce it to `super()`, ADR 0012 §8).
+    if let Some(body) = &mut method.body {
+        body.root = Stmt::Seq(vec![Stmt::CtorCall { target, args }]);
+    }
+    method.stub = Some(code);
+    Ok(())
 }
 
 /// The first member reference `body` makes to `class` that no declaration
@@ -2464,7 +2520,7 @@ mod tests {
 
     use super::*;
     use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
-    use crate::ir::table::{TypeTable, VarTable};
+    use crate::ir::table::{TypeTable, VarInfo, VarTable};
     use crate::ir::unit::FieldInit;
     use crate::model::{
         ClassRef, Constant, FieldInfo, MethodDescriptor, NestPlan, SignatureRef, TypeRef,
@@ -2601,6 +2657,184 @@ mod tests {
                 .any(|method| &*method.info.name == "access$000"),
             "the dropped accessor is never declared"
         );
+    }
+
+    /// A constructor body with `super(1)` first and a call to the dropped
+    /// accessor after it. The single parameter is named so the signature
+    /// renders.
+    fn constructor_body_calling_dropped_accessor(head: bool) -> Body {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let mut vars = VarTable::default();
+        vars.insert(VarInfo {
+            local: LocalId {
+                slot: 1,
+                version: 0,
+            },
+            name: Some(Arc::from("x")),
+            ty: int,
+            decl_bci: None,
+            range: None,
+            is_param: true,
+            is_this: false,
+            synthetic: false,
+        });
+        let mut stmts = Vec::new();
+        if head {
+            stmts.push(Stmt::CtorCall {
+                target: CtorTarget::Super,
+                args: vec![Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)],
+            });
+        }
+        stmts.push(Stmt::Expr(Expr::new(
+            ExprKind::Invoke {
+                kind: InvokeKind::Static,
+                owner: ClassRef::new("demo/T"),
+                name: Arc::from("access$000"),
+                desc: MethodDescriptor::parse("()I").expect("descriptor"),
+                args: Vec::new(),
+            },
+            int,
+            0,
+        )));
+        stmts.push(Stmt::Return(None));
+        Body {
+            root: Stmt::Seq(stmts),
+            types,
+            vars,
+        }
+    }
+
+    fn class_with_super(super_: Option<&str>) -> ClassFile {
+        let mut class = sample_class(
+            Vec::new(),
+            vec![
+                method("<init>", "(I)V", AccessFlags::PUBLIC),
+                method(
+                    "access$000",
+                    "()I",
+                    AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+                ),
+            ],
+        );
+        class.super_class = super_.map(ClassRef::new);
+        class
+    }
+
+    /// ADR 0012 §6: a constructor refused by the reference closure keeps its
+    /// `CtorCall`, so the placeholder still invokes the base constructor. A
+    /// headless placeholder cannot be applied to a base without a no-arg
+    /// constructor (#65).
+    #[test]
+    fn a_refused_constructor_keeps_its_head() {
+        let class = class_with_super(Some("demo/Base"));
+        let bodies = vec![Some(constructor_body_calling_dropped_accessor(true)), None];
+        let prepared =
+            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let refused = prepared
+            .rejected
+            .get(&class.this_class)
+            .expect("the refusal is attributed to the class");
+        assert_eq!(refused.len(), 1, "one method is refused");
+        assert_eq!(refused[0].0, 0);
+        assert_eq!(refused[0].1.code, DiagCode::Unrepresentable);
+
+        let ctor = &prepared.unit.root.methods[0];
+        assert_eq!(ctor.stub, Some(DiagCode::Unrepresentable));
+        let body = ctor
+            .body
+            .as_ref()
+            .expect("the placeholder body keeps the head");
+        let Stmt::Seq(stmts) = &body.root else {
+            panic!("the placeholder body is a statement sequence");
+        };
+        assert_eq!(stmts.len(), 1, "only the head survives: {stmts:?}");
+        assert!(
+            matches!(
+                &stmts[0],
+                Stmt::CtorCall { target: CtorTarget::Super, args } if args.len() == 1
+            ),
+            "the head is `super(1)`: {stmts:?}"
+        );
+
+        let output = emit(&prepared.unit, &class).expect("emit");
+        assert!(
+            output.source.contains("super(1);"),
+            "the placeholder calls the base constructor:\n{}",
+            output.source
+        );
+        assert!(
+            output
+                .source
+                .contains("throw new UnsupportedOperationException(\"kurisu: Unrepresentable\");"),
+            "the placeholder throws:\n{}",
+            output.source
+        );
+        assert!(
+            !output.source.contains("access$000"),
+            "the dropped accessor is gone:\n{}",
+            output.source
+        );
+    }
+
+    /// A constructor with no head cannot become a method-level placeholder: the
+    /// class has no constructor invocation to print (ADR 0012 §6).
+    #[test]
+    fn a_refused_constructor_without_a_head_fails_the_class() {
+        let class = class_with_super(Some("demo/Base"));
+        let bodies = vec![Some(constructor_body_calling_dropped_accessor(false)), None];
+        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies) {
+            Ok(_) => panic!("a constructor without a head cannot be written"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, DiagCode::CtorUnrepresentable);
+    }
+
+    /// `java/lang/Object` has no superclass, so its constructor may have no
+    /// head: the refused body becomes the bare-`throw` placeholder.
+    #[test]
+    fn a_refused_object_constructor_needs_no_head() {
+        let class = class_with_super(None);
+        let bodies = vec![Some(constructor_body_calling_dropped_accessor(false)), None];
+        let prepared =
+            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let ctor = &prepared.unit.root.methods[0];
+        assert_eq!(ctor.stub, Some(DiagCode::Unrepresentable));
+        assert!(ctor.body.is_none(), "the headless body is replaced");
+    }
+
+    /// ADR 0012 §6: a constructor head that cannot be printed is a class-level
+    /// `CtorUnrepresentable`, never a bare `throw` where `super(...)` was.
+    #[test]
+    fn an_unprintable_constructor_head_fails_the_class() {
+        let class = class_with_super(Some("demo/Base"));
+        let bodies = vec![Some(constructor_body_calling_dropped_accessor(true)), None];
+        // `prepare` refuses the body and keeps the head; corrupt that head into
+        // a local the body never names, so render cannot print it.
+        let mut unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
+        let ctor = &mut unit.root.methods[0];
+        assert_eq!(ctor.stub, Some(DiagCode::Unrepresentable));
+        if let Some(body) = ctor.body.as_mut() {
+            let ty = body.types.add_resolved(TypeRef::int());
+            body.root = Stmt::Seq(vec![Stmt::CtorCall {
+                target: CtorTarget::Super,
+                args: vec![Expr::new(
+                    ExprKind::Local(LocalId {
+                        slot: 9,
+                        version: 0,
+                    }),
+                    ty,
+                    0,
+                )],
+            }]);
+        }
+        let error = match emit(&unit, &class) {
+            Ok(_) => panic!("an unprintable head cannot become a placeholder"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, DiagCode::CtorUnrepresentable);
     }
 
     /// B4: the reference closure also walks the lifted `<clinit>`. A static

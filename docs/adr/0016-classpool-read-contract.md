@@ -107,6 +107,13 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - 超限/环只降级为「剩余祖先未知」，**不升级为方法占位或类失败**；下游（#50）用未知走保守输出，若最终导致 `EmitFailed`，由它自己的码负责。
 - `HierarchyWalker` 在 `classpool` 内；passes 不得自己写 `while let Some(super)` 循环。
 
+### 6.1 实现勘误：diamond 不是环，walker 经 `Ctx` 直查
+
+M3 落地 [ADR 0023](./0023-inheritance-type-boundary.md) §3 时确认两处实现口径：
+
+- **查询面**：`HierarchyWalker` 的 `super_class`/`interfaces` 经 `Ctx` 直查（§5 的唯一面），不直接读 `ClassPool`。节点计数、`max_hierarchy_nodes`、环与截断诊断仍归 walker；经 `Ctx` 的查询照常消耗该输出单元的池预算。
+- **环 ≠ revisit**：只有**当前遍历路径**上的命中才是 `HierarchyCycle`。同一祖先从另一条路径再次到达是 diamond 的 revisit，只跳过：不报 `HierarchyCycle`，也不把祖先集合标成 `complete=false`。`java/lang/Object` 是已知终点，不查它自己的父类；非 Object 节点缺少 `super` 元数据时该分支未知，祖先集合 `complete=false` 且静默（§8）。
+
 ### 7 预算表
 
 `Budget` 新增以下字段；`Budget::default()` 是唯一来源。纯计数、不读时钟；`PoolCursor` 每个**输出单元（root）**新建一次，处理完即丢。

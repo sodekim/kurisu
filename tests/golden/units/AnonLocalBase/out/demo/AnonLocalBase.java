@@ -9,7 +9,7 @@ public class AnonLocalBase {
     }
 
     int run(int k) {
-        demo.AnonLocalBase$1Base probe = (demo.AnonLocalBase$1Base) new demo.AnonLocalBase$1(this, k);
+        demo.AnonLocalBase$1Base probe = new demo.AnonLocalBase$1(this, k);
         return probe.seed();
     }
 

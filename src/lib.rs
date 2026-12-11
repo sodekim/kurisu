@@ -11,6 +11,7 @@ mod convert;
 mod drive;
 mod emit;
 mod enum_body;
+mod hierarchy;
 mod inits;
 mod input;
 mod ir;
