@@ -104,7 +104,7 @@ cafebabe = { path = "vendor/cafebabe" }
 
 - **新增 `zip = "=9.9.0"`**：只读 jar/zip 的枚举与单 entry 读取。`default-features = false, features = ["deflate"]`——只要 stored 与 deflate 解压，**不**启用 bzip2/zstd/lzma/aes-crypto/`time`（本产品不读 entry 时间、不写 zip、不解密）。实现票按 9.9.0 的实际特性名核对一次并写进 `Cargo.lock`。
 - **不 vendor、不 patch `zip`**：只用公开 API（`ZipArchive::new`／`by_name`／`len`／`entries`）。ZIP 解析的边界情况（data descriptor、UTF-8 flag、ZIP64、坏中央目录）交给上游，比自研 200 行更可靠。
-- **版本精确钉住**（`=9.9.0`）与 `cafebabe` 同风格；升级走普通提交并重跑 T0/T1/T2。
+- **版本精确钉住**（`=9.9.0`）与 `cafebabe` 同风格；升级走普通提交并重跑 T0/T1/T2。实现期核对：`9.9.0` 存在，`deflate` 在 9.9.0 展开为 `deflate-zopfli` + `deflate-flate2-zlib-rs`（只影响依赖树，仍不启用 bzip2/zstd/lzma/aes-crypto/`time`）。
 - 其余依赖与「不引入 `anyhow`/`clap`/`rayon`/`serde_json`」的结论不变（v0.1 §3.1）。
 - `.mise.toml` 不变：`rust = "1.100.0"`、`java = "temurin-8.0.504+1"`；JDK 25 软轴用 `mise exec java@temurin-25.0.5+8.0.LTS -- <cmd>` 显式调用。CI 缺 JDK 8 失败，不 skip。
 
@@ -196,7 +196,8 @@ pub fn decompile_unit(input: &Path, opts: &Options) -> Result<BatchOutput, DiagE
 pub struct Options {
     pub budget: Budget,
     pub dump: Option<DumpRequest>,
-    pub out: Option<PathBuf>,   // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub out: Option<PathBuf>,        // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub classpath: Vec<PathBuf>,     // -cp，CLI 顺序即优先级；默认空
 }
 impl Default for Options { /* Budget::default() + dump: None + out: None */ }
 
@@ -228,11 +229,12 @@ pub struct Summary {
 
 - `Err(DiagError)` 只表示**单元级/输出根预检/类级**失败：单元构建失败、`-cp` 无效、输出根不可写、单类的类级失败。方法级占位仍在 `Ok` 的 `diags` 里。
 - `decompile_unit` **必须**给 `Options.out`；缺失是调用方违约（库层返回 `Err`，不是 CLI 的退出 2）。单类入口忽略 `out`。
+- `Options.classpath` 是 §3.3 的勘误补漏：`decompile_unit(input, opts)` 没有第二个参数，`-cp` 只能挂在 `Options` 上；单类入口同样读它（未给 `-cp` 时输出与 v0.1 逐字节相同）。
 - `decompile_unit` 与 CLI 共用同一条「临时文件 + rename」写盘路径与同一份写出计划（ADR 0024 §5）；`writes` 只含**成功写出**的文件，写失败不进列表（失败由 `CandidateReport.failure = Some(WriteFailed)` 与 `failed` 计数表达）。
 - `summary` 的六个计数就是 ADR 0017 §3 的定义；CLI 只负责把它渲染成 stderr 末行，不另算一份。
 - `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑。CLI 的 `--dump` 仍只服务单类。
 - `Report`/`Totals`/`MethodReport`/`PassId` 形状不变；`PassId::ALL` 扩到 14 个（附录 A）。
-- `InputUnit`、`ClassSource`、`ClassPool`、`PoolView`、`TypeHierarchy`、`UnitPlan`、`SyntheticPlan` 都是 `pub(crate)`；测试走 `decompile_unit` 与 CLI，不直接拼装池。
+- `InputUnit`、`ClassSource`、`ClassPool`、`PoolView`、`TypeHierarchy`、`UnitPlan`、`SyntheticPlan` 都是 `pub(crate)`；**外部 harness**（`tests/`）走 `decompile_unit` 与 CLI，不直接拼装池。crate 内单测按模块边界测池（四态、LRU、预算、环/上限），用测试专用的最小 classfile 构造器与实现 `ClassSource` 的测试替身，不受此限。
 - 新入口的名字若在实现期想改，只允许改 `batch` 里的四个类型名与一个函数名，且同一次提交更新本规格与 `docs/release`；不影响 `decompile*`。
 
 ### 3.4 生命周期

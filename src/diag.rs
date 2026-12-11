@@ -10,7 +10,9 @@ use crate::ir::region::{CatchKinds, Region, RegionArena};
 use crate::ir::table::{TypeTable, TypeVarId};
 use crate::ir::value::MethodRefForm;
 use crate::ir::value::{CtorTarget, ValueArena, ValueOp};
-use crate::model::{AccessFlags, BootstrapArg, BootstrapRef, MethodInfo, TypeRef, UnOpKind};
+use crate::model::{
+    AccessFlags, BootstrapArg, BootstrapRef, BudgetKind, ClassRef, MethodInfo, TypeRef, UnOpKind,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -27,6 +29,14 @@ pub struct Budget {
     pub max_type_rounds: u32,
     pub max_sugar_rounds: u32,
     pub max_inline_cost: u32,
+
+    // 输出单元级池预算（ADR 0016 §7）。按输出单元重置，纯计数。
+    pub max_external_class_loads: usize,
+    pub max_sibling_code_fetches: usize,
+    pub max_external_class_bytes: usize,
+    pub max_hierarchy_nodes: usize,
+    pub meta_cache_capacity: usize,
+    pub code_cache_capacity: usize,
 }
 
 impl Default for Budget {
@@ -45,6 +55,12 @@ impl Default for Budget {
             max_type_rounds: 8,
             max_sugar_rounds: 8,
             max_inline_cost: 8,
+            max_external_class_loads: 2048,
+            max_sibling_code_fetches: 256,
+            max_external_class_bytes: 16 * 1024 * 1024,
+            max_hierarchy_nodes: 256,
+            meta_cache_capacity: 4096,
+            code_cache_capacity: 8,
         }
     }
 }
@@ -65,6 +81,70 @@ impl Budget {
             visits_left: self.visit_base + self.visit_per_block * entry_blocks,
             work_left: self.work_base + self.work_per_block * entry_blocks,
         }
+    }
+}
+
+/// Per-output-unit class-pool cursor (ADR 0016 §4/§7): the two pool budgets
+/// that reset for every output unit, plus the unit-scoped `Unavailable`
+/// negative cache that ends when the unit does.
+#[derive(Clone, Debug)]
+pub(crate) struct PoolCursor {
+    external_loads_left: usize,
+    sibling_code_fetches_left: usize,
+    unavailable: std::collections::BTreeMap<ClassRef, BudgetKind>,
+}
+
+#[allow(dead_code)]
+impl PoolCursor {
+    pub(crate) fn new(budget: &Budget) -> Self {
+        Self {
+            external_loads_left: budget.max_external_class_loads,
+            sibling_code_fetches_left: budget.max_sibling_code_fetches,
+            unavailable: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Counts one `-cp` class parse. `false` means the unit's load budget is
+    /// exhausted (ADR 0016 §7: a new lookup then answers `Unavailable`).
+    pub(crate) fn take_external_load(&mut self) -> bool {
+        if self.external_loads_left == 0 {
+            return false;
+        }
+        self.external_loads_left -= 1;
+        true
+    }
+
+    /// A failed external class does not consume load budget (ADR 0016 §7).
+    pub(crate) fn refund_external_load(&mut self) {
+        self.external_loads_left = self.external_loads_left.saturating_add(1);
+    }
+
+    /// Counts one pool code query, cache hits included (ADR 0016 §7).
+    pub(crate) fn take_code_fetch(&mut self) -> bool {
+        if self.sibling_code_fetches_left == 0 {
+            return false;
+        }
+        self.sibling_code_fetches_left -= 1;
+        true
+    }
+
+    pub(crate) fn cached_unavailable(&self, class: &ClassRef) -> Option<BudgetKind> {
+        self.unavailable.get(class).copied()
+    }
+
+    pub(crate) fn mark_unavailable(&mut self, class: &ClassRef, kind: BudgetKind) {
+        self.unavailable.insert(class.clone(), kind);
+    }
+}
+
+#[cfg(test)]
+impl PoolCursor {
+    pub(crate) fn external_loads_left(&self) -> usize {
+        self.external_loads_left
+    }
+
+    pub(crate) fn sibling_code_fetches_left(&self) -> usize {
+        self.sibling_code_fetches_left
     }
 }
 
@@ -93,6 +173,19 @@ pub enum DiagCode {
     Unrepresentable,
     CtorUnrepresentable,
     EmitFailed,
+    // v0.2 input/classpool codes (spec §7.5; ADR 0014/0016/0017).
+    MisplacedClass,
+    DuplicateClass,
+    UnsupportedMultiRelease,
+    UnsupportedEntry,
+    UnsupportedVersion,
+    EntryUnreadable,
+    ExternalClassInvalid,
+    ExternalClassTooLarge,
+    PoolLoadExceeded,
+    PoolCodeFetchExceeded,
+    HierarchyTruncated,
+    HierarchyCycle,
 }
 
 impl DiagCode {
@@ -121,6 +214,18 @@ impl DiagCode {
             DiagCode::Unrepresentable => "Unrepresentable",
             DiagCode::CtorUnrepresentable => "CtorUnrepresentable",
             DiagCode::EmitFailed => "EmitFailed",
+            DiagCode::MisplacedClass => "MisplacedClass",
+            DiagCode::DuplicateClass => "DuplicateClass",
+            DiagCode::UnsupportedMultiRelease => "UnsupportedMultiRelease",
+            DiagCode::UnsupportedEntry => "UnsupportedEntry",
+            DiagCode::UnsupportedVersion => "UnsupportedVersion",
+            DiagCode::EntryUnreadable => "EntryUnreadable",
+            DiagCode::ExternalClassInvalid => "ExternalClassInvalid",
+            DiagCode::ExternalClassTooLarge => "ExternalClassTooLarge",
+            DiagCode::PoolLoadExceeded => "PoolLoadExceeded",
+            DiagCode::PoolCodeFetchExceeded => "PoolCodeFetchExceeded",
+            DiagCode::HierarchyTruncated => "HierarchyTruncated",
+            DiagCode::HierarchyCycle => "HierarchyCycle",
         }
     }
 
@@ -137,6 +242,9 @@ impl DiagCode {
                 | DiagCode::Unrepresentable
                 | DiagCode::CtorUnrepresentable
                 | DiagCode::EmitFailed
+                | DiagCode::DuplicateClass
+                | DiagCode::UnsupportedVersion
+                | DiagCode::EntryUnreadable
         )
     }
 
@@ -153,6 +261,7 @@ impl DiagCode {
             | DiagCode::Unrepresentable
             | DiagCode::EmitFailed => 4,
             DiagCode::CtorUnrepresentable => 5,
+            DiagCode::UnsupportedVersion | DiagCode::EntryUnreadable => 6,
             _ => 0,
         }
     }
@@ -160,6 +269,7 @@ impl DiagCode {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Stage {
+    Input,
     Classfile,
     Model,
     Lift,
@@ -168,6 +278,7 @@ pub enum Stage {
     Lambda,
     Convert,
     Types,
+    Pool,
     Pass,
     Inits,
     Emit,
@@ -176,6 +287,7 @@ pub enum Stage {
 impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
+            Stage::Input => "input",
             Stage::Classfile => "classfile",
             Stage::Model => "model",
             Stage::Lift => "lift",
@@ -184,6 +296,7 @@ impl Stage {
             Stage::Lambda => "lambda",
             Stage::Convert => "convert",
             Stage::Types => "types",
+            Stage::Pool => "pool",
             Stage::Pass => "pass",
             Stage::Inits => "inits",
             Stage::Emit => "emit",
@@ -201,6 +314,9 @@ pub struct DiagError {
     /// Method-table index for CLI rendering; not part of the public contract
     /// fields but keeps the stable diagnostic line unambiguous across methods.
     pub(crate) method: Option<usize>,
+    /// Explicit rendering subject for diagnostics that are not about a method
+    /// (pool lookups name the external class, not the class under work).
+    pub(crate) subject: Option<String>,
 }
 
 impl DiagError {
@@ -212,7 +328,17 @@ impl DiagError {
             bci: None,
             message: message.into(),
             method: None,
+            subject: None,
         }
+    }
+
+    pub(crate) fn with_subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    pub(crate) fn render_subject(&self) -> Option<&str> {
+        self.subject.as_deref()
     }
 
     pub(crate) fn at_bci(mut self, bci: u32) -> Self {
@@ -1602,5 +1728,120 @@ mod tests {
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
+    }
+
+    /// The v0.2 input/pool codes are part of the diagnostic contract: stable
+    /// spelling, severity, and the exit code each one contributes (spec §7.5).
+    #[test]
+    fn v02_input_and_pool_codes_follow_the_contract_table() {
+        let table: &[(DiagCode, &str, bool, u8)] = &[
+            (DiagCode::MisplacedClass, "MisplacedClass", false, 0),
+            (DiagCode::DuplicateClass, "DuplicateClass", true, 0),
+            (
+                DiagCode::UnsupportedMultiRelease,
+                "UnsupportedMultiRelease",
+                false,
+                0,
+            ),
+            (DiagCode::UnsupportedEntry, "UnsupportedEntry", false, 0),
+            (DiagCode::UnsupportedVersion, "UnsupportedVersion", true, 6),
+            (DiagCode::EntryUnreadable, "EntryUnreadable", true, 6),
+            (
+                DiagCode::ExternalClassInvalid,
+                "ExternalClassInvalid",
+                false,
+                0,
+            ),
+            (
+                DiagCode::ExternalClassTooLarge,
+                "ExternalClassTooLarge",
+                false,
+                0,
+            ),
+            (DiagCode::PoolLoadExceeded, "PoolLoadExceeded", false, 0),
+            (
+                DiagCode::PoolCodeFetchExceeded,
+                "PoolCodeFetchExceeded",
+                false,
+                0,
+            ),
+            (DiagCode::HierarchyTruncated, "HierarchyTruncated", false, 0),
+            (DiagCode::HierarchyCycle, "HierarchyCycle", false, 0),
+        ];
+        for (code, name, is_error, exit) in table {
+            assert_eq!(code.as_str(), *name);
+            assert_eq!(code.is_error(), *is_error, "{name} severity");
+            assert_eq!(code.exit_code(), *exit, "{name} exit code");
+        }
+    }
+
+    /// `Stage` ordering is part of the contract: `Input` first, `Pool` right
+    /// before `Pass` (spec §4.1, CONTRACT §7).
+    #[test]
+    fn stage_order_matches_the_v02_contract() {
+        let order = [
+            Stage::Input,
+            Stage::Classfile,
+            Stage::Model,
+            Stage::Lift,
+            Stage::Nest,
+            Stage::Structure,
+            Stage::Lambda,
+            Stage::Convert,
+            Stage::Types,
+            Stage::Pool,
+            Stage::Pass,
+            Stage::Inits,
+            Stage::Emit,
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{:?} must sort before {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert_eq!(Stage::Input.as_str(), "input");
+        assert_eq!(Stage::Pool.as_str(), "pool");
+    }
+
+    /// Pool budgets are output-unit scoped counts with the ADR 0016 defaults.
+    #[test]
+    fn budget_defaults_carry_the_output_unit_pool_limits() {
+        let budget = Budget::default();
+        assert_eq!(budget.max_external_class_loads, 2048);
+        assert_eq!(budget.max_sibling_code_fetches, 256);
+        assert_eq!(budget.max_external_class_bytes, 16 * 1024 * 1024);
+        assert_eq!(budget.max_hierarchy_nodes, 256);
+        assert_eq!(budget.meta_cache_capacity, 4096);
+        assert_eq!(budget.code_cache_capacity, 8);
+    }
+
+    #[test]
+    fn pool_cursor_starts_from_the_budget_and_caches_unavailable_per_unit() {
+        let budget = Budget {
+            max_external_class_loads: 2,
+            max_sibling_code_fetches: 1,
+            ..Budget::default()
+        };
+        let mut cursor = PoolCursor::new(&budget);
+        assert_eq!(cursor.external_loads_left(), 2);
+        assert_eq!(cursor.sibling_code_fetches_left(), 1);
+        assert!(cursor.take_external_load());
+        assert!(cursor.take_external_load());
+        assert!(!cursor.take_external_load(), "budget must run out");
+        cursor.refund_external_load();
+        assert_eq!(cursor.external_loads_left(), 1);
+        assert!(cursor.take_code_fetch());
+        assert!(!cursor.take_code_fetch());
+
+        let name = ClassRef::new("demo/Missing");
+        assert_eq!(cursor.cached_unavailable(&name), None);
+        cursor.mark_unavailable(&name, BudgetKind::ExternalLoads);
+        assert_eq!(
+            cursor.cached_unavailable(&name),
+            Some(BudgetKind::ExternalLoads)
+        );
     }
 }

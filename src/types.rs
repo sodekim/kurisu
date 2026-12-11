@@ -1191,7 +1191,9 @@ fn needs_cast(
 }
 
 fn is_supertype(ctx: &dyn crate::model::Ctx, target: &ClassRef) -> bool {
-    ctx.super_class() == Some(target) || ctx.interfaces().iter().any(|iface| iface == target)
+    let this = ctx.this_class();
+    ctx.super_class(this).as_ref() == Some(target)
+        || ctx.interfaces(this).iter().any(|iface| iface == target)
 }
 
 fn widens_target(from: &TypeRef, to: &TypeRef) -> bool {
