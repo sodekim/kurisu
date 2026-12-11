@@ -199,8 +199,16 @@ _Avoid_: 回退链、降级顺序
 _Avoid_: 枚举匿名类、常量类
 
 **枚举常量体提升 (Enum Constant Body Promotion)**:
-把带**枚举常量匿名体**的复杂 enum 从 v0.1 的降级形态恢复成 `enum` 语法；常量体写回常量列表，`<clinit>` 里的枚举机器码被摘除，其余静态初始化保留为 `static {}`（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
+把带**枚举常量匿名体**的复杂 enum 从 v0.1 的降级形态恢复成 `enum` 语法；常量体写回常量列表，`<clinit>` 里的**枚举机器码**被摘除，其余静态初始化保留为 `static {}`（[ADR 0021](docs/adr/0021-enum-constant-body.md)）。
 _Avoid_: enum 还原、枚举语法化
+
+**枚举机器码 (Enum Machinery)**:
+javac 为 `enum` 生成的、源码里没有直接对应物的成员与初始化步骤：常量创建、`$VALUES`、`$values()`、生成的 `values()`/`valueOf()`；简单与提升形态不输出这些成员，**降级枚举**只保留源码可表达的常量创建。
+_Avoid_: 枚举样板、合成 enum 成员
+
+**降级枚举 (Degraded Enum)**:
+不带**枚举常量匿名体**、因而不能恢复成 `enum` 语法的复杂 enum；按 `final class` + `static final` 常量写出，`values()`/`valueOf()` 等 Enum 专有 API 的调用点按方法级拒绝。
+_Avoid_: 降级 enum、enum 降级
 
 **切换映射持有者 (Switch Map Holder)**:
 javac 为枚举 switch 生成的 `ACC_SYNTHETIC` 顶层类，只有 `$SwitchMap$...` 字段与 `<clinit>`，编号与匿名类/枚举常量体共用；它留在**类池**索引里但不是**候选类**、永不产出（[ADR 0022](docs/adr/0022-cross-classfile-synthetic-members.md)）。
