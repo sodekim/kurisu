@@ -275,7 +275,7 @@ kind = "reject"
 src = "java/AccessBridge/AccessBridge.java"
 main = "demo.AccessBridge"
 exit = 4
-code = "NestUnresolved"
+code = "AccessorUnresolved"
 
 [[case]]
 name = "LocalAnonRef"
@@ -307,7 +307,7 @@ kind = "reject"
 src = "java/EnumSwitch/EnumSwitch.java"
 main = "demo.EnumSwitch"
 exit = 4
-code = "NestUnresolved"
+code = "EnumSwitchUnresolved"
 
 [[case]]
 name = "ParentInner"

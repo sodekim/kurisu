@@ -7,6 +7,7 @@
 //! the class under decompilation is held by the driver and exposed through
 //! [`PoolView::this`].
 
+pub(crate) mod shapes;
 pub(crate) mod walk;
 
 use std::cell::RefCell;

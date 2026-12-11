@@ -103,9 +103,10 @@ pub(crate) enum Stmt {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SwitchCase {
-    /// Keys sharing one case body; unique and ascending. Empty for a
-    /// `default:`-only group.
-    pub keys: Vec<i32>,
+    /// Keys sharing one case body; unique. `Int` groups stay ascending, an
+    /// `EnumConst` group keeps the original key order, and one switch uses one
+    /// key kind only (ADR 0022 §11). Empty for a `default:`-only group.
+    pub keys: Vec<SwitchKey>,
     pub body: Vec<Stmt>,
     /// `false` makes `emit` append `break;` when the body can complete
     /// normally; the flag is derived from the case-body terminators, not
@@ -115,6 +116,36 @@ pub(crate) struct SwitchCase {
     /// body is not the last group, or when it shares a body with case keys;
     /// `Stmt::Switch.default` is the last-`group`-only form of the same fact.
     pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum SwitchKey {
+    /// A `tableswitch`/`lookupswitch` key, produced by `convert`.
+    Int(i32),
+    /// An enum constant restored by `enum_switch` (ADR 0022 §5): `case RED:`.
+    /// The name is the constant's simple name, which is all JLS allows.
+    EnumConst(Arc<str>),
+}
+
+impl SwitchKey {
+    /// The `case` label text: a decimal literal, or the constant's simple name
+    /// (JLS only allows the simple name, never a qualified one). `dump` prints
+    /// the same text, so the v0.1 dump goldens stay byte-identical while an
+    /// enum group is still told apart by its name.
+    pub(crate) fn source_text(&self) -> String {
+        match self {
+            SwitchKey::Int(key) => key.to_string(),
+            SwitchKey::EnumConst(name) => name.to_string(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn as_enum_const(&self) -> Option<&Arc<str>> {
+        match self {
+            SwitchKey::Int(_) => None,
+            SwitchKey::EnumConst(name) => Some(name),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

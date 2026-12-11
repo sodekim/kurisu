@@ -831,10 +831,20 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
         1
     };
     let visible = usize::from(method.elided_params);
+    let marker = method
+        .accessor_marker
+        .then(|| method.info.desc.params.len().saturating_sub(1));
     for (index, param) in method.info.desc.params.iter().enumerate() {
         if index >= visible {
             let name = param_name(method, slot, index)?;
-            let mut text = format!("{} {name}", table.type_name(param));
+            // A kept accessor constructor's marker parameter is spelled
+            // `Object` so the marker type never reaches the source.
+            let ty = if Some(index) == marker {
+                TypeRef::object()
+            } else {
+                param.clone()
+            };
+            let mut text = format!("{} {name}", table.type_name(&ty));
             if method.info.flags.contains(AccessFlags::VARARGS)
                 && index + 1 == method.info.desc.params.len()
             {
@@ -1195,7 +1205,7 @@ fn render_stmt(
                     out.push(format!("{pad}    default:"));
                 }
                 for key in &case.keys {
-                    out.push(format!("{pad}    case {key}:"));
+                    out.push(format!("{pad}    case {}:", key.source_text()));
                 }
                 for stmt in &case.body {
                     render_stmt(

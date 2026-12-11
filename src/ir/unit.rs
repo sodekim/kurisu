@@ -83,6 +83,9 @@ pub(crate) struct MethodDecl {
     pub body: Option<Body>,
     pub elided_params: u8,
     pub enum_header: bool,
+    /// A kept synthetic accessor constructor: its last parameter prints as
+    /// `Object` and the call sites pass `null` (ADR 0015 §7).
+    pub accessor_marker: bool,
     pub stub: Option<DiagCode>,
 }
 
@@ -104,6 +107,7 @@ impl PartialEq for MethodDecl {
             && self.body == other.body
             && self.elided_params == other.elided_params
             && self.enum_header == other.enum_header
+            && self.accessor_marker == other.accessor_marker
             && self.stub == other.stub
     }
 }

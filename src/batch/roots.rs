@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use crate::batch::write::order_key;
 use crate::classfile;
+use crate::classpool::shapes::is_switch_map_holder;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::input::{sniff::invalid, CandidateState, InputDiag, InputUnit};
 use crate::model::{
-    self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, MethodInfo, TypeRef,
+    self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, MethodInfo,
 };
 
 /// What a classfile's own shape makes of it.
@@ -46,7 +47,7 @@ pub(crate) struct PlannedUnit {
     pub(crate) file: String,
 }
 
-pub(crate) struct UnitPlan {
+pub(crate) struct BatchPlan {
     /// Output units in processing and write order: output-root internal-name
     /// byte order (ADR 0024 §5).
     pub(crate) units: Vec<PlannedUnit>,
@@ -75,12 +76,18 @@ pub(crate) struct UnitPlan {
     /// Candidates that enter the summary (ADR 0017 §3): every entry that
     /// survived enumeration except duplicates and holders.
     pub(crate) candidates: usize,
+    /// The shared class -> output unit / holder / enum facts the passes,
+    /// `prepare` and `local_class` read (spec §5.3, ADR 0022 §3).
+    pub(crate) unit_plan: model::UnitPlan,
 }
 
 /// Classify every ready candidate, then resolve roots and host chains. The
 /// plan is built before any class body is decompiled (spec §3.4).
-pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
+pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
     let mut shapes: BTreeMap<ClassRef, Shape> = BTreeMap::new();
+    // Decided from the complete classfile: the plan's metadata is stripped of
+    // method bodies before it is handed out (B5, ADR 0016 §7).
+    let mut enum_printable: BTreeSet<ClassRef> = BTreeSet::new();
     let mut meta_classes: BTreeMap<ClassRef, ClassFile> = BTreeMap::new();
     let mut lambda_hosts: BTreeSet<ImplMethod> = BTreeSet::new();
     let mut locations: BTreeMap<ClassRef, String> = BTreeMap::new();
@@ -111,6 +118,9 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
                     entry_diags.insert(class.clone(), candidate.diags.clone());
                 }
                 shapes.insert(class.clone(), classify(&parsed));
+                if prints_as_enum(&parsed) {
+                    enum_printable.insert(class.clone());
+                }
                 let (meta, hosts) = plan_metadata(parsed);
                 lambda_hosts.extend(hosts);
                 meta_classes.insert(class.clone(), meta);
@@ -201,7 +211,9 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
         ));
     }
 
-    Ok(UnitPlan {
+    let unit_plan = build_unit_plan(&units, &skipped, &meta_classes, &enum_printable);
+
+    Ok(BatchPlan {
         units,
         missing_host,
         unhosted,
@@ -212,6 +224,72 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<UnitPlan, DiagError> {
         locations,
         entry_diags,
         candidates,
+        unit_plan,
+    })
+}
+
+/// The class -> output unit facts the passes and `prepare` share (spec §5.3).
+/// A root or a folded member has a fixed file; a local/anonymous class (and a
+/// member of one) is `Deferred` until `local_class` decides.
+fn build_unit_plan(
+    units: &[PlannedUnit],
+    skipped: &BTreeSet<ClassRef>,
+    meta: &BTreeMap<ClassRef, ClassFile>,
+    enum_printable: &BTreeSet<ClassRef>,
+) -> model::UnitPlan {
+    let mut plan = model::UnitPlan::new();
+    for unit in units {
+        plan.add_fixed(&unit.root, &unit.root);
+        for member in &unit.members {
+            plan.add_fixed(member, &unit.root);
+        }
+        for local in &unit.locals {
+            plan.add_deferred(local, &unit.root);
+        }
+        for (member, _) in &unit.deferred_members {
+            plan.add_deferred(member, &unit.root);
+        }
+    }
+    for holder in skipped {
+        plan.holders.insert(holder.clone());
+    }
+    for class in meta.values() {
+        for method in &class.methods {
+            plan.add_method(&class.this_class, &method.name, &method.desc.to_string());
+        }
+    }
+    for class in enum_printable {
+        if plan.is_real(class) {
+            plan.simple_enums.insert(class.clone());
+        }
+    }
+    plan
+}
+
+/// A metadata-only pre-check for "this enum can print as `enum` syntax":
+/// an enum, not abstract, with `java/lang/Enum` as its superclass, whose
+/// `<clinit>` never constructs anything but itself. An enum constant body
+/// needs `enum_body` (M2), so v0.2 only prints this shape as `enum`.
+fn prints_as_enum(class: &ClassFile) -> bool {
+    if !class.access.contains(AccessFlags::ENUM) || class.access.contains(AccessFlags::ABSTRACT) {
+        return false;
+    }
+    if class.super_class.as_ref().map(ClassRef::as_str) != Some("java/lang/Enum") {
+        return false;
+    }
+    let Some(clinit) = class
+        .methods
+        .iter()
+        .find(|method| &*method.name == "<clinit>")
+    else {
+        return false;
+    };
+    let Some(code) = &clinit.code else {
+        return false;
+    };
+    code.instrs.iter().all(|instruction| match &instruction.op {
+        Instr::New(target) => target == &class.this_class,
+        _ => true,
     })
 }
 
@@ -352,45 +430,10 @@ fn classify(class: &ClassFile) -> Shape {
     Shape::TopLevel
 }
 
-/// ADR 0022 §1: synthetic, no interfaces, `Object` superclass, no `<init>`,
-/// only `<clinit>` among methods, and every field a synthetic `[I`
-/// `$SwitchMap$…`. javac's extra `EnclosingMethod`/`InnerClasses` entry is the
-/// expected shape but not part of the verdict.
-pub(crate) fn is_switch_map_holder(class: &ClassFile) -> bool {
-    let flags = class.access;
-    if !flags.contains(AccessFlags::SYNTHETIC)
-        || flags.contains(AccessFlags::INTERFACE)
-        || flags.contains(AccessFlags::ENUM)
-        || flags.contains(AccessFlags::ANNOTATION)
-    {
-        return false;
-    }
-    if class.super_class.as_ref().map(ClassRef::as_str) != Some("java/lang/Object")
-        || !class.interfaces.is_empty()
-    {
-        return false;
-    }
-    if class.fields.is_empty() {
-        return false;
-    }
-    let int_array = TypeRef::Array(Box::new(TypeRef::int()), 1);
-    if !class.fields.iter().all(|field| {
-        field.flags.contains(AccessFlags::SYNTHETIC)
-            && field.name.starts_with("$SwitchMap$")
-            && field.desc == int_array
-    }) {
-        return false;
-    }
-    class
-        .methods
-        .iter()
-        .all(|method| &*method.name == "<clinit>")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FieldInfo, MethodDescriptor, MethodInfo};
+    use crate::model::{FieldInfo, MethodDescriptor, MethodInfo, TypeRef};
     use std::sync::Arc;
 
     fn method(name: &str) -> Arc<MethodInfo> {

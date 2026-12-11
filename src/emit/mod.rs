@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
-use crate::ir::table::TypeTable;
+use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{
-    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDescriptor,
-    MethodInfo, NestLevel, NestPlan, Primitive, TypeRef,
+    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
+    MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -22,27 +22,198 @@ pub(crate) struct EmitOutput {
     pub diags: Vec<DiagError>,
 }
 
+/// `prepare`'s product: the unit plus the methods the reference closure had to
+/// reject, so the driver can count them as placeholders (ADR 0022 §7.3).
+pub(crate) struct PreparedUnit {
+    pub(crate) unit: Unit,
+    /// Per class, the `(classfile method index, reason)` of every body the
+    /// reference closure replaced with a placeholder.
+    pub(crate) rejected: BTreeMap<ClassRef, Vec<(usize, DiagError)>>,
+}
+
 /// The single-class entry (v0.1 semantics): a top-level input is its own root,
 /// a member input is flattened into a host shell.
 pub(crate) fn prepare(
     class: &ClassFile,
     nest: &NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
-) -> Result<Unit, DiagError> {
+) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
-    let input = prepare_root(class, nest, bodies, &mut diags)?;
+    let mut rejected = BTreeMap::new();
+    let mut input = prepare_root(class, nest, synth, bodies, &mut diags)?;
+    let refused = close_references(class, &mut input);
+    if !refused.is_empty() {
+        rejected.insert(class.this_class.clone(), refused);
+    }
     let mut root = if nest.is_member() {
         prepare_host_shell(nest, input)?
     } else {
         input
     };
     let real = BTreeSet::from([class.this_class.clone()]);
-    wire_unit_refs(&mut root, class, nest, bodies, &real)?;
-    Ok(Unit {
-        package: class.package().map(Arc::from),
-        root,
-        diags,
+    wire_unit_refs(&mut root, class, nest, bodies, &real, synth)?;
+    Ok(PreparedUnit {
+        unit: Unit {
+            package: class.package().map(Arc::from),
+            root,
+            diags,
+        },
+        rejected,
     })
+}
+
+/// ADR 0022 §7.3: every member reference a retained body makes to its own
+/// class must hit a declaration the plan kept (`vals` are the kept kinds that
+/// the compiler will regenerate, such as an enum's `values()`).
+///
+/// A dangling reference replaces that method's body with a placeholder; the
+/// `static {}` initializer has no placeholder form, so it is a class-level
+/// `EmitFailed` instead.
+pub(crate) fn close_references(class: &ClassFile, decl: &mut ClassDecl) -> Vec<(usize, DiagError)> {
+    // A reference is only dangling when the *classfile* declares the member
+    // and the plan dropped it: an inherited member is spelled with the
+    // subclass as its owner by javac and compiles either way.
+    let mut declared_fields: BTreeSet<(String, String)> = BTreeSet::new();
+    for field in &class.fields {
+        declared_fields.insert((field.name.to_string(), field.desc.to_descriptor()));
+    }
+    let mut declared_methods: BTreeSet<(String, String)> = BTreeSet::new();
+    for method in &class.methods {
+        declared_methods.insert((method.name.to_string(), method.desc.to_string()));
+    }
+    let mut compiler_made_fields: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut compiler_made_methods: BTreeSet<(String, String)> = BTreeSet::new();
+    if class.access.contains(AccessFlags::ENUM) {
+        // javac regenerates `$VALUES` and the `values()`/`valueOf()` pair from
+        // the `enum` keyword, so their absence from the plan is not dangling.
+        for field in &class.fields {
+            if &*field.name == "$VALUES" {
+                compiler_made_fields.insert((field.name.to_string(), field.desc.to_descriptor()));
+            }
+        }
+        for method in &class.methods {
+            if is_generated_enum_method(method, class) {
+                compiler_made_methods.insert((method.name.to_string(), method.desc.to_string()));
+            }
+        }
+    }
+
+    let mut fields: BTreeSet<(String, String)> = BTreeSet::new();
+    for field in &decl.fields {
+        fields.insert((field.info.name.to_string(), field.info.desc.to_descriptor()));
+    }
+    fields.extend(compiler_made_fields);
+    let mut methods: BTreeSet<(String, String)> = BTreeSet::new();
+    for method in &decl.methods {
+        methods.insert((method.info.name.to_string(), method.info.desc.to_string()));
+    }
+    methods.extend(compiler_made_methods);
+    let mut rejected = Vec::new();
+    for method in &mut decl.methods {
+        let Some(body) = &method.body else {
+            continue;
+        };
+        if let Some(what) = dangling_reference(
+            body,
+            &class.this_class,
+            (&declared_fields, &declared_methods),
+            (&fields, &methods),
+        ) {
+            let index = usize::from(method.id.0);
+            method.body = None;
+            method.stub = Some(DiagCode::Unrepresentable);
+            rejected.push((
+                index,
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    format!(
+                        "{} references {what}, which the plan does not declare",
+                        method.info.name
+                    ),
+                )
+                .for_method(index),
+            ));
+        }
+    }
+    rejected
+}
+
+/// The first member reference `body` makes to `class` that no declaration
+/// covers.
+/// A `(name, descriptor)` signature set.
+type Signatures = BTreeSet<(String, String)>;
+
+fn dangling_reference(
+    body: &Body,
+    class: &ClassRef,
+    declared: (&Signatures, &Signatures),
+    kept: (&Signatures, &Signatures),
+) -> Option<String> {
+    let (declared_fields, declared_methods) = declared;
+    let (fields, methods) = kept;
+    let mut found = None;
+    let check_field = |found: &mut Option<String>, owner: &ClassRef, name: &str, desc: &str| {
+        let signature = (name.to_string(), desc.to_string());
+        if found.is_none()
+            && owner == class
+            && declared_fields.contains(&signature)
+            && !fields.contains(&signature)
+        {
+            *found = Some(format!("field {name}"));
+        }
+    };
+    let check_method = |found: &mut Option<String>, owner: &ClassRef, name: &str, desc: &str| {
+        let signature = (name.to_string(), desc.to_string());
+        if found.is_none()
+            && owner == class
+            && declared_methods.contains(&signature)
+            && !methods.contains(&signature)
+        {
+            *found = Some(format!("method {name}"));
+        }
+    };
+    crate::ir::walk::for_each_body_stmt(body, &mut |stmt| {
+        if found.is_some() {
+            return;
+        }
+        if let Stmt::Assign {
+            target: LValue::Field {
+                owner, name, desc, ..
+            },
+            ..
+        } = stmt
+        {
+            check_field(&mut found, owner, name, &desc.to_descriptor());
+        }
+        crate::ir::walk::for_each_expr(stmt, &mut |expr| {
+            if found.is_some() {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::FieldGet {
+                    owner, name, desc, ..
+                } => check_field(&mut found, owner, name, &desc.to_descriptor()),
+                ExprKind::Invoke {
+                    owner,
+                    name,
+                    desc,
+                    kind,
+                    ..
+                } => {
+                    if !matches!(kind, crate::model::InvokeKind::Dynamic { .. }) {
+                        check_method(&mut found, owner, name, &desc.to_string());
+                    }
+                }
+                ExprKind::MethodRef {
+                    owner, name, desc, ..
+                } => check_method(&mut found, owner, name, &desc.to_string()),
+                _ => {}
+            }
+        });
+    });
+    found
 }
 
 /// One member class folded into an output unit (spec §5.3, ADR 0015 §1).
@@ -59,16 +230,22 @@ pub(crate) struct MemberDecl<'a> {
 pub(crate) fn prepare_unit(
     class: &ClassFile,
     nest: &NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
     members: &[MemberDecl<'_>],
-) -> Result<Unit, DiagError> {
+) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
-    let mut root = prepare_root(class, nest, bodies, &mut diags)?;
+    let mut rejected = BTreeMap::new();
+    let mut root = prepare_root(class, nest, synth, bodies, &mut diags)?;
+    let refused = close_references(class, &mut root);
+    if !refused.is_empty() {
+        rejected.insert(class.this_class.clone(), refused);
+    }
     apply_stubs_to(&mut root, stubs);
     let mut sources = vec![RefSource {
         nest,
-        refs: collect_unit_refs(class, bodies),
+        refs: collect_unit_refs(class, bodies, synth),
     }];
     for member in members {
         if member.nest.local_or_anonymous {
@@ -81,7 +258,7 @@ pub(crate) fn prepare_unit(
                 ),
             ));
         }
-        check_class_signature(member.class)?;
+        check_class_signature(member.class, synth)?;
         if member.nest.parent_is_member_inner {
             return Err(DiagError::new(
                 Stage::Inits,
@@ -99,16 +276,21 @@ pub(crate) fn prepare_unit(
             member.class,
             member.nest,
             member.bodies,
+            synth,
             enum_mode,
             &static_writes,
             &referenced,
             &mut diags,
         )?;
         apply_stubs_to(&mut decl, member.stubs);
+        let refused = close_references(member.class, &mut decl);
+        if !refused.is_empty() {
+            rejected.insert(member.class.this_class.clone(), refused);
+        }
         insert_member(&mut root, decl, member.nest)?;
         sources.push(RefSource {
             nest: member.nest,
-            refs: collect_unit_refs(member.class, member.bodies),
+            refs: collect_unit_refs(member.class, member.bodies, synth),
         });
     }
     for source in &sources {
@@ -124,10 +306,13 @@ pub(crate) fn prepare_unit(
     for source in &sources {
         apply_unit_refs(&mut root, source.nest, &source.refs, &real)?;
     }
-    Ok(Unit {
-        package: class.package().map(Arc::from),
-        root,
-        diags,
+    Ok(PreparedUnit {
+        unit: Unit {
+            package: class.package().map(Arc::from),
+            root,
+            diags,
+        },
+        rejected,
     })
 }
 
@@ -138,9 +323,10 @@ pub(crate) fn prepare_unit(
 pub(crate) fn prepare_local_decl(
     class: &ClassFile,
     nest: &NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
-) -> Result<ClassDecl, DiagError> {
+) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     let mut diags = Vec::new();
     let static_writes = collect_static_writes(class, bodies);
     let enum_mode = enum_mode(class, bodies);
@@ -149,12 +335,14 @@ pub(crate) fn prepare_local_decl(
         class,
         nest,
         bodies,
+        synth,
         enum_mode,
         &static_writes,
         &referenced,
         &mut diags,
     )?;
     apply_stubs_to(&mut decl, stubs);
+    let rejected = close_references(class, &mut decl);
     // javac's constructor Signature omits the synthetic capture parameters;
     // leaving it in would make the printed header disagree with the
     // descriptor, so local/anonymous constructors fall back to the descriptor.
@@ -182,7 +370,7 @@ pub(crate) fn prepare_local_decl(
     };
     decl.inner_name = inner_name;
     decl.standalone = false;
-    Ok(decl)
+    Ok((decl, rejected))
 }
 
 /// The guards and member selection shared by both entries; the host-shell and
@@ -190,6 +378,7 @@ pub(crate) fn prepare_local_decl(
 fn prepare_root(
     class: &ClassFile,
     nest: &NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
@@ -200,7 +389,7 @@ fn prepare_root(
             "local and anonymous class inputs are not supported",
         ));
     }
-    check_class_signature(class)?;
+    check_class_signature(class, synth)?;
     if nest.parent_is_member_inner {
         return Err(DiagError::new(
             Stage::Inits,
@@ -218,6 +407,7 @@ fn prepare_root(
         class,
         nest,
         bodies,
+        synth,
         enum_mode,
         &static_writes,
         &referenced,
@@ -265,7 +455,7 @@ struct RefSource<'a> {
 /// ADR 0011 §7/§8 extension: a local/anonymous type in a signature or field
 /// type cannot be declared without the sibling classfile, so the whole unit
 /// fails. Body references stay method-level (`NestUnresolved`).
-fn check_class_signature(class: &ClassFile) -> Result<(), DiagError> {
+fn check_class_signature(class: &ClassFile, synth: &SyntheticPlan) -> Result<(), DiagError> {
     let fail = |what: &str| {
         Err(DiagError::new(
             Stage::Emit,
@@ -291,16 +481,26 @@ fn check_class_signature(class: &ClassFile) -> Result<(), DiagError> {
     for method in class
         .methods
         .iter()
-        .filter(|method| !is_dropped_method(method))
+        .filter(|method| !crate::model::synthetic::body_unused(method))
     {
+        // A kept accessor constructor prints its marker parameter as `Object`,
+        // so the local-like marker type never reaches the source.
+        let printed = match synth.decision(&class.this_class, method) {
+            MethodDecision::AccessorCtor => method.desc.params.len().saturating_sub(1),
+            _ => method.desc.params.len(),
+        };
         if method
             .desc
             .params
             .iter()
+            .take(printed)
             .any(crate::model::type_has_local_like)
             || crate::model::type_has_local_like(&method.desc.ret)
         {
             return fail("a method descriptor");
+        }
+        if printed != method.desc.params.len() {
+            continue;
         }
         if method.exceptions.iter().any(crate::model::is_local_like) {
             return fail("a throws clause");
@@ -309,10 +509,12 @@ fn check_class_signature(class: &ClassFile) -> Result<(), DiagError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_input_class(
     class: &ClassFile,
     nest: &NestPlan,
     bodies: &[Option<Body>],
+    synth: &SyntheticPlan,
     enum_mode: EnumMode,
     static_writes: &BTreeSet<(String, String)>,
     referenced: &BTreeSet<(String, String)>,
@@ -333,6 +535,7 @@ fn prepare_input_class(
         }
         if field.flags.contains(AccessFlags::SYNTHETIC)
             && !referenced.contains(&(field.name.to_string(), field.desc.to_descriptor()))
+            && !synth.keeps_switch_map(&crate::model::MemberKey::of_field(&class.this_class, field))
         {
             continue;
         }
@@ -365,29 +568,82 @@ fn prepare_input_class(
             }
             continue;
         }
-        if is_dropped_method(method) {
-            continue;
-        }
         if enum_mode != EnumMode::NotEnum && is_generated_enum_method(method, class) {
             continue;
         }
-        let body = bodies.get(index).cloned().flatten();
         let simple_ctor = enum_mode == EnumMode::Simple && &*method.name == "<init>";
         let external_ctor = nest.restored && &*method.name == "<init>";
-        methods.push(MethodDecl {
-            id: MethodId(index as u16),
-            info: method.clone(),
-            body,
-            elided_params: if simple_ctor {
-                2
-            } else if external_ctor {
-                1
-            } else {
-                0
-            },
-            enum_header: simple_ctor,
-            stub: None,
-        });
+        let elided_params = if simple_ctor {
+            2
+        } else if external_ctor {
+            1
+        } else {
+            0
+        };
+        match synth.decision(&class.this_class, method) {
+            MethodDecision::Declare => methods.push(MethodDecl {
+                id: MethodId(index as u16),
+                info: method.clone(),
+                body: bodies.get(index).cloned().flatten(),
+                elided_params,
+                enum_header: simple_ctor,
+                accessor_marker: false,
+                stub: None,
+            }),
+            MethodDecision::Drop => {
+                // javac regenerates `$deserializeLambda$` from the source's
+                // serializable lambdas; declaring it is a hard conflict
+                // (ADR 0022 §8). The cost is the old serialization stream, so
+                // the drop stays visible.
+                if crate::model::synthetic::family(method)
+                    == Some(crate::model::SyntheticFamily::DeserializeLambda)
+                {
+                    diags.push(
+                        DiagError::new(
+                            Stage::Pass,
+                            DiagCode::SugarDiverged,
+                            "serialization support method $deserializeLambda$ is dropped",
+                        )
+                        .for_method(index),
+                    );
+                }
+            }
+            MethodDecision::AccessorCtor => {
+                // The marker parameter prints as `Object`; the constructor
+                // delegates to the real one (ADR 0015 §7).
+                methods.push(MethodDecl {
+                    id: MethodId(index as u16),
+                    info: method.clone(),
+                    body: Some(accessor_ctor_body(&method.desc, elided_params)),
+                    elided_params,
+                    enum_header: simple_ctor,
+                    accessor_marker: true,
+                    stub: None,
+                });
+            }
+            MethodDecision::Helper => {
+                let Some((helper, shape)) = synth.helper(&class.this_class, method) else {
+                    continue;
+                };
+                let info = Arc::new(MethodInfo {
+                    flags: method.flags,
+                    name: helper.clone(),
+                    desc: method.desc.clone(),
+                    signature: None,
+                    exceptions: method.exceptions.clone(),
+                    code: None,
+                });
+                methods.push(MethodDecl {
+                    id: MethodId(index as u16),
+                    info,
+                    body: Some(accessor_helper_body(shape, &method.desc)),
+                    elided_params: 0,
+                    enum_header: false,
+                    accessor_marker: false,
+                    stub: None,
+                });
+            }
+        }
     }
 
     Ok(ClassDecl {
@@ -457,7 +713,11 @@ pub(crate) fn apply_stubs(unit: &mut Unit, class: &ClassFile, stubs: &[Option<Di
 
 pub(crate) fn apply_stubs_to(decl: &mut ClassDecl, stubs: &[Option<DiagCode>]) {
     for method in &mut decl.methods {
-        method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+        // The reference closure runs first and already recorded its own
+        // reason; a driven stub never replaces it (ADR 0022 §7.3).
+        if method.stub.is_none() {
+            method.stub = stubs.get(usize::from(method.id.0)).copied().flatten();
+        }
     }
 }
 
@@ -467,8 +727,9 @@ fn wire_unit_refs(
     nest: &NestPlan,
     bodies: &[Option<Body>],
     real: &BTreeSet<ClassRef>,
+    synth: &SyntheticPlan,
 ) -> Result<(), DiagError> {
-    let refs = collect_unit_refs(class, bodies);
+    let refs = collect_unit_refs(class, bodies, synth);
     let type_refs: Vec<String> = refs.types.iter().cloned().collect();
     for name in type_refs {
         ensure_member_stub(root, &ClassRef::new(name.as_str()), nest)?;
@@ -517,7 +778,11 @@ struct CtorRef {
     visible: bool,
 }
 
-fn collect_unit_refs(class: &ClassFile, bodies: &[Option<Body>]) -> UnitRefs {
+fn collect_unit_refs(
+    class: &ClassFile,
+    bodies: &[Option<Body>],
+    synth: &SyntheticPlan,
+) -> UnitRefs {
     let mut refs = UnitRefs {
         super_class: class.super_class.clone(),
         ..UnitRefs::default()
@@ -533,7 +798,13 @@ fn collect_unit_refs(class: &ClassFile, bodies: &[Option<Body>]) -> UnitRefs {
         collect_type_ref(&field.desc, &mut refs);
     }
     for method in &class.methods {
-        for param in &method.desc.params {
+        // A kept accessor constructor prints its marker parameter as `Object`,
+        // so the marker type is never a unit reference.
+        let printed = match synth.decision(&class.this_class, method) {
+            MethodDecision::AccessorCtor => method.desc.params.len().saturating_sub(1),
+            _ => method.desc.params.len(),
+        };
+        for param in method.desc.params.iter().take(printed) {
             collect_type_ref(param, &mut refs);
         }
         collect_type_ref(&method.desc.ret, &mut refs);
@@ -977,6 +1248,7 @@ fn apply_unit_refs(
             body: None,
             elided_params: 0,
             enum_header: false,
+            accessor_marker: false,
             stub: Some(DiagCode::Unrepresentable),
         });
     }
@@ -1019,6 +1291,7 @@ fn apply_unit_refs(
             body: None,
             elided_params: elided,
             enum_header: false,
+            accessor_marker: false,
             stub: Some(DiagCode::Unrepresentable),
         });
     }
@@ -1103,11 +1376,10 @@ fn is_simple_enum(class: &ClassFile, bodies: &[Option<Body>]) -> bool {
     {
         return false;
     }
-    if class
-        .methods
-        .iter()
-        .any(|method| method.flags.contains(AccessFlags::ABSTRACT) && !is_dropped_method(method))
-    {
+    if class.methods.iter().any(|method| {
+        method.flags.contains(AccessFlags::ABSTRACT)
+            && !crate::model::synthetic::body_unused(method)
+    }) {
         return false;
     }
     let Some(clinit) = class
@@ -1175,7 +1447,7 @@ fn is_simple_enum(class: &ClassFile, bodies: &[Option<Body>]) -> bool {
         return false;
     }
     for (index, method) in class.methods.iter().enumerate() {
-        if &*method.name != "<init>" || is_dropped_method(method) {
+        if &*method.name != "<init>" || crate::model::synthetic::body_unused(method) {
             continue;
         }
         if method.desc.params.len() < 2
@@ -1744,12 +2016,163 @@ fn collect_static_writes_in(
     }
 }
 
-fn is_dropped_method(method: &MethodInfo) -> bool {
-    if method.flags.contains(AccessFlags::SYNTHETIC) || method.flags.contains(AccessFlags::BRIDGE) {
-        return true;
+/// A kept accessor constructor's body: it delegates to the real constructor,
+/// skipping the omitted enclosing-instance parameter and the marker
+/// (ADR 0015 §7).
+fn accessor_ctor_body(desc: &MethodDescriptor, elided_params: u8) -> Body {
+    let mut types = TypeTable::default();
+    let mut vars = VarTable::default();
+    // A constructor is an instance method: slot 0 is `this`.
+    let mut slot = 1u16;
+    let mut params = Vec::new();
+    for (index, param) in desc.params.iter().enumerate() {
+        let ty = types.add_resolved(param.clone());
+        let local = LocalId { slot, version: 0 };
+        vars.insert(crate::ir::table::VarInfo {
+            local,
+            name: Some(Arc::from(format!("p{index}").as_str())),
+            ty,
+            decl_bci: None,
+            range: None,
+            is_param: true,
+            is_this: false,
+            synthetic: false,
+        });
+        params.push((local, ty));
+        slot = slot.saturating_add(param.slot_width());
     }
-    let name = &*method.name;
-    name.starts_with("access$") || name.starts_with("lambda$") || name == "$deserializeLambda$"
+    let skip = usize::from(elided_params);
+    let args = params
+        .iter()
+        .skip(skip)
+        .take(params.len().saturating_sub(skip + 1))
+        .map(|(local, ty)| Expr::new(ExprKind::Local(*local), *ty, 0))
+        .collect();
+    Body {
+        root: Stmt::Seq(vec![
+            Stmt::CtorCall {
+                target: CtorTarget::This,
+                args,
+            },
+            Stmt::Return(None),
+        ]),
+        types,
+        vars,
+    }
+}
+
+/// One synthetic accessor's `$access$NNN` body, written straight from its
+/// shape (ADR 0022 §4): a single member access plus the value it returns.
+fn accessor_helper_body(shape: &crate::model::AccessorShape, desc: &MethodDescriptor) -> Body {
+    let mut types = TypeTable::default();
+    let mut vars = VarTable::default();
+    let mut slot = 0u16;
+    let mut slots = Vec::new();
+    for (index, param) in desc.params.iter().enumerate() {
+        let ty = types.add_resolved(param.clone());
+        vars.insert(crate::ir::table::VarInfo {
+            local: LocalId { slot, version: 0 },
+            name: Some(Arc::from(format!("p{index}").as_str())),
+            ty,
+            decl_bci: None,
+            range: None,
+            is_param: true,
+            is_this: false,
+            synthetic: false,
+        });
+        slots.push(crate::ir::value::LocalId { slot, version: 0 });
+        slot = slot.saturating_add(param.slot_width());
+    }
+    let param_types: Vec<crate::ir::table::TypeVarId> = slots
+        .iter()
+        .map(|id| {
+            vars.get(*id)
+                .map(|info| info.ty)
+                .unwrap_or(crate::ir::table::TypeVarId(0))
+        })
+        .collect();
+    let local = |index: u16| -> Expr {
+        let position = usize::from(index);
+        let id = slots.get(position).copied().unwrap_or(slots[0]);
+        let ty = param_types
+            .get(position)
+            .copied()
+            .unwrap_or(crate::ir::table::TypeVarId(0));
+        Expr::new(ExprKind::Local(id), ty, 0)
+    };
+    let ret_ty = types.add_resolved(desc.ret.clone());
+    let value_ty = types.add_resolved(desc.ret.clone());
+    let root = match shape {
+        crate::model::AccessorShape::FieldGet {
+            owner,
+            name,
+            desc: field,
+            is_static,
+            args,
+        } => Stmt::Return(Some(Expr::new(
+            ExprKind::FieldGet {
+                target: (!*is_static).then(|| Box::new(local(args[0]))),
+                owner: owner.clone(),
+                name: name.clone(),
+                desc: field.clone(),
+                is_static: *is_static,
+            },
+            value_ty,
+            0,
+        ))),
+        crate::model::AccessorShape::FieldPut {
+            owner,
+            name,
+            desc: field,
+            is_static,
+            args,
+        } => {
+            let (receiver, value) = if *is_static {
+                (None, local(args[0]))
+            } else {
+                (Some(local(args[0])), local(args[1]))
+            };
+            Stmt::Seq(vec![
+                Stmt::Assign {
+                    target: LValue::Field {
+                        target: receiver,
+                        owner: owner.clone(),
+                        name: name.clone(),
+                        desc: field.clone(),
+                        is_static: *is_static,
+                    },
+                    op: None,
+                    value: value.clone(),
+                },
+                Stmt::Return(Some(value)),
+            ])
+        }
+        crate::model::AccessorShape::Invoke {
+            kind,
+            owner,
+            name,
+            desc: invoked,
+            args,
+        } => {
+            let call = Expr::new(
+                ExprKind::Invoke {
+                    kind: kind.clone(),
+                    owner: owner.clone(),
+                    name: name.clone(),
+                    desc: invoked.clone(),
+                    args: args.iter().copied().map(local).collect(),
+                },
+                ret_ty,
+                0,
+            );
+            if invoked.ret.is_void() {
+                Stmt::Seq(vec![Stmt::Expr(call), Stmt::Return(None)])
+            } else {
+                Stmt::Return(Some(call))
+            }
+        }
+    };
+    Body { root, types, vars }
 }
 
 pub(crate) fn file_name(unit: &Unit) -> String {
@@ -1846,6 +2269,69 @@ mod tests {
         }
     }
 
+    /// ADR 0022 §7.3: a retained body that still references a member the plan
+    /// dropped becomes a method-level `Unrepresentable`, never a dangling call.
+    /// The reference closure is the only place that decides this.
+    #[test]
+    fn a_body_referencing_a_dropped_accessor_is_a_placeholder() {
+        let class = sample_class(
+            Vec::new(),
+            vec![
+                method("call", "()I", AccessFlags::PUBLIC),
+                method(
+                    "access$000",
+                    "()I",
+                    AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+                ),
+            ],
+        );
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let body = Body {
+            root: Stmt::Seq(vec![Stmt::Return(Some(Expr::new(
+                ExprKind::Invoke {
+                    kind: InvokeKind::Static,
+                    owner: ClassRef::new("demo/T"),
+                    name: Arc::from("access$000"),
+                    desc: MethodDescriptor::parse("()I").expect("descriptor"),
+                    args: Vec::new(),
+                },
+                int,
+                0,
+            )))]),
+            types,
+            vars: VarTable::default(),
+        };
+        let bodies = vec![Some(body), None];
+        let prepared =
+            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let refused = prepared
+            .rejected
+            .get(&class.this_class)
+            .expect("the refusal is attributed to the class");
+        assert_eq!(refused.len(), 1, "one method is refused");
+        assert_eq!(refused[0].0, 0);
+        assert_eq!(refused[0].1.code, DiagCode::Unrepresentable);
+        let call = prepared
+            .unit
+            .root
+            .methods
+            .iter()
+            .find(|method| &*method.info.name == "call")
+            .expect("call is declared");
+        assert_eq!(call.stub, Some(DiagCode::Unrepresentable));
+        assert!(call.body.is_none(), "the dangling body is gone");
+        assert!(
+            !prepared
+                .unit
+                .root
+                .methods
+                .iter()
+                .any(|method| &*method.info.name == "access$000"),
+            "the dropped accessor is never declared"
+        );
+    }
+
     #[test]
     fn synthetic_accessor_constructor_is_dropped() {
         let class = sample_class(
@@ -1855,7 +2341,9 @@ mod tests {
                 method("<init>", "(ILdemo/T$1;)V", AccessFlags::SYNTHETIC),
             ],
         );
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         let ctors: Vec<_> = unit
             .root
             .methods
@@ -1879,7 +2367,9 @@ mod tests {
             ],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(7));
         assert!(unit.root.fields[1].init.is_none());
         assert!(unit.diags.is_empty());
@@ -1903,7 +2393,9 @@ mod tests {
             code: None,
         });
         let class = sample_class(vec![field], vec![method]);
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         let output = emit(&unit, &class).expect("emit");
         assert!(output.source.contains("static int BAD;"));
         assert!(output.source.contains("public abstract void m();"));
@@ -1925,7 +2417,9 @@ mod tests {
             ))),
         });
         let class = sample_class(vec![field], Vec::new());
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         match &unit.root.fields[0].init {
             Some(FieldInit { expr, .. }) => {
                 assert!(matches!(expr.kind, ExprKind::Const(Constant::Null)))
@@ -1948,7 +2442,9 @@ mod tests {
             )],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         assert!(unit.root.fields[0].init.is_none());
     }
 
@@ -1969,7 +2465,9 @@ mod tests {
             ],
         );
         let bodies = vec![Some(putstatic_body("flow", 3)), None];
-        let unit = prepare(&class, &NestPlan::default(), &bodies).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
         assert!(unit.root.static_init.is_some());
         assert!(unit
             .root
@@ -1990,7 +2488,9 @@ mod tests {
             )],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
         assert!(unit
             .diags
@@ -2008,7 +2508,9 @@ mod tests {
             constant: Some(Constant::Int(1)),
         });
         let class = sample_class(vec![field], Vec::new());
-        let unit = prepare(&class, &NestPlan::default(), &[]).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("prepare")
+            .unit;
         match &unit.root.fields[0].init {
             Some(FieldInit { expr, .. }) => {
                 assert!(matches!(
@@ -2031,7 +2533,9 @@ mod tests {
             vec![method("<clinit>", "()V", AccessFlags::STATIC)],
         );
         let bodies = vec![Some(putstatic_body("COMPUTED", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &bodies).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
         assert!(unit.root.fields[0].init.is_none());
         assert!(unit.root.static_init.is_some());
         assert!(unit.diags.is_empty());
@@ -2048,7 +2552,9 @@ mod tests {
             vec![method("<clinit>", "()V", AccessFlags::STATIC)],
         );
         let bodies = vec![Some(putstatic_body("X", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &bodies).expect("prepare");
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
         assert!(unit.root.fields[0].init.is_none());
         assert!(unit.root.static_init.is_some());
         assert!(unit

@@ -57,6 +57,15 @@ impl UseFlags {
     }
 }
 
+/// A switch whose groups carry `EnumConst` keys is an enum switch.
+fn enum_keyed(cases: &[crate::ir::body::SwitchCase]) -> bool {
+    cases.iter().any(|case| {
+        case.keys
+            .iter()
+            .any(|key| !matches!(key, crate::ir::SwitchKey::Int(_)))
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Context {
     Any,
@@ -503,8 +512,14 @@ fn walk_uses_stmt(
             cases,
             default,
         } => {
-            // `tableswitch`/`lookupswitch` select on an int.
-            walk_uses_expr(selector, Context::Numeric, uses);
+            // `tableswitch`/`lookupswitch` select on an int; a restored enum
+            // switch selects on the enum's own type.
+            let context = if enum_keyed(cases) {
+                Context::Any
+            } else {
+                Context::Numeric
+            };
+            walk_uses_expr(selector, context, uses);
             for case in cases {
                 for stmt in &case.body {
                     walk_uses_stmt(stmt, expected, types, vars, uses);
@@ -767,8 +782,14 @@ impl<'a> Walker<'a> {
                 cases,
                 default,
             } => {
-                let int = TypeRef::int();
-                self.expr(selector, &int);
+                // A restored enum switch selects on the enum, not on an int
+                // (ADR 0022 §11): the keys say which.
+                let expected = if enum_keyed(cases) {
+                    self.types.resolved(selector.ty)
+                } else {
+                    TypeRef::int()
+                };
+                self.expr(selector, &expected);
                 for case in cases {
                     for stmt in &mut case.body {
                         self.stmt(stmt, ret);

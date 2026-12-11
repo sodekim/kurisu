@@ -91,20 +91,23 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 ### 3.1 成员过滤
 
-`prepare` 只把「要输出」的成员放进 `Unit`。过滤不是按名字的允许清单，而是两条规则：
+`prepare(class, nest, synth, bodies)` 只把「要输出」的成员放进 `Unit`。过滤不是按名字的允许清单：合成成员的身份只在 `model::synthetic` 判一次（`family`），处置只从 `SyntheticPlan` 读一次（ADR 0022 §7）。
 
-- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。
-- **规则 B（合成方法一律丢弃）**：`access$...`、`lambda$...`、`$deserializeLambda$`、`ACC_BRIDGE` 不管有没有引用点都丢弃——它们是实现细节的入口，不是 API。调用点处理见 §3.4。
+- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。`SyntheticPlan` 列出的 kept `$SwitchMap$` 字段无条件保留。
+- **规则 B（合成方法由计划处置）**：方法名像合成成员但**没有** `ACC_SYNTHETIC`/`ACC_BRIDGE` 的是普通方法，永不丢弃；有标志的按 `SyntheticFamily` 分派——`access$` 内联后丢弃或改名 `$access$NNN` 保留，`lambda$`/bridge/`$deserializeLambda$` 丢弃，跨单元的访问器构造器按 `AccessorCtor` 保留。
 
 | 输入 | 处理 |
 | --- | --- |
-| `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法（`access$`、`lambda$`、`$deserializeLambda$`、bridge） | 丢弃（规则 B） |
-| `ACC_SYNTHETIC` 字段（`$assertionsDisabled`；非 javac 产物定义在本类的 `$SwitchMap`） | 有引用点保留（规则 A），否则丢弃 |
+| `ACC_SYNTHETIC` / `ACC_BRIDGE` 方法（`lambda$`、`$deserializeLambda$`、bridge） | 丢弃（规则 B） |
+| `ACC_SYNTHETIC` `static` `access$...`，调用点全被内联 | 丢弃（规则 B）；`accessors` 写回 `Inline` |
+| 同上，存在跨输出单元或被 used 的写调用 | 改名 `$access$NNN` 并按形状重建方法体（`Helper`） |
+| `ACC_SYNTHETIC` 字段（`$assertionsDisabled`；非 javac 产物定义在本类的 `$SwitchMap`） | 有引用点或计划列出时保留（规则 A），否则丢弃 |
 | `this$k` 外部实例字段 | `nest` 已按 [ADR 0011](../../docs/adr/0011-nested-class-synthetic-members.md) 处理：还原则由 `prepare` 丢弃，不还原则按普通字段保留 |
 | `$VALUES` 字段、`values()` / `valueOf()` 方法 | 简单枚举丢弃；复杂枚举降级时同规则（见 §5.4） |
 | `<clinit>` | 转 `static_init`，不进入 `methods` |
 | `<init>` | 进入 `methods`，标记为构造器；emit 用所属 `ClassDecl` 的简单名渲染 |
-| `ACC_SYNTHETIC` `<init>`（访问器构造器） | 丢弃（源码无对应物）；调用点在 `nest` 里改写成真实构造器（ADR 0012 §7） |
+| `ACC_SYNTHETIC` `<init>`（访问器构造器），调用点在本类 nest 内 | 丢弃；调用点在 `nest` 里改写成真实构造器（ADR 0012 §7） |
+| 同上，调用点在**其他输出单元** | 保留：末位 marker 参数印成 `Object`、方法体 `this(其余实参)`、调用点传 `null`（ADR 0015 §7） |
 | `ACC_SYNTHETIC` 类 | 不进入 `inner`；根类为 synthetic 时 `EmitFailed` |
 | 局部类 / 匿名类作输入 | 类级 `EmitFailed`（§3.3） |
 
@@ -143,11 +146,17 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**进入 `inner`。递归深度由 `Budget::max_lambda_depth`（[预算、递归上限与单方法性能边界](https://github.com/sodekim/kurisu/issues/18)，默认 8）兜底；超限的调用点走拒绝档 `Unrepresentable`（[ADR 0008](../../docs/adr/0008-lambda-invokedynamic.md) §6），不截断子树、不记 `StructDepthExceeded`。
 
-### 3.4 合成访问器调用点
+### 3.4 合成访问器与 `$SwitchMap$`
 
-`access$NNN` 调用点只在「访问器定义与调用点同属本单元、且访问器体可解析为单条 `getfield`/`putfield`/`invoke*`」时才内联成 `owner.member`，否则方法级拒绝 `NestUnresolved`。javac 8 把访问器定义在私有成员所属类、调用点放在另一个 classfile，单类输入下这条永远走拒绝分支；`$SwitchMap$...` 的持有者 `<Top>$1` 同理（[ADR 0011](../../docs/adr/0011-nested-class-synthetic-members.md) §7）。
+`access$NNN` 调用点的三档由 `accessors` pass（IR-B）决定，`prepare` 只消费计划（ADR 0022 §3/§4）：
 
-兜底：任何 `Methodref`/`Fieldref` 指向被 `prepare` 丢弃的成员时，引用它的方法级拒绝 `Unrepresentable`，绝不输出指向不存在成员的调用。
+- **内联**：访问器与调用方在同一输出单元 → 渲染成 `recv.field` / `owner.field` / `recv.m(args)`，不新增中间变量、**不放宽可见性**。
+- **保留**：形状命中但调用方在别的输出单元（独立回退类）或写访问器的结果被使用 → 调用点与声明同时改名 `$access$NNN`（`$` + 原名，冲突时 `$access$NNN1`、`$access$NNN2`…递增），`degraded` 记 `AccessorKept`。源码里绝不出现原 `access$NNN`：javac 8 把它当作 compiler-synthesized 冲突硬报错。
+- **拒绝**：形状不命中、owner 不可用或是桩 → 方法级 `AccessorUnresolved`。
+
+`$SwitchMap$...` 引用由 `enum_switch` 决定：holder 的 `<clinit>` 可还原 → `switch (e) { case CONST: … }`（case 用简单名）；不可还原但 map 是本次写出的真实声明 → 保留 int switch 与自类 map 字段（`EnumSwitchKept`）；否则方法级 `EnumSwitchUnresolved`。holder 类永不输出。
+
+兜底（引用闭包）：`prepare` 结束时任何保留 body 指向本类未声明成员 → 方法级 `Unrepresentable` 占位，绝不输出指向不存在成员的调用。继承来的成员（`getfield` 的 owner 是子类）不算悬空。
 
 ### 3.5 局部/匿名类（批次）
 
@@ -265,7 +274,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
 | `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
 | `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
-| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;` |
+| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名） |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
 | `Labeled` | `label: { ... }` 或 `label: while (...) ...` |
 | `Break` / `Continue` | `break [label];` / `continue [label];` |
@@ -335,7 +344,7 @@ pub struct EmitOutput {
 ```
 
 - **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类（`expr.super(...)` 不可表达）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、`access$` 调用点、`$SwitchMap` 持有者或输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。

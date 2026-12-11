@@ -30,7 +30,7 @@ use crate::inits;
 use crate::input::{self, sniff, CandidateState, InputUnit};
 use crate::ir::unit::Unit;
 use crate::local_class::{self, LocalCandidate};
-use crate::model::{ClassFile, ClassRef, NestPlan};
+use crate::model::{ClassFile, ClassRef, NestPlan, SyntheticPlan};
 use crate::nest;
 
 /// What happened to one candidate class (spec §3.3).
@@ -56,8 +56,8 @@ pub struct CandidateReport {
     /// Root cause when the verdict is `Failed`.
     pub failure: Option<DiagCode>,
     /// Degraded-form warnings that hit this class, de-duplicated and sorted by
-    /// code string (standalone fallback, capture snapshots; kept accessors and
-    /// switch maps arrive in M1c).
+    /// code string: standalone fallback, capture snapshots, kept accessors and
+    /// kept switch maps (ADR 0015 §9, ADR 0022 §10).
     pub degraded: Vec<DiagCode>,
     /// Per-method report; `None` when the class produced no output.
     pub report: Option<Report>,
@@ -279,7 +279,7 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
 fn drive_output_unit(
     unit: &mut InputUnit,
     planned: &roots::PlannedUnit,
-    plan: &roots::UnitPlan,
+    plan: &roots::BatchPlan,
     opts: &Options,
     pool: &ClassPool,
     writer: &mut write::Writer,
@@ -311,6 +311,12 @@ fn drive_output_unit(
     )));
     let pool_report = std::rc::Rc::new(crate::classpool::PoolReport::default());
 
+    let unit_plan = &plan.unit_plan;
+    // One synthetic plan per output unit: a `$access$NNN` helper or a kept
+    // `$SwitchMap$` field is a fact about the whole `.java`, not about the
+    // class that happened to need it first (ADR 0022 §7).
+    let mut synth = SyntheticPlan::new();
+
     let root_class = match load_class(unit, plan, &planned.root) {
         Ok(class) => class,
         Err(error) => {
@@ -321,22 +327,30 @@ fn drive_output_unit(
     };
     let root_view = PoolView::shared(&root_class, pool, cursor.clone(), pool_report.clone());
     let root_nest = nest::plan(&root_class);
-    let root_outcome =
-        match isolate(|| drive::decompile_methods(&root_class, opts, &root_view, &root_nest, true))
-        {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(error)) => {
-                unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
-                writer.fail_root(&planned.root);
-                return outcomes;
-            }
-            Err(_) => {
-                let error = internal_panic(&planned.root);
-                unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
-                writer.fail_root(&planned.root);
-                return outcomes;
-            }
-        };
+    let root_outcome = match isolate(|| {
+        drive::decompile_methods(
+            &root_class,
+            opts,
+            &root_view,
+            &root_nest,
+            true,
+            unit_plan,
+            &mut synth,
+        )
+    }) {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
+            writer.fail_root(&planned.root);
+            return outcomes;
+        }
+        Err(_) => {
+            let error = internal_panic(&planned.root);
+            unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
+            writer.fail_root(&planned.root);
+            return outcomes;
+        }
+    };
 
     let mut members: Vec<ClassIr> = Vec::new();
     for member in &planned.members {
@@ -350,8 +364,17 @@ fn drive_output_unit(
         };
         let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
         let member_nest = nest::plan(&member_class);
-        let driven =
-            isolate(|| drive::decompile_methods(&member_class, opts, &view, &member_nest, true));
+        let driven = isolate(|| {
+            drive::decompile_methods(
+                &member_class,
+                opts,
+                &view,
+                &member_nest,
+                true,
+                unit_plan,
+                &mut synth,
+            )
+        });
         match driven {
             Ok(Ok(outcome)) => members.push(ClassIr {
                 class: member_class,
@@ -372,37 +395,12 @@ fn drive_output_unit(
         }
     }
 
-    let file = planned.file.clone();
-    let member_inputs: Vec<emit::MemberDecl<'_>> = members
-        .iter()
-        .map(|ir| emit::MemberDecl {
-            class: &ir.class,
-            nest: &ir.nest,
-            bodies: &ir.outcome.bodies,
-            stubs: &ir.outcome.stubs,
-        })
-        .collect();
-    let assembled = emit::prepare_unit(
-        &root_class,
-        &root_nest,
-        &root_outcome.bodies,
-        &root_outcome.stubs,
-        &member_inputs,
-    );
-    let mut unit_ir = match assembled {
-        Ok(unit_ir) => unit_ir,
-        Err(error) => {
-            unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
-            writer.fail_root(&planned.root);
-            return outcomes;
-        }
-    };
-
-    // Local/anonymous classes: drive each one, then let `local_class` decide
-    // inline vs standalone.
+    // Every body of the unit is driven before anything is assembled: only then
+    // is the synthetic plan complete, and only then can `prepare` decide which
+    // declarations exist (ADR 0022 §7).
     let mut local_reports: BTreeMap<String, (Report, Vec<(usize, DiagError)>)> = BTreeMap::new();
     let mut local_failures: BTreeMap<String, (DiagCode, String)> = BTreeMap::new();
-    let mut candidates: Vec<LocalCandidate> = Vec::new();
+    let mut driven_locals: Vec<(ClassRef, ClassFile, MethodOutcome)> = Vec::new();
     for local_ref in &planned.locals {
         let local_class = match load_class(unit, plan, local_ref) {
             Ok(class) => class,
@@ -416,40 +414,19 @@ fn drive_output_unit(
         };
         let view = PoolView::shared(&local_class, pool, cursor.clone(), pool_report.clone());
         let local_nest = nest::plan(&local_class);
-        let driven =
-            isolate(|| drive::decompile_methods(&local_class, opts, &view, &local_nest, true));
+        let driven = isolate(|| {
+            drive::decompile_methods(
+                &local_class,
+                opts,
+                &view,
+                &local_nest,
+                true,
+                unit_plan,
+                &mut synth,
+            )
+        });
         match driven {
-            Ok(Ok(outcome)) => {
-                let report = drive::build_report(
-                    &local_class,
-                    &outcome.stats,
-                    &outcome.stubs,
-                    outcome.passes.clone(),
-                );
-                match emit::prepare_local_decl(
-                    &local_class,
-                    &local_nest,
-                    &outcome.bodies,
-                    &outcome.stubs,
-                ) {
-                    Ok(decl) => {
-                        local_reports.insert(
-                            local_ref.as_str().to_string(),
-                            (report, outcome.collected.clone()),
-                        );
-                        candidates.push(LocalCandidate {
-                            class: local_class,
-                            decl,
-                        });
-                    }
-                    Err(error) => {
-                        local_failures.insert(
-                            local_ref.as_str().to_string(),
-                            (error.code, error.render_line(local_ref.as_str())),
-                        );
-                    }
-                }
-            }
+            Ok(Ok(outcome)) => driven_locals.push((local_ref.clone(), local_class, outcome)),
             Ok(Err(error)) => {
                 local_failures.insert(
                     local_ref.as_str().to_string(),
@@ -466,8 +443,9 @@ fn drive_output_unit(
         }
     }
 
-    // Members of a local class fold into that class's declaration.
-    let mut deferred_reports: BTreeMap<String, (ClassRef, Report)> = BTreeMap::new();
+    // Members of a local class fold into that class's declaration; they are
+    // driven here and assembled after the parent's declaration exists.
+    let mut driven_deferred: Vec<(ClassRef, ClassRef, ClassFile, MethodOutcome)> = Vec::new();
     for (member_ref, parent) in &planned.deferred_members {
         let member_class = match load_class(unit, plan, member_ref) {
             Ok(class) => class,
@@ -481,8 +459,17 @@ fn drive_output_unit(
         };
         let view = PoolView::shared(&member_class, pool, cursor.clone(), pool_report.clone());
         let member_nest = nest::plan(&member_class);
-        let driven =
-            isolate(|| drive::decompile_methods(&member_class, opts, &view, &member_nest, true));
+        let driven = isolate(|| {
+            drive::decompile_methods(
+                &member_class,
+                opts,
+                &view,
+                &member_nest,
+                true,
+                unit_plan,
+                &mut synth,
+            )
+        });
         let Ok(Ok(outcome)) = driven else {
             local_failures.insert(
                 member_ref.as_str().to_string(),
@@ -490,22 +477,100 @@ fn drive_output_unit(
             );
             continue;
         };
+        driven_deferred.push((member_ref.clone(), parent.clone(), member_class, outcome));
+    }
+
+    let file = planned.file.clone();
+    let member_inputs: Vec<emit::MemberDecl<'_>> = members
+        .iter()
+        .map(|ir| emit::MemberDecl {
+            class: &ir.class,
+            nest: &ir.nest,
+            bodies: &ir.outcome.bodies,
+            stubs: &ir.outcome.stubs,
+        })
+        .collect();
+    let assembled = emit::prepare_unit(
+        &root_class,
+        &root_nest,
+        &synth,
+        &root_outcome.bodies,
+        &root_outcome.stubs,
+        &member_inputs,
+    );
+    let (mut unit_ir, mut rejected) = match assembled {
+        Ok(prepared) => (prepared.unit, prepared.rejected),
+        Err(error) => {
+            unit_failure(&mut outcomes, planned, &planned.root.clone(), &error);
+            writer.fail_root(&planned.root);
+            return outcomes;
+        }
+    };
+    let root_rejected = rejected.remove(&root_class.this_class).unwrap_or_default();
+
+    let mut candidates: Vec<LocalCandidate> = Vec::new();
+    for (local_ref, local_class, outcome) in driven_locals {
+        let mut outcome = outcome;
+        let report = drive::build_report(
+            &local_class,
+            &outcome.stats,
+            &outcome.stubs,
+            outcome.passes.clone(),
+        );
+        let local_nest = nest::plan(&local_class);
+        match emit::prepare_local_decl(
+            &local_class,
+            &local_nest,
+            &synth,
+            &outcome.bodies,
+            &outcome.stubs,
+        ) {
+            Ok((decl, rejected)) => {
+                for (index, diag) in rejected {
+                    outcome.stubs[index] = Some(diag.code);
+                    outcome.collected.push((index, diag));
+                }
+                local_reports.insert(
+                    local_ref.as_str().to_string(),
+                    (report, outcome.collected.clone()),
+                );
+                candidates.push(LocalCandidate {
+                    class: local_class,
+                    decl,
+                });
+            }
+            Err(error) => {
+                local_failures.insert(
+                    local_ref.as_str().to_string(),
+                    (error.code, error.render_line(local_ref.as_str())),
+                );
+            }
+        }
+    }
+
+    let mut deferred_reports: BTreeMap<String, (ClassRef, Report)> = BTreeMap::new();
+    for (member_ref, parent, member_class, outcome) in driven_deferred {
         let report = drive::build_report(
             &member_class,
             &outcome.stats,
             &outcome.stubs,
             outcome.passes.clone(),
         );
-        match emit::prepare_local_decl(&member_class, &member_nest, &outcome.bodies, &outcome.stubs)
-        {
-            Ok(decl) => {
+        let member_nest = nest::plan(&member_class);
+        match emit::prepare_local_decl(
+            &member_class,
+            &member_nest,
+            &synth,
+            &outcome.bodies,
+            &outcome.stubs,
+        ) {
+            Ok((decl, _rejected)) => {
                 if let Some(candidate) = candidates
                     .iter_mut()
-                    .find(|candidate| &candidate.decl.name == parent)
+                    .find(|candidate| candidate.decl.name == parent)
                 {
                     candidate.decl.inner.push(decl);
-                    deferred_reports
-                        .insert(member_ref.as_str().to_string(), (parent.clone(), report));
+                    deferred_reports.insert(member_ref.as_str().to_string(), (parent, report));
                 } else {
                     local_failures.insert(
                         member_ref.as_str().to_string(),
@@ -549,12 +614,18 @@ fn drive_output_unit(
     let root_pool_diags = pool_report.diagnostics();
     let MethodOutcome {
         bodies: _,
-        stubs: root_stubs,
+        stubs: mut root_stubs,
         stats: root_stats,
         irs: _,
         collected: mut root_diags,
         passes: root_passes,
     } = root_outcome;
+    // The reference closure runs inside `prepare_unit`; its rejections are
+    // placeholders of the root class (ADR 0022 §7.3).
+    for (index, diag) in root_rejected {
+        root_stubs[index] = Some(diag.code);
+        root_diags.push((index, diag));
+    }
     for diag in emitted.diags {
         root_diags.push((diag.method_index().unwrap_or(usize::MAX), diag));
     }
@@ -580,12 +651,16 @@ fn drive_output_unit(
         } = ir;
         let MethodOutcome {
             bodies: _,
-            stubs,
+            mut stubs,
             stats,
             irs: _,
-            collected,
+            mut collected,
             passes,
         } = outcome;
+        for (index, diag) in rejected.remove(&class.this_class).unwrap_or_default() {
+            stubs[index] = Some(diag.code);
+            collected.push((index, diag));
+        }
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
         let report = drive::build_report(&class, &stats, &stubs, passes);
@@ -930,7 +1005,7 @@ fn count(value: usize) -> u32 {
 
 fn load_class(
     unit: &mut InputUnit,
-    plan: &roots::UnitPlan,
+    plan: &roots::BatchPlan,
     class: &ClassRef,
 ) -> Result<ClassFile, DiagError> {
     let Some(location) = plan.locations.get(class) else {
@@ -983,7 +1058,7 @@ fn entry_diags(diags: &[input::InputDiag]) -> Vec<String> {
 /// The same diagnostics as data, with their entry subject kept, so they merge
 /// into the class's rendered lines (`MisplacedClass` is a warn on a written
 /// class and never changes the exit code).
-fn entry_diag_errors(plan: &roots::UnitPlan, class: &ClassRef) -> Vec<DiagError> {
+fn entry_diag_errors(plan: &roots::BatchPlan, class: &ClassRef) -> Vec<DiagError> {
     plan.entry_diags
         .get(class)
         .map(|diags| {
