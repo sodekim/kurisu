@@ -18,6 +18,7 @@ const UNITS: &[(&str, u32)] = &[
     ("FoldMember", 0),
     ("InsertionLca", 0),
     ("AnonMemberBase", 0),
+    ("AnonLocalBase", 2),
     ("LambdaPromote", 2),
     ("LocalInLambda", 1),
     ("CaptureUnused", 2),
@@ -354,6 +355,50 @@ fn an_anonymous_class_of_a_member_base_drops_the_enclosing_instance() {
     let host = fs::read_to_string(out.join("demo/AnonMemberBase.java")).expect("host source");
     assert!(host.contains("Inner(4) {"), "{host}");
     assert!(!host.contains("Inner(this, 4)"), "{host}");
+}
+
+/// B6: a local base class is written as its own same-package top-level class,
+/// so the anonymous class that extends it is promoted with it instead of
+/// inlining `new Base(this, k) { ... }`, which javac 8 rejects with a `this$0`
+/// clash against the base class' own capture field.
+#[test]
+fn an_anonymous_class_of_a_local_base_is_promoted_with_it() {
+    let work = work_dir("anon-local-base");
+    let classes = compile_sources(&work, &fixture_dir("AnonLocalBase").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    let anon = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/AnonLocalBase$1")
+        .expect("the anonymous class is a candidate");
+    assert_eq!(anon.verdict, UnitVerdict::Output);
+    assert!(
+        anon.degraded.contains(&DiagCode::AnonymousShapeDiverged),
+        "{:?}",
+        anon.degraded
+    );
+    let base = fs::read_to_string(out.join("demo/AnonLocalBase$1Base.java"))
+        .expect("the local base is standalone");
+    assert!(base.contains("this$0"), "{base}");
+    assert!(base.contains("val$k"), "{base}");
+    let promoted = fs::read_to_string(out.join("demo/AnonLocalBase$1.java"))
+        .expect("the anonymous class is standalone too");
+    assert!(
+        promoted.contains("extends demo.AnonLocalBase$1Base"),
+        "{promoted}"
+    );
+    assert!(promoted.contains("super.seed()"), "{promoted}");
+    let host = fs::read_to_string(out.join("demo/AnonLocalBase.java")).expect("host source");
+    assert!(
+        host.contains("new demo.AnonLocalBase$1(this, k)"),
+        "the host instantiates the promoted anonymous class by name:\n{host}"
+    );
+    assert!(
+        !host.contains("new demo.AnonLocalBase$1Base(this, k) {"),
+        "no anonymous class extends an inlined local base:\n{host}"
+    );
 }
 
 /// B4: a lambda body promotes the whole `extends` chain, so the subclass is a

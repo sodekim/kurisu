@@ -98,9 +98,7 @@ pub(crate) fn apply(
     // see an inlined local name (ADR 0015 §7 transitive promotion).
     let anonymous_hosts: BTreeSet<String> = ordered
         .iter()
-        .filter(|(_, _, candidate)| {
-            self_entry(&candidate.class).is_none_or(|entry| entry.inner_name.is_none())
-        })
+        .filter(|(_, _, candidate)| is_anonymous(&candidate.class))
         .map(|(_, name, _)| name.clone())
         .collect();
     let mut forced: BTreeMap<String, DiagCode> = BTreeMap::new();
@@ -129,6 +127,18 @@ pub(crate) fn apply(
                     .entry(name.clone())
                     .or_insert(DiagCode::AnonymousShapeDiverged);
             }
+        }
+        // ADR 0015 §7: a local/anonymous base class is written as its own
+        // same-package top-level class, and the host source cannot name that
+        // class as the supertype of an anonymous class. The whole chain is
+        // promoted together (the loop below pulls the base in through
+        // `decl_uses_class`).
+        if is_anonymous(&candidate.class)
+            && anonymous_base(&candidate.class).is_some_and(|base| is_local_like(&base))
+        {
+            forced
+                .entry(name.clone())
+                .or_insert(DiagCode::AnonymousShapeDiverged);
         }
     }
     loop {
@@ -552,6 +562,13 @@ fn decl_uses_class(decl: &ClassDecl, target: &ClassRef) -> bool {
 }
 
 fn anonymous_shape(class: &ClassFile, name: &ClassRef, call_sites: &[Vec<Expr>]) -> bool {
+    // A local/anonymous base is a same-package top-level class of its own, so
+    // the host body can never spell `new Base(args) { ... }` with it: the
+    // class keeps its single constructor (and its capture fields) instead
+    // (ADR 0015 §7). This is the same tier as multiple use points.
+    if anonymous_base(class).is_some_and(|base| is_local_like(&base)) {
+        return false;
+    }
     let ctors = class
         .methods
         .iter()
@@ -644,6 +661,12 @@ fn self_entry(class: &ClassFile) -> Option<&crate::model::InnerClassEntry> {
         .inner_classes
         .iter()
         .find(|entry| entry.inner == class.this_class)
+}
+
+/// ADR 0015 §3: an anonymous class has a self entry whose `inner_name` is 0;
+/// a local class keeps its source name there.
+fn is_anonymous(class: &ClassFile) -> bool {
+    self_entry(class).is_none_or(|entry| entry.inner_name.is_none())
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -1579,19 +1602,26 @@ fn insert_prelude_stmt(stmt: &mut Stmt, target: &ClassRef, mut prelude: Stmt) ->
     insert_at_lca(stmt, target, &mut prelude)
 }
 
-fn anonymous_parts(class: &ClassFile, body: &Body) -> Option<(ClassRef, Vec<Expr>, Option<Body>)> {
-    let base = if class.interfaces.len() == 1
+/// ADR 0015 §6: the base type is the unique direct superclass or the unique
+/// implemented interface. More than one interface, or a superclass plus an
+/// interface, is a base-class ambiguity and has no anonymous source shape.
+fn anonymous_base(class: &ClassFile) -> Option<ClassRef> {
+    if class.interfaces.len() == 1
         && class
             .super_class
             .as_ref()
             .is_none_or(|super_| super_.as_str() == "java/lang/Object")
     {
-        class.interfaces[0].clone()
+        Some(class.interfaces[0].clone())
     } else if class.interfaces.is_empty() {
-        class.super_class.clone()?
+        class.super_class.clone()
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn anonymous_parts(class: &ClassFile, body: &Body) -> Option<(ClassRef, Vec<Expr>, Option<Body>)> {
+    let base = anonymous_base(class)?;
     let Stmt::Seq(stmts) = &body.root else {
         return None;
     };
