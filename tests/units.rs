@@ -17,6 +17,7 @@ const UNITS: &[(&str, u32)] = &[
     ("FoldAnon", 0),
     ("FoldMember", 0),
     ("InsertionLca", 0),
+    ("InsertionSlots", 0),
     ("AnonMemberBase", 0),
     ("AnonLocalBase", 2),
     ("LambdaPromote", 2),
@@ -219,6 +220,70 @@ fn behavior(java: &Path, classpath: &Path, main: &str) -> String {
     support::run_java(java, classpath, main)
 }
 
+/// B7's fixture: one host whose four methods each use a local class in one of
+/// the expression slots that run before the statement body. Every slot test
+/// compiles and decompiles it in its own work dir, so the cases stay independent
+/// under the parallel harness.
+struct InsertionSlots {
+    work: PathBuf,
+    classes: PathBuf,
+    out: PathBuf,
+    host: String,
+    degraded: u32,
+}
+
+fn insertion_slots(work_name: &str) -> InsertionSlots {
+    let work = work_dir(work_name);
+    let classes = compile_sources(&work, &fixture_dir("InsertionSlots").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/InsertionSlots.java")).expect("host source");
+    InsertionSlots {
+        work,
+        classes,
+        out,
+        host,
+        degraded: batch.summary.degraded,
+    }
+}
+
+impl InsertionSlots {
+    /// ADR 0015 §8 tier 0: this fixture has a clean inline shape for every class.
+    fn assert_clean(&self) {
+        assert_eq!(self.degraded, 0, "every slot must inline cleanly");
+    }
+
+    /// A declaration the header expression reads must come first; the output must
+    /// also compile with `javac 8` and behave like the input (ADR 0019 §5).
+    fn assert_declared_before(&self, declaration: &str, first_use: &str) {
+        let decl = self
+            .host
+            .find(declaration)
+            .unwrap_or_else(|| panic!("{declaration} must be inlined:\n{}", self.host));
+        let use_at = self
+            .host
+            .find(first_use)
+            .unwrap_or_else(|| panic!("{first_use} must be emitted:\n{}", self.host));
+        assert!(
+            decl < use_at,
+            "{declaration} must be declared before `{first_use}`:\n{}",
+            self.host
+        );
+    }
+
+    fn assert_round_trip(&self) {
+        let java = support::java8();
+        let recompiled = recompile(&self.work, &self.out);
+        assert_recompile_contract(&self.out, &recompiled);
+        let expected = behavior(&java, &self.classes, "demo.InsertionSlots");
+        let actual = behavior(&java, &recompiled, "demo.InsertionSlots");
+        assert_eq!(actual, expected, "the recompiled tree must behave the same");
+    }
+}
+
 #[test]
 fn every_unit_passes_the_whole_tree_gate() {
     let java = support::java8();
@@ -341,6 +406,74 @@ fn a_local_class_is_declared_in_the_lowest_common_block() {
         guard < try_block,
         "Guard must be declared before the try:\n{host}"
     );
+}
+
+/// B7: a local class used only in a `for` initializer is still used. Before the
+/// fix the header slot was invisible to the reference walk, the class looked
+/// unused and came out as a standalone top-level class (degraded) instead of an
+/// inline declaration.
+#[test]
+fn a_local_class_used_only_by_a_for_header_still_inlines() {
+    let fixture = insertion_slots("insertion-for-header-only");
+    fixture.assert_clean();
+    fixture.assert_declared_before("class Tally", "new Tally().value()");
+    fixture.assert_round_trip();
+}
+
+/// B7: a `for` initializer evaluates before the loop body, so a declaration in
+/// the body does not cover it — `for (int i = new Probe().value(); ...)` read a
+/// class the body declared after it, and javac 8 rejected the output with
+/// `cannot find symbol: class Probe`.
+#[test]
+fn a_local_class_in_a_for_initializer_is_declared_before_the_for() {
+    let fixture = insertion_slots("insertion-for-init");
+    fixture.assert_declared_before("class Probe", "for (int i = new Probe(");
+    fixture.assert_round_trip();
+}
+
+/// B7: the updater runs after every body pass but before the body declares
+/// anything on the first iteration, so it needs the same treatment as the
+/// initializer.
+#[test]
+fn a_local_class_in_a_for_updater_is_declared_before_the_for() {
+    let fixture = insertion_slots("insertion-for-update");
+    fixture.assert_declared_before("class Stepper", "for (int i = 0;");
+    fixture.assert_round_trip();
+}
+
+/// B7: a try-with-resources initializer evaluates before the try body, so the
+/// declaration belongs before the `try`, never inside the body that runs after
+/// it.
+#[test]
+fn a_local_class_in_a_resource_initializer_is_declared_before_the_try() {
+    let fixture = insertion_slots("insertion-try-resource");
+    fixture.assert_declared_before("class Reserve", "try (Reserve resource = new Reserve())");
+    fixture.assert_round_trip();
+}
+
+/// B7, anonymous side: an anonymous class constructed in a `for` initializer
+/// had no call site at all while the header slot was invisible, so it was
+/// written standalone instead of inlined.
+#[test]
+fn an_anonymous_class_in_a_for_header_still_inlines() {
+    let work = work_dir("anon-for-header");
+    let classes = compile_sources(&work, &fixture_dir("AnonHeader").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
+    let host = fs::read_to_string(out.join("demo/AnonHeader.java")).expect("host source");
+    assert!(host.contains("Base() {"), "{host}");
+    assert!(
+        !host.contains("$1"),
+        "no standalone anonymous class:\n{host}"
+    );
+    let java = support::java8();
+    let recompiled = recompile(&work, &out);
+    let expected = behavior(&java, &classes, "demo.AnonHeader");
+    let actual = behavior(&java, &recompiled, "demo.AnonHeader");
+    assert_eq!(actual, expected, "the recompiled tree must behave the same");
 }
 
 /// B3: the enclosing instance of a non-static member base class is implicit in
