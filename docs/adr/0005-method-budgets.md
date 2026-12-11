@@ -73,6 +73,8 @@ monitor 不需要单独 guard：裸 `MonitorEnter`/`MonitorExit` 在 emit 层本
 - 超限次数进基线：每个阈值的触发次数从 `StructureStats.reasons` 落进 `corpus/baseline.toml`，ratchet 是「计数必须相等或更低」。同一 commit + 同一语料 + 纯计数预算 = 逐方法结果相同，所以这条比 `#7` 的 D+S 0.5pp 更严也更简单；两者不冲突，分别管预算分布与回退率。
 - v0.1 不做 per-method 内存插桩（Rust 稳定版没有便宜的 per-method 分配计数），内存上界靠 4096 块 × 64KB 方法体这条结构上界。
 
+> **v0.2 修订（[ADR 0026](./0026-t2-unit-baseline-ratchet.md) §3/§7）**：T2 改为单元级输入后，`reasons` 是报告项（分母随写出面增长，逐码计数不再执行本节「计数必须相等或更低」的门），看门狗从 per-class 120s 改为按单元，`[timing]` 只留 `total_ms` 与 `peak_rss_kb`。
+
 ## 考虑过的选项
 
 - **墙钟 deadline 或墙钟兜底**：被拒。ddc 的教训是 worker 竞争下同一输入会输出翻转；kurisu 的 golden 与基线都需要逐字节可比。
