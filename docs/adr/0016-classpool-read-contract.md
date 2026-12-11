@@ -207,6 +207,8 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - 内存上界：`meta_cache_capacity × 单类元数据 + code_cache_capacity × 单方法 CodeView + 当前输出单元的完整 classfile`；不再随整包输入线性增长。
 - 时间：每个输出单元的 pool 工作被 2048/256 与 256 节点上限约束；时间仍只报告不设门。
 - 诊断：6 个新码进 T2 `diag_codes` 直方图；`[pool]` 段记录加载/查询/节点/命中/淘汰分布；ratchet 只对 6 码计数（不得增加）。
+
+  > **v0.2 修订（[ADR 0026](./0026-t2-unit-baseline-ratchet.md) §3/§4）**：T2 改为单元级输入后，`diag_codes` 是报告项，`[pool]` 分布段不设；6 码仍逐次计数，但门只压在 `failed`、占位率与 D+S 率上，因为写出面会随修复合法增长。
 - 风险：4096/8/2048/256/16 MiB 是起点，T2 若出现真实降级再调常数（普通提交，不改 ADR）。
 - GLOSSARY 新增 **类池**、**外部类**、**继承遍历**；修订 **Ctx** 与 **预算**。
 - map #41 的「大 jar 内存与吞吐」雾解除；「输出目录覆盖/冲突」仍是雾。
