@@ -28,7 +28,7 @@
 2. `cargo run` 读 classfile、内联、写出 `work/gen/fixtures/*.java`，报告存 `work/report.txt`；
 3. 断言 15 个宿主、16 个嵌套类全部内联；生成源里没有 `val$` / `this$` / `$<数字>` 残留（唯一例外见下）；
 4. 用 javac 8 编译生成源，再分别跑原类和生成类的 `fixtures.Run`，逐行 diff；
-5. 跑 5 个边界探针（lambda / enum / private access / this(...) / nested host），每个都必须退出 4 并给出预期诊断；
+5. 跑 6 个边界探针（lambda / enum / private access / this(...) / nested host / unusedinit），每个都必须退出 4 并给出预期诊断；
 6. 跑快照语义探针：`final int x = next()` 折叠后只求值一次，而把 `next()` 搬进类体会按 `run()` 次数求值；
 7. 编译 `probes/fail`，断言 javac 8 拒绝“宿主局部被重新赋值”的内联形态（effectively final 门）。
 
@@ -83,7 +83,7 @@
 | 生成源被 javac 8 编译 | 15/15 通过 |
 | 原类 vs 生成类运行 trace | **16 行完全一致**，`calls=1`（快照局部只求值一次） |
 | `val$` / `this$` / `$<数字>` 残留 | 除 `LocalUnusedCapture` 的保留字段外为 0 |
-| 5 个边界探针 | 全部按预期退出 4 并给出诊断 |
+| 6 个边界探针 | 全部按预期退出 4 并给出诊断 |
 
 关键生成片段：
 
