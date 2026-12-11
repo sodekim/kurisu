@@ -132,7 +132,7 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 | 查询/变换 | `Absent` / `Failed` / `Unavailable` 时 |
 | --- | --- |
 | `class_flags` / `field` / `method` / `ctor` / `super_class` / `interfaces` | `None` / 空；不猜成员，不打印 `@Override` |
-| 类型层次判断（cast、公共祖先） | 未知 → 保守输出；不因未知插入或删除 cast（#50 定细则） |
+| 类型层次判断（cast、公共祖先） | 未知 → 保持 v0.1 形状；细则见 [ADR 0023](./0023-inheritance-type-boundary.md) §3–§5 |
 | `@Override` | 不打印，不诊断（研究 #42 §5.4 三家一致） |
 | `enclosing` / `is_nested` | `None` / `false`；嵌套名回退到 `$` 启发式与输入类自身的 `InnerClasses`（emit 现有规则） |
 | `$SwitchMap` / `access$` 需要兄弟类 code | 不还原；方法级 error（码归 #48），绝不输出 `1.$SwitchMap$...` 或调用重编译后不存在的 `access$` |
@@ -176,7 +176,7 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 
 - 消费 ADR 0014 §6 的来源顺序与惰性；本文不重开 `-cp` 语法、条目校验、单类输入行为。
 - 复用 ADR 0005 的预算形态（纯计数、`Budget::default()`）与「一个阈值一个码」；本文新增的是**输出单元级**的 pool 预算，不改变方法级预算，也不新增 CLI 开关。
-- #48 的 `access$`/`$SwitchMap` 规则以本文的 `method_code` 与四态为输入；#49 的批量失败/退出码以本文的 `PoolReport` 与 6 码为输入；#50 的继承信息用法以本文的 `HierarchyWalker` 为输入。
+- #48 的 `access$`/`$SwitchMap` 规则以本文的 `method_code` 与四态为输入；#49 的批量失败/退出码以本文的 `PoolReport` 与 6 码为输入；#50 的继承信息用法以本文的 `HierarchyWalker` 为输入，细则见 [ADR 0023](./0023-inheritance-type-boundary.md)。
 - 研究 #42 建议的「JDK 缺失时内置最小元数据」被拒：没有 `-cp` 时的缺失是预期状态，内置元数据会制造两套真相；`Object` 的语法特判已经足够。
 - 研究 #42 的「每 N 类清空缓存」被 LRU 取代：LRU 对输出中立，不需要按类数重建。
 
