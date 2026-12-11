@@ -1,5 +1,5 @@
 //! Unit fixtures: materialization, packaging and tree walking, shared by the
-//! T1 unit golden harness (ADR 0024) and, later, the T0 cross-classfile matrix
+//! T1 unit golden harness (ADR 0024) and the T0 cross-classfile matrix
 //! (ADR 0027).
 //!
 //! A **unit fixture** lives in `tests/fixtures/units/<Unit>/`:
@@ -78,6 +78,73 @@ struct UnitToml {
     extra_entries: Vec<String>,
 }
 
+/// One `[unit.mutate]` block: the deterministic edits a **unit case** applies to
+/// its materialized container (ADR 0027 §4). The fixture never describes them,
+/// and every pathological sample is derived from the javac 8 output — no
+/// `.class` is checked in.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mutation {
+    /// Drop entries by unit-relative path (`p/A.class`).
+    #[serde(default)]
+    pub omit: Vec<String>,
+    /// Materialize a container with no entry at all (the empty unit).
+    #[serde(default)]
+    pub omit_all: bool,
+    /// Copy an entry, so two entries claim the same `this_class`.
+    #[serde(default)]
+    pub duplicate: Vec<EntryMove>,
+    /// Rename an entry without touching its bytes (misplaced, multi-release,
+    /// renamed to `module-info`/`package-info`).
+    #[serde(default)]
+    pub relocate: Vec<EntryMove>,
+    /// Rewrite the major version at classfile offset 6..8.
+    #[serde(default)]
+    pub patch_major: Vec<PatchMajor>,
+    /// Cut a fixed number of bytes off an entry's tail.
+    #[serde(default)]
+    pub truncate: Vec<Truncate>,
+    /// `via = "jar"` only: break the archive's central directory.
+    #[serde(default)]
+    pub corrupt_zip: bool,
+}
+
+impl Mutation {
+    pub fn is_empty(&self) -> bool {
+        self.omit.is_empty()
+            && !self.omit_all
+            && self.duplicate.is_empty()
+            && self.relocate.is_empty()
+            && self.patch_major.is_empty()
+            && self.truncate.is_empty()
+            && !self.corrupt_zip
+    }
+}
+
+/// `duplicate` / `relocate`: one entry path to another.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryMove {
+    pub from: String,
+    pub to: String,
+}
+
+/// `patch_major`: one entry and the major version it claims.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchMajor {
+    pub entry: String,
+    pub major: u16,
+}
+
+/// `truncate`: one entry and how many bytes to drop from its tail.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Truncate {
+    pub entry: String,
+    pub bytes: usize,
+}
+
 /// One materialized unit fixture.
 pub struct Unit {
     pub name: String,
@@ -93,6 +160,11 @@ pub struct Unit {
     pub variants: Vec<(Variant, PathBuf)>,
     /// Non-class entries copied into `classes` (and thus every jar).
     pub extra_entries: Vec<String>,
+    /// The compiled `src` tree *before* a unit case's mutations (ADR 0027 §4).
+    /// The behaviour baseline always comes from javac's own output: a relocated
+    /// entry is the same class, only its path lies, and the JVM cannot load it
+    /// by name from a container whose entry paths are wrong.
+    pub pristine: Option<PathBuf>,
 }
 
 impl Unit {
@@ -190,7 +262,163 @@ pub fn materialize(name: &str, work: &Path) -> Unit {
         classpath,
         variants: inputs,
         extra_entries: config.extra_entries,
+        pristine: None,
     }
+}
+
+/// Materialize one fixture and apply a unit case's mutations to the container of
+/// `variant` (ADR 0027 §4). The order is fixed: `omit`/`omit_all` → `duplicate`
+/// → `relocate` → `patch_major` → `truncate` → `corrupt_zip`.
+///
+/// The edits are applied to the compiled `classes` tree first and, for a jar
+/// variant, the jar is packed from the edited tree and then corrupted if asked:
+/// a jar is only ever a container of javac's bytes.
+pub fn materialize_mutated(name: &str, work: &Path, variant: Variant, mutation: &Mutation) -> Unit {
+    let unit = materialize(name, work);
+    if mutation.is_empty() {
+        return unit;
+    }
+    let mut unit = unit;
+    let pristine = work.join("pristine");
+    let _ = fs::remove_dir_all(&pristine);
+    copy_tree(&unit.classes, &pristine);
+    unit.pristine = Some(pristine);
+    let target = unit.input(variant).to_path_buf();
+    assert!(
+        !(mutation.omit_all && !mutation.omit.is_empty()),
+        "{name}: omit_all already leaves no entry to omit"
+    );
+    edit_tree(name, &unit.classes, mutation);
+    match variant {
+        Variant::Dir => assert!(
+            !mutation.corrupt_zip,
+            "{name}: corrupt_zip needs via = \"jar\""
+        ),
+        Variant::Jar | Variant::JarReverse => {
+            let reverse = variant == Variant::JarReverse;
+            assert!(
+                !mutation.corrupt_zip || !mutation.omit_all,
+                "{name}: a corrupt jar still needs a central directory"
+            );
+            pack_tree(name, &unit.classes, &target, reverse, false);
+            if mutation.corrupt_zip {
+                corrupt_zip(name, &target);
+            }
+        }
+    }
+    unit
+}
+
+fn entry_path(name: &str, classes: &Path, entry: &str) -> PathBuf {
+    let path = classes.join(entry);
+    assert!(
+        path.is_file(),
+        "{name}: entry {entry} must exist in the unit"
+    );
+    path
+}
+
+/// The dir-level half of [`materialize_mutated`], in the fixed order.
+fn edit_tree(name: &str, classes: &Path, mutation: &Mutation) {
+    if mutation.omit_all {
+        let _ = fs::remove_dir_all(classes);
+        fs::create_dir_all(classes).unwrap_or_else(|error| {
+            panic!("{name}: cannot recreate {}: {error}", classes.display())
+        });
+    }
+    for entry in &mutation.omit {
+        let path = entry_path(name, classes, entry);
+        fs::remove_file(&path)
+            .unwrap_or_else(|error| panic!("{name}: cannot remove {}: {error}", path.display()));
+    }
+    for move_ in &mutation.duplicate {
+        let source = entry_path(name, classes, &move_.from);
+        let destination = classes.join(&move_.to);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).unwrap_or_else(|error| {
+                panic!("{name}: cannot create {}: {error}", parent.display())
+            });
+        }
+        fs::copy(&source, &destination).unwrap_or_else(|error| {
+            panic!(
+                "{name}: cannot copy {} to {}: {error}",
+                source.display(),
+                destination.display()
+            )
+        });
+    }
+    for move_ in &mutation.relocate {
+        let source = entry_path(name, classes, &move_.from);
+        let destination = classes.join(&move_.to);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).unwrap_or_else(|error| {
+                panic!("{name}: cannot create {}: {error}", parent.display())
+            });
+        }
+        fs::rename(&source, &destination).unwrap_or_else(|error| {
+            panic!(
+                "{name}: cannot move {} to {}: {error}",
+                source.display(),
+                destination.display()
+            )
+        });
+    }
+    for patch in &mutation.patch_major {
+        let path = entry_path(name, classes, &patch.entry);
+        let mut bytes = fs::read(&path)
+            .unwrap_or_else(|error| panic!("{name}: cannot read {}: {error}", path.display()));
+        assert_eq!(
+            &bytes[..4],
+            [0xCA, 0xFE, 0xBA, 0xBE],
+            "{name}: {} is not a class file",
+            path.display()
+        );
+        bytes[6..8].copy_from_slice(&patch.major.to_be_bytes());
+        fs::write(&path, bytes)
+            .unwrap_or_else(|error| panic!("{name}: cannot write {}: {error}", path.display()));
+    }
+    for truncate in &mutation.truncate {
+        let path = entry_path(name, classes, &truncate.entry);
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|error| panic!("{name}: cannot read {}: {error}", path.display()));
+        assert!(
+            bytes.len() > truncate.bytes,
+            "{name}: {truncate:?} cuts more bytes than the entry holds",
+        );
+        let keep = bytes.len() - truncate.bytes;
+        fs::write(&path, &bytes[..keep])
+            .unwrap_or_else(|error| panic!("{name}: cannot write {}: {error}", path.display()));
+    }
+}
+
+/// Break the central directory while keeping the trailing EOCD: the sniffer still
+/// classifies the file as a jar, and the archive reader has to report the damage
+/// as the unit-level failure (ADR 0014 §2, ADR 0027 §4).
+fn corrupt_zip(name: &str, path: &Path) {
+    let mut bytes = fs::read(path)
+        .unwrap_or_else(|error| panic!("{name}: cannot read {}: {error}", path.display()));
+    let eocd = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .unwrap_or_else(|| panic!("{name}: {} has no EOCD record", path.display()));
+    assert!(
+        eocd + 22 <= bytes.len(),
+        "{name}: {} has a truncated EOCD record",
+        path.display()
+    );
+    let central = u32::from_le_bytes(
+        bytes[eocd + 16..eocd + 20]
+            .try_into()
+            .expect("central directory offset"),
+    ) as usize;
+    assert!(
+        central + 4 <= bytes.len() && &bytes[central..central + 4] == b"PK\x01\x02",
+        "{name}: {} has no central directory to damage",
+        path.display()
+    );
+    bytes[central..central + 4].copy_from_slice(b"XXXX");
+    fs::write(path, bytes)
+        .unwrap_or_else(|error| panic!("{name}: cannot write {}: {error}", path.display()));
 }
 
 fn resolve_variants(name: &str, config: &UnitToml) -> Vec<Variant> {
@@ -487,21 +715,29 @@ pub fn pack_jar(
     file_name: &str,
     reverse: bool,
 ) -> PathBuf {
+    let path = work.join(file_name);
+    pack_tree(name, classes, &path, reverse, true);
+    path
+}
+
+/// Pack `classes` into `path`. `require_nonempty` is what a fixture wants (an
+/// empty jar would hide a broken fixture); a mutation may legitimately leave the
+/// container empty, and then it is still written as a valid empty archive.
+fn pack_tree(name: &str, classes: &Path, path: &Path, reverse: bool, require_nonempty: bool) {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for (relative, bytes) in read_tree(classes) {
         entries.push((relative, bytes));
     }
     assert!(
-        !entries.is_empty(),
-        "{name}: no entry to pack into {file_name}"
+        !require_nonempty || !entries.is_empty(),
+        "{name}: no entry to pack into {}",
+        path.display()
     );
     if reverse {
         entries.reverse();
     }
-    let path = work.join(file_name);
-    write_zip(&path, &entries)
+    write_zip(path, &entries)
         .unwrap_or_else(|error| panic!("{name}: cannot write {}: {error}", path.display()));
-    path
 }
 
 fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) -> std::io::Result<()> {

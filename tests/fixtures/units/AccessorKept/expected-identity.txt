@@ -1,0 +1,7 @@
+N|demo.AccessorKept$1Reader
+R|top=true
+R|anonymous=false
+R|local=false
+R|simple=AccessorKept$1Reader
+R|outer=true
+R|outerSynthetic=false
