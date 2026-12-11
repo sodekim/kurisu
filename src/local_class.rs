@@ -1805,11 +1805,20 @@ fn lowest_common_block<'a>(stmt: &'a mut Stmt, target: &ClassRef) -> Option<&'a 
             lowest_common_block(default.as_mut()?, target)
         }
         Stmt::Try {
+            resources,
             body,
             catches,
             finally_,
-            ..
         } => {
+            // ADR 0015 §4: a resource initializer runs before the try body, so a
+            // declaration inside the body does not cover it; the caller places
+            // the declaration before the whole `try`.
+            if resources
+                .iter()
+                .any(|resource| count_refs_expr(&resource.init, target) > 0)
+            {
+                return None;
+            }
             let regions = usize::from(count_refs_stmt(body, target) > 0)
                 + catches
                     .iter()
@@ -1846,7 +1855,23 @@ fn lowest_common_block<'a>(stmt: &'a mut Stmt, target: &ClassRef) -> Option<&'a 
             }
             lowest_common_block(body, target)
         }
-        Stmt::For { cond, body, .. } => {
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            // ADR 0015 §4: the initializer and the updater are expression slots
+            // of the header, evaluated before the body's first statement (and,
+            // for the updater, between body passes). A declaration inside the
+            // body cannot dominate them, so the caller inserts before the `for`.
+            if init
+                .iter()
+                .chain(update.iter())
+                .any(|stmt| count_refs_stmt(stmt, target) > 0)
+            {
+                return None;
+            }
             if cond
                 .as_ref()
                 .is_some_and(|cond| count_refs_expr(cond, target) > 0)
@@ -1958,10 +1983,19 @@ fn stmt_children(stmt: &Stmt) -> Vec<&Stmt> {
         }
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
-        | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
         | Stmt::Labeled { body, .. }
         | Stmt::Synchronized { body, .. } => children.push(body),
+        // ADR 0015 §4: `init`/`update` are statements of the header. They are
+        // children (they carry their own expressions), and a walk that skips
+        // them misses a local class used only there.
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            children.extend(init.iter());
+            children.extend(update.iter());
+            children.push(body);
+        }
         Stmt::Try {
             body,
             catches,
@@ -1999,10 +2033,16 @@ fn stmt_children_mut(stmt: &mut Stmt) -> Vec<&mut Stmt> {
         }
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
-        | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
         | Stmt::Labeled { body, .. }
         | Stmt::Synchronized { body, .. } => children.push(body.as_mut()),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            children.extend(init.iter_mut());
+            children.extend(update.iter_mut());
+            children.push(body.as_mut());
+        }
         Stmt::Try {
             body,
             catches,
