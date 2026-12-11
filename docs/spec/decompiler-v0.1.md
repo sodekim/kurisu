@@ -2,6 +2,8 @@
 
 状态：定稿（wayfinder 票 [#13](https://github.com/sodekim/kurisu/issues/13) 的产出）。
 适用：v0.1 的 M0–M5 实现与验收。
+
+> v0.2 的规格见 [`kurisu-v0.2.md`](./kurisu-v0.2.md)。本文件描述的单类行为在 v0.2 保持不变，兼容边界（含唯一例外）见 v0.2 规格附录 D。
 规范源：本文件补 ADR 与 `CONTRACT.md` 没有定的施工面（公开 API、CLI、依赖、里程碑、schema）；IR 形状、算法取舍与预算数字以 ADR 和两份契约为准，本文件不复制它们的推理与常数。
 
 > 这份文件是**施工入口**，不是成品实现。终态是“照图能施工”，实现本身另起 effort。

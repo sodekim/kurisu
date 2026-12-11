@@ -105,6 +105,8 @@ v0.1 的输入是「恰好一个 classfile 路径」：`src/main.rs` 直接 `fs:
 
 原则一句话：**单元级 = 「这份输入根本不是我们理解的那个东西」；逐类 = 「输入是我们理解的东西，但其中某些类不可处理」**。这样「一个坏 class 不毁整批」得到保证（对照 Vineflower 扫描期整批崩），而「给错路径 / 给错文件类型」仍然立刻失败、不留半套输出。
 
+> **v0.2 修订（[ADR 0015](./0015-output-unit-local-anon.md) §9、[ADR 0027](./0027-t0-cross-classfile-fixtures.md) §6）**：上一段对内层类宿主缺席的码按内层类种类细分——**成员嵌套类**记 `MissingHost`，**局部/匿名类**记 `LocalClassUnhosted`。两者的跳过语义、不写文件、不合成壳的规则与退出码（批次 6、单类 5）不变。
+
 ## 后果
 
 - 落点：新增输入模型模块（单元构建、`ClassSource` 抽象两件），`src/main.rs` 的 CLI 面接 `-cp` 与目录/jar 判定，`src/drive.rs` 的入口保留 `decompile_with(&bytes, …)` 作为单类路径（v0.1 语义不变），批量路径在单元之上逐类调用它。

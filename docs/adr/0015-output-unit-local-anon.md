@@ -128,6 +128,8 @@
 | 5 类级失败 | 宿主缺席/跨包/宿主单元失败/独立形态非法/枚举常量体宿主 | 无输出 | `LocalClassUnhosted` / `StandaloneIllegal` / `EnumConstantHostUnsupported`（error） | 是 | 5 单类 / 6 批次 |
 | 6 批次宿主缺席 | 成员类宿主不在批次输入里（单类输入除外） | 无输出 | `MissingHost`（error） | 是 | 6 |
 
+> **v0.2 修订（[ADR 0021](./0021-enum-constant-body.md) §8）**：档 5 不再有「枚举常量体宿主」这个触发面——§9 的 `EnumConstantHostUnsupported` 已删除，改由 `EnumConstantBodyUnsupported` / `EnumConstantBodyUnhosted` 承担（ADR 0021 §6）；带常量体的 enum 由 ADR 0021 提升为 `enum` 语法，不进本表。档 5 剩下的触发面是「宿主缺席/跨包/宿主单元失败/独立形态非法」，码为 `LocalClassUnhosted` / `StandaloneIllegal`。
+
 - 独立回退类本身仍按本表递归：它的方法里的局部/匿名类可以内联，也可以再回退。
 - 档 2 的退出码 4 来自宿主方法占位；如果宿主方法本来就被丢弃（synthetic/access$ 等）而没有占位，独立类是死代码，退出 0。
 - `CaptureDiverged` 只表示源码形状保留合成成员，不表示失败；`LocalAnonEscaped`/`AnonymousShapeDiverged`/`LocalClassInLambda` 同理。
