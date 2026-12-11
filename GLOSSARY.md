@@ -171,8 +171,12 @@ _Avoid_: lambda 内类、闭包宿主
 _Avoid_: 展开、折叠
 
 **独立回退类 (Standalone Fallback Class)**:
-无法**局部类内联**时，用原二进制名写成的同包顶层类；保留合成捕获成员与访问器调用，是**降级**形态，不是类级失败。
+无法**局部类内联**时，用原二进制名写成的同包顶层类；保留合成捕获成员与访问器调用，是**降级**形态，不是类级失败。名字由原二进制名决定，在**整树重编译**下与 javac 的生成名协作。
 _Avoid_: 独立类、顶层回退
+
+**身份偏差 (Identity Divergence)**:
+重编译后类的二进制身份与原始 classfile 的差异：匿名/局部身份、`EnclosingMethod`、`getSimpleName`、生成名编号与合成标志；**独立回退类**下这是已知后果，行为一致时允许存在。
+_Avoid_: 身份漂移、反射差异
 
 **捕获折叠 (Capture Folding)**:
 把构造器首段 `final + synthetic` 字段赋值与各调用点实参配对，删字段/参数并把读替换成宿主表达式；不可安全重复求值时保留快照成员。
@@ -238,6 +242,10 @@ _Avoid_: 统计报表、summary.txt
 批次处理中某个输出文件或包目录创建/写入失败；逐文件隔离，记 `WriteFailed`，最终退出 7，不回滚已写文件。
 _Avoid_: IO 错误、输出错误
 
+**目标路径冲突 (Target Path Conflict)**:
+同一 run 内两个**输出单元**经目标文件系统归一后落到同一路径（大小写不敏感或 Unicode 归一）；后者算**写失败**、不覆盖先写者（[ADR 0019](docs/adr/0019-recompile-contract.md)）。
+_Avoid_: 文件名冲突、覆盖
+
 
 ### 输出契约
 
@@ -268,6 +276,14 @@ _Avoid_: 符号表、import 列表
 **可重编译**:
 输出必须能被 javac 8 接受；这是硬门槛，不是「看起来像 Java」。
 _Avoid_: 可解析、语法正确
+
+**整树重编译 (Whole-tree Recompile)**:
+把一次运行写出的全部 `.java` 交给同一次 `javac` 调用、输出到全新 class 目录的重编译方式；按文件或按 root 的增量重编译不在支持面内（[ADR 0019](docs/adr/0019-recompile-contract.md)）。
+_Avoid_: 全量编译、增量编译（用于指代本概念时）
+
+**重编译门 (Recompile Gate)**:
+验证层对**输出树**执行**整树重编译**、断言每个输出单元的顶层类与**独立回退类**身份、并对带入口的 fixture 比较行为 diff 的硬门。
+_Avoid_: 编译检查、构建验证
 
 **goto 等价物**:
 Java 没有可编译的 `goto`；结构化失败时用 labeled `break`/`continue`、labeled block 或 dispatcher 表达跳转。
