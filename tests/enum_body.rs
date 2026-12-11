@@ -7,6 +7,7 @@
 //! prints no enum machinery, the two class-level negatives carry their own
 //! reason codes, and both soft axes (`--release 8`) keep working.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -336,6 +337,45 @@ fn a_promoted_enum_restores_the_case_labels() {
     );
 }
 
+/// ADR 0021 §4: an anonymous class in a promoted enum's `static {}` is not a
+/// constant body. It walks the ADR 0015 ladder, finds no host method to inline
+/// into, and is written as a same-package top-level class; the enum still
+/// promotes and the whole tree recompiles and behaves the same.
+#[test]
+fn an_anonymous_class_in_a_promoted_static_block_stays_a_standalone_class() {
+    let work = work_dir("promoted-static-anon");
+    let classes = compile_sources(&work, &fixture_dir("EnumBodyStaticAnon").join("src"));
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
+    assert_eq!(batch.summary.candidates, 3, "{}", batch.summary);
+    assert_eq!(batch.summary.files, 2, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+
+    let host = fs::read_to_string(out.join("demo/EnumBodyStaticAnon.java")).expect("host source");
+    assert!(
+        host.contains("enum EnumBodyStaticAnon"),
+        "the enum still promotes:\n{host}"
+    );
+    assert!(
+        host.contains("static {") && host.contains("new demo.EnumBodyStaticAnon$2()"),
+        "the static block names the standalone class:\n{host}"
+    );
+    let standalone =
+        fs::read_to_string(out.join("demo/EnumBodyStaticAnon$2.java")).expect("standalone source");
+    assert!(
+        standalone.contains("class EnumBodyStaticAnon$2 implements Runnable"),
+        "the anonymous class is a same-package top-level class:\n{standalone}"
+    );
+
+    let recompiled = recompile(&support::javac8(), &work, &out);
+    let expected = behavior(&classes, "demo.EnumBodyStaticAnon");
+    let actual = behavior(&recompiled, "demo.EnumBodyStaticAnon");
+    assert_eq!(actual, expected, "the promoted enum behaves the same");
+}
+
 /// ADR 0021 §9 negative: a single-class input of `E$1.class` has no host enum.
 #[test]
 fn an_unhosted_constant_body_is_a_class_level_failure() {
@@ -398,6 +438,126 @@ fn a_body_of_an_unwritable_host_enum_names_the_real_reason() {
     assert!(
         !stderr.contains("is not in the input unit, so constant body"),
         "the host enum is in the unit, so it must not be called absent:\n{stderr}"
+    );
+}
+
+fn u2(bytes: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([bytes[at], bytes[at + 1]])
+}
+
+/// Every `Fieldref`/`Methodref` whose member name is in `names`, as
+/// `(name, constant-pool index)`. The classfile is javac 8 output, so a plain
+/// constant-pool walk is enough to find the two references the test patches.
+fn named_member_refs(bytes: &[u8], names: &[&str]) -> Vec<(String, u16)> {
+    assert_eq!(&bytes[..4], [0xCA, 0xFE, 0xBA, 0xBE]);
+    let count = u2(bytes, 8);
+    let mut utf8: BTreeMap<u16, String> = BTreeMap::new();
+    let mut name_and_type: BTreeMap<u16, u16> = BTreeMap::new();
+    let mut members: Vec<(u16, u16)> = Vec::new();
+    let mut at = 10;
+    let mut index: u16 = 1;
+    while index < count {
+        let tag = bytes[at];
+        at += 1;
+        match tag {
+            1 => {
+                let len = u2(bytes, at) as usize;
+                at += 2;
+                let text = std::str::from_utf8(&bytes[at..at + len])
+                    .unwrap_or_else(|error| panic!("constant pool utf8: {error}"));
+                utf8.insert(index, text.to_string());
+                at += len;
+            }
+            3 | 4 => at += 4,
+            5 | 6 => {
+                at += 8;
+                index += 1;
+            }
+            7 | 8 | 16 | 19 | 20 => at += 2,
+            9..=11 => {
+                members.push((index, u2(bytes, at + 2)));
+                at += 4;
+            }
+            12 => {
+                name_and_type.insert(index, u2(bytes, at));
+                at += 4;
+            }
+            15 => at += 3,
+            17 | 18 => at += 4,
+            other => panic!("unexpected constant-pool tag {other}"),
+        }
+        index += 1;
+    }
+    let mut found = Vec::new();
+    for (member, nat) in members {
+        let Some(name_index) = name_and_type.get(&nat) else {
+            continue;
+        };
+        let Some(name) = utf8.get(name_index) else {
+            continue;
+        };
+        if names.contains(&name.as_str()) {
+            found.push((name.clone(), member));
+        }
+    }
+    found
+}
+
+/// ADR 0021 §9 `EnumBodyNotPromotable`, the literal "a remaining statement
+/// still reads the removed machinery" shape: the user `static {}` reads the
+/// enum's own `ARR` field inside an `if` body. The test patches that `getstatic`
+/// to `$VALUES`, so promoting would drop the field the kept statement names.
+#[test]
+fn a_remaining_statement_that_reads_the_removed_machinery_is_not_promotable() {
+    let work = work_dir("negative-reads-machinery");
+    let classes = compile_sources(&work, &fixture_dir("EnumBodyStaticIf").join("src"));
+    let host = classes.join("demo/EnumBodyStaticIf.class");
+    let mut bytes = fs::read(&host).unwrap_or_else(|error| panic!("read host: {error}"));
+    let refs = named_member_refs(&bytes, &["ARR", "$VALUES"]);
+    let index_of = |name: &str| {
+        refs.iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, index)| *index)
+    };
+    let arr = index_of("ARR").expect("the enum declares ARR");
+    let values = index_of("$VALUES").expect("javac emits the $VALUES field");
+    let pattern = [0xB2, (arr >> 8) as u8, arr as u8];
+    let positions: Vec<usize> = bytes
+        .windows(3)
+        .enumerate()
+        .filter(|(_, window)| window == &pattern)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        positions.len(),
+        1,
+        "the fixture must have exactly one `getstatic ARR` (the if body)"
+    );
+    let at = positions[0];
+    bytes[at + 1..at + 3].copy_from_slice(&values.to_be_bytes());
+    fs::write(&host, &bytes).unwrap_or_else(|error| panic!("write patched host: {error}"));
+
+    let out = work.join("out");
+    let batch = decompile(&classes, &out);
+    assert_eq!(batch.exit_code(), 6, "{}", batch.summary);
+    let host = batch
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == "demo/EnumBodyStaticIf")
+        .expect("the enum is a candidate");
+    assert_eq!(host.verdict, UnitVerdict::Failed);
+    assert_eq!(host.failure, Some(DiagCode::EnumConstantBodyUnsupported));
+    assert!(
+        !out.join("demo/EnumBodyStaticIf.java").exists(),
+        "an un-promotable enum writes no file"
+    );
+
+    let output = run(&[&classes.to_string_lossy(), "-o", &out.to_string_lossy()]);
+    assert_failure(&output, 6, "EnumConstantBodyUnsupported");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("reads the enum machinery"),
+        "the reason must name the removed machinery:\n{stderr}"
     );
 }
 

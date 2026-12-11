@@ -28,7 +28,7 @@ use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::unit::{ClassDecl, EnumConstantDecl, Unit};
 use crate::ir::value::LocalId;
-use crate::ir::walk::{expr_children_mut, for_each_expr};
+use crate::ir::walk::{expr_children_mut, for_each_expr, for_each_stmt};
 use crate::model::{
     is_local_like, AccessFlags, ClassFile, ClassRef, Constant, FieldInfo, Instr, InvokeKind,
     MethodDescriptor, TypeRef,
@@ -716,9 +716,17 @@ fn contains_local(expr: &Expr) -> bool {
     found
 }
 
+/// Every expression of `stmt` and of the statements nested inside it. A read
+/// inside an `if`/loop/`switch` body is still a dependency of the statement:
+/// looking only at the statement's own slots would miss it and remove a
+/// temporary the kept code still names (ADR 0021 §3 rule 5).
+fn for_each_stmt_expr<'a>(stmt: &'a Stmt, f: &mut dyn FnMut(&'a Expr)) {
+    for_each_stmt(stmt, &mut |nested| for_each_expr(nested, f));
+}
+
 fn count_local_uses(stmt: &Stmt, slot: u16, version: u16) -> usize {
     let mut count = 0;
-    for_each_expr(stmt, &mut |expr| {
+    for_each_stmt_expr(stmt, &mut |expr| {
         if matches!(expr.kind, ExprKind::Local(local) if local.slot == slot && local.version == version)
         {
             count += 1;
@@ -736,7 +744,7 @@ fn surviving_machinery(
     declarations: &BTreeMap<(u16, u16), usize>,
 ) -> Option<&'static str> {
     let mut reason = None;
-    for_each_expr(stmt, &mut |expr| {
+    for_each_stmt_expr(stmt, &mut |expr| {
         if reason.is_some() {
             return;
         }
@@ -772,7 +780,7 @@ fn surviving_machinery(
 
 fn stmt_reads_local(stmt: &Stmt, slot: u16, version: u16) -> bool {
     let mut found = false;
-    for_each_expr(stmt, &mut |expr| {
+    for_each_stmt_expr(stmt, &mut |expr| {
         if matches!(expr.kind, ExprKind::Local(local) if local.slot == slot && local.version == version)
         {
             found = true;
