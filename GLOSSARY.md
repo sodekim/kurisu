@@ -382,3 +382,21 @@ _Avoid_: 期望值、golden、阈值表
 **翻转 (Verdict Flip)**:
 同一单元相邻两次运行里某个**候选类**的结果从有输出变成无输出（或相反），或输出形态与 degraded 码发生变化；只作报告，不设门。
 _Avoid_: 回归、差异
+
+### 验证
+
+**单元 fixture (Unit Fixture)**:
+描述一个**输入单元**里有哪几类的源码 fixture（`src` 加可选 `lib`），可被物化成目录或 jar；T0 与 T1 共用同一目录，各自留显式清单。它只描述容器，不描述期望（[ADR 0024](docs/adr/0024-t1-unit-golden.md)、[ADR 0027](docs/adr/0027-t0-cross-classfile-fixtures.md)）。
+_Avoid_: 测试用例、样例工程
+
+**单元用例 (Unit Case)**:
+声明在一个**单元 fixture** 上的一组断言：形态（目录/jar）、`-cp` 取用、期望退出码、输出文件集、诊断多重集、行为行与身份组；它是 T0 跨 classfile 矩阵的一行（[ADR 0027](docs/adr/0027-t0-cross-classfile-fixtures.md)）。
+_Avoid_: 测试项、fixture case
+
+**行为行 (Behavior Line)**:
+fixture 运行输出中以 `B|` 开头的行，是**重编译门**唯一参与 diff 的表面；`N|`（二进制名）与 `R|`（反射身份）行只在用例声明身份组时允许出现。
+_Avoid_: 输出文本、日志行
+
+**物化变更 (Fixture Mutation)**:
+物化时对 javac 产物做的确定性改写：剔除/复制/重定位条目、改 major、截断、损坏 zip；只声明在**单元用例**上，不进单元 fixture 本身（[ADR 0027](docs/adr/0027-t0-cross-classfile-fixtures.md)）。
+_Avoid_: 预处理、样本篡改

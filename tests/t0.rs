@@ -44,7 +44,7 @@ fn t0_fixtures() {
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", manifest_path.display()));
     let manifest: Manifest = toml::from_str(&text)
         .unwrap_or_else(|error| panic!("invalid {}: {error}", manifest_path.display()));
-    assert_eq!(manifest.schema, 1, "unsupported fixture schema");
+    assert_eq!(manifest.schema, 2, "unsupported fixture schema");
     assert!(!manifest.case.is_empty(), "fixture manifest is empty");
 
     let bin = env!("CARGO_BIN_EXE_kurisu");

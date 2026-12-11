@@ -1,4 +1,4 @@
-schema = 1
+schema = 2
 
 [[case]]
 name = "StraightArith"
@@ -417,3 +417,317 @@ stdout = "java/FieldInitFinal/expected.txt"
 exit = 0
 code = ""
 args = ["--struct-limit=0"]
+
+# ---------------------------------------------------------------------------
+# v0.2 跨 classfile 单元用例（ADR 0027）
+#
+# 由 tests/t0_units.rs 消费；v0.1 的 tests/t0.rs 只读 schema 与 [[case]]，
+# 不认识 [[unit]]，在 runner 落地前不会误跑。
+#
+# 字段（省略即取默认值）：
+#   unit        tests/fixtures/units/<Unit>/（与 input 互斥）
+#   input       字面路径，支持 {work}/{out}/{classes}/{lib} 替换（与 unit 互斥）
+#   via         dir（默认）| jar
+#   classpath   unit（默认）| none
+#   out         true（默认）| false（不传 -o）
+#   main        默认 probe.<Unit>
+#   stdout      B| 行为行文件；声明即要求行为门
+#   identity    N|/R| 行文件（只与重编译产物比）
+#   exit        期望退出码
+#   outputs     省略 = 不锁；[] = 无文件；非空 = 精确相对路径集合
+#   diagnostics 省略 = 不锁；[] = 断言无诊断；多重集，元素为 severity[Code]
+#   summary     省略 = 只断言 summary 行形状；否则精确整行
+#   args        追加 CLI 参数
+#   prepare     file:<path> | dir:<path>，运行前预置
+#   [unit.mutate]  omit / omit_all / duplicate / relocate / patch_major /
+#                  truncate / corrupt_zip（见 ADR 0027 §4）
+# ---------------------------------------------------------------------------
+
+[[unit]]
+name = "FoldLocal"
+unit = "units/FoldLocal"
+stdout = "units/FoldLocal/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "FoldAnon"
+unit = "units/FoldAnon"
+stdout = "units/FoldAnon/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "FoldMember"
+unit = "units/FoldMember"
+stdout = "units/FoldMember/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "AccessorInline"
+unit = "units/AccessorInline"
+stdout = "units/AccessorInline/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "AccessorKept"
+unit = "units/AccessorKept"
+stdout = "units/AccessorKept/expected.txt"
+identity = "units/AccessorKept/expected-identity.txt"
+diagnostics = ["warn[AccessorKept]", "warn[LocalClassInLambda]"]
+exit = 0
+
+[[unit]]
+name = "EnumSwitchCross"
+unit = "units/EnumSwitchCross"
+stdout = "units/EnumSwitchCross/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "EnumBodySwitch"
+unit = "units/EnumBodySwitch"
+stdout = "units/EnumBodySwitch/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "LocalInLambda"
+unit = "units/LocalInLambda"
+stdout = "units/LocalInLambda/expected.txt"
+diagnostics = ["warn[LocalClassInLambda]"]
+exit = 0
+
+[[unit]]
+name = "CaptureUnused"
+unit = "units/CaptureUnused"
+stdout = "units/CaptureUnused/expected.txt"
+diagnostics = ["warn[CaptureDiverged]"]
+exit = 0
+
+[[unit]]
+name = "CpExternal"
+unit = "units/CpExternal"
+stdout = "units/CpExternal/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "CpExternalNoCp"
+unit = "units/CpExternal"
+classpath = "none"
+stdout = "units/CpExternal/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "JarTree"
+unit = "units/JarTree"
+via = "jar"
+stdout = "units/JarTree/expected.txt"
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "Placeholder"
+unit = "units/Placeholder"
+stdout = "units/Placeholder/expected.txt"
+diagnostics = ["error[Unrepresentable]"]
+exit = 4
+
+[[unit]]
+name = "DupEntry"
+unit = "units/DupEntry"
+stdout = "units/DupEntry/expected.txt"
+diagnostics = ["error[DuplicateClass]"]
+exit = 0
+[unit.mutate]
+duplicate = [{ from = "p/A.class", to = "copy/A.class" }]
+
+[[unit]]
+name = "Misplaced"
+unit = "units/Misplaced"
+stdout = "units/Misplaced/expected.txt"
+diagnostics = ["warn[MisplacedClass]"]
+exit = 0
+[unit.mutate]
+relocate = [{ from = "p/A.class", to = "q/A.class" }]
+
+[[unit]]
+name = "MultiRelease"
+unit = "units/MultiRelease"
+stdout = "units/MultiRelease/expected.txt"
+diagnostics = ["warn[UnsupportedMultiRelease]"]
+exit = 0
+[unit.mutate]
+relocate = [{ from = "p/B.class", to = "META-INF/versions/9/p/B.class" }]
+
+[[unit]]
+name = "UnsupportedEntry"
+unit = "units/UnsupportedEntry"
+stdout = "units/UnsupportedEntry/expected.txt"
+diagnostics = ["warn[UnsupportedEntry]", "warn[UnsupportedEntry]"]
+exit = 0
+[unit.mutate]
+relocate = [
+  { from = "p/B.class", to = "module-info.class" },
+  { from = "p/C.class", to = "package-info.class" },
+]
+
+[[unit]]
+name = "ExtraEntries"
+unit = "units/ExtraEntries"
+stdout = "units/ExtraEntries/expected.txt"
+outputs = ["p/A.java"]
+diagnostics = []
+exit = 0
+
+[[unit]]
+name = "NoSuchPath"
+input = "{work}/missing-classes"
+exit = 3
+outputs = []
+
+[[unit]]
+name = "EmptyUnit"
+unit = "units/FoldLocal"
+exit = 3
+outputs = []
+[unit.mutate]
+omit_all = true
+
+[[unit]]
+name = "BadZip"
+unit = "units/FoldLocal"
+via = "jar"
+exit = 3
+outputs = []
+[unit.mutate]
+corrupt_zip = true
+
+[[unit]]
+name = "CpInvalid"
+unit = "units/FoldLocal"
+classpath = "none"
+args = ["-cp", "{work}/missing-deps"]
+exit = 3
+outputs = []
+
+[[unit]]
+name = "CpIsFile"
+unit = "units/FoldLocal"
+classpath = "none"
+args = ["-cp", "{classes}/p/FoldLocal.class"]
+exit = 3
+outputs = []
+
+[[unit]]
+name = "OutRootFail"
+unit = "units/FoldLocal"
+prepare = ["file:{work}/blocker"]
+args = ["-o", "{work}/blocker/out"]
+exit = 3
+outputs = []
+
+[[unit]]
+name = "OnlySynthetic"
+unit = "units/OnlySynthetic"
+exit = 3
+outputs = []
+[unit.mutate]
+relocate = [
+  { from = "p/A.class", to = "module-info.class" },
+  { from = "p/B.class", to = "package-info.class" },
+]
+
+[[unit]]
+name = "OnlyHolder"
+unit = "units/EnumSwitchCross"
+exit = 3
+outputs = []
+[unit.mutate]
+omit = ["p/Color.class", "p/Switcher.class"]
+
+[[unit]]
+name = "MissingHostMember"
+unit = "units/MissingHostMember"
+exit = 6
+outputs = []
+diagnostics = ["error[MissingHost]"]
+[unit.mutate]
+omit = ["p/FoldMember.class"]
+
+[[unit]]
+name = "MissingHostLocal"
+unit = "units/MissingHostLocal"
+exit = 6
+outputs = []
+diagnostics = ["error[LocalClassUnhosted]"]
+[unit.mutate]
+omit = ["p/FoldLocal.class"]
+
+[[unit]]
+name = "Version53"
+unit = "units/Version53"
+exit = 6
+outputs = ["p/A.java"]
+diagnostics = ["error[UnsupportedVersion]"]
+[unit.mutate]
+patch_major = [{ entry = "p/B.class", major = 53 }]
+
+[[unit]]
+name = "Truncated"
+unit = "units/Version53"
+exit = 6
+outputs = ["p/A.java"]
+diagnostics = ["error[InvalidClassfile]"]
+[unit.mutate]
+truncate = [{ entry = "p/B.class", bytes = 64 }]
+
+[[unit]]
+name = "Cascade"
+unit = "units/Cascade"
+exit = 6
+outputs = ["p/ParentHost.java"]
+diagnostics = ["error[CtorUnrepresentable]"]
+
+[[unit]]
+name = "AllVersion53"
+unit = "units/Version53"
+exit = 6
+outputs = []
+diagnostics = ["error[UnsupportedVersion]", "error[UnsupportedVersion]"]
+[unit.mutate]
+patch_major = [
+  { entry = "p/A.class", major = 53 },
+  { entry = "p/B.class", major = 53 },
+]
+
+[[unit]]
+name = "WriteDirSquat"
+unit = "units/FoldLocal"
+prepare = ["dir:{out}/p/FoldLocal.java"]
+exit = 7
+outputs = []
+diagnostics = ["error[WriteFailed]"]
+
+[[unit]]
+name = "DirNoOut"
+unit = "units/FoldLocal"
+out = false
+exit = 2
+
+[[unit]]
+name = "DirDump"
+unit = "units/FoldLocal"
+args = ["--dump=body"]
+exit = 2
+
+[[unit]]
+name = "CpNoValue"
+unit = "units/FoldLocal"
+classpath = "none"
+args = ["-cp"]
+exit = 2
