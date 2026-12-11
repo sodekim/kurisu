@@ -466,11 +466,19 @@ pub(crate) fn decompile_methods(
             ),
         ));
     }
+    // The dump is a projection of the per-method IR the batch layer discards:
+    // build it here, where both are still in scope, so a batch candidate can
+    // carry the same `Artifact::Dump` a single class input would (spec §3.3,
+    // ADR 0024 §4).
+    let dump = opts.dump.map(|request| Artifact::Dump {
+        kind: request.kind,
+        text: dump_text(request.kind, class, &irs),
+    });
     Ok(MethodOutcome {
         bodies,
         stubs,
         stats,
-        irs,
+        dump,
         collected,
         passes: pass_report,
     })
@@ -531,7 +539,7 @@ pub(crate) fn decompile_class(
         bodies: _,
         mut stubs,
         stats,
-        irs,
+        dump,
         mut collected,
         passes,
     } = outcome;
@@ -545,11 +553,8 @@ pub(crate) fn decompile_class(
         collected.push((index, diag.for_method(index)));
     }
 
-    let artifact = match opts.dump {
-        Some(request) => Artifact::Dump {
-            kind: request.kind,
-            text: dump_text(request.kind, class, &irs),
-        },
+    let artifact = match dump {
+        Some(artifact) => artifact,
         None => {
             let emitted = emit::emit(&unit, &view)?;
             for diag in emitted.diags {
@@ -583,7 +588,8 @@ pub(crate) struct MethodOutcome {
     pub(crate) bodies: Vec<Option<Body>>,
     pub(crate) stubs: Vec<Option<DiagCode>>,
     pub(crate) stats: Vec<Option<StructureStats>>,
-    pub(crate) irs: Vec<MethodIr>,
+    /// The requested dump of this class, when `Options.dump` is set (spec §3.3).
+    pub(crate) dump: Option<Artifact>,
     pub(crate) collected: Vec<(usize, DiagError)>,
     pub(crate) passes: PassReport,
 }
