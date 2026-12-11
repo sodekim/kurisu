@@ -15,7 +15,7 @@ use crate::classpool::shapes::is_switch_map_holder;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::input::{sniff::invalid, CandidateState, InputDiag, InputUnit};
 use crate::model::{
-    self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, MethodInfo,
+    self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, InvokeKind, MethodInfo,
 };
 
 /// What a classfile's own shape makes of it.
@@ -268,13 +268,29 @@ fn build_unit_plan(
 
 /// A metadata-only pre-check for "this enum can print as `enum` syntax":
 /// an enum, not abstract, with `java/lang/Enum` as its superclass, whose
-/// `<clinit>` never constructs anything but itself. An enum constant body
-/// needs `enum_body` (M2), so v0.2 only prints this shape as `enum`.
+/// `<clinit>` does nothing but assemble the constants and `$VALUES`.
+///
+/// This is a deliberate *approximation* of `emit::is_simple_enum`, which reads
+/// the lifted `<clinit>` body; it only decides whether `enum_switch` may write
+/// `case CONST:`. It must therefore stay conservative in exactly one direction:
+/// any instruction that `emit` would turn into a third statement (a user static
+/// initializer, a second constructed type, a branch, an exception handler) makes
+/// the class print as a degraded `final class`, where `case CONST:` does not
+/// compile at all (ADR 0021 §10).
 fn prints_as_enum(class: &ClassFile) -> bool {
     if !class.access.contains(AccessFlags::ENUM) || class.access.contains(AccessFlags::ABSTRACT) {
         return false;
     }
     if class.super_class.as_ref().map(ClassRef::as_str) != Some("java/lang/Enum") {
+        return false;
+    }
+    let enum_fields: BTreeSet<&str> = class
+        .fields
+        .iter()
+        .filter(|field| field.flags.contains(AccessFlags::ENUM))
+        .map(|field| field.name.as_ref())
+        .collect();
+    if enum_fields.is_empty() {
         return false;
     }
     let Some(clinit) = class
@@ -287,9 +303,39 @@ fn prints_as_enum(class: &ClassFile) -> bool {
     let Some(code) = &clinit.code else {
         return false;
     };
+    if !code.handlers.is_empty() {
+        return false;
+    }
     code.instrs.iter().all(|instruction| match &instruction.op {
+        // The constants themselves: `new E`, `dup`, the `(String, int)` header
+        // constants, then the constructor call.
         Instr::New(target) => target == &class.this_class,
-        _ => true,
+        Instr::Dup | Instr::Iconst(_) | Instr::Ldc(_) | Instr::ArrayStore | Instr::Return => true,
+        Instr::NewArray { .. } => true,
+        Instr::Invoke {
+            kind: InvokeKind::Special,
+            owner,
+            name,
+            desc,
+        } => owner == &class.this_class && &**name == "<init>" && desc.params.len() == 2,
+        // Reading a constant back for `$VALUES` is the only field read javac
+        // emits here.
+        Instr::FieldGet {
+            owner,
+            name,
+            is_static: true,
+            ..
+        } => owner == &class.this_class && enum_fields.contains(&**name),
+        // Writing a constant, or `$VALUES` itself. A write to any other static
+        // field is a user static initializer: `emit` keeps it and the class is
+        // degraded, so `case CONST:` would not compile.
+        Instr::FieldPut {
+            owner,
+            name,
+            is_static: true,
+            ..
+        } => owner == &class.this_class && (&**name == "$VALUES" || enum_fields.contains(&**name)),
+        _ => false,
     })
 }
 

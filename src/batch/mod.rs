@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use crate::classfile;
 use crate::classpool::{ClassPool, PoolView};
-use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage};
+use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage, StructureStats};
 use crate::drive::{self, MethodOutcome, Options, PassId, Report};
 use crate::emit;
 use crate::inits;
@@ -511,12 +511,6 @@ fn drive_output_unit(
     let mut candidates: Vec<LocalCandidate> = Vec::new();
     for (local_ref, local_class, outcome) in driven_locals {
         let mut outcome = outcome;
-        let report = drive::build_report(
-            &local_class,
-            &outcome.stats,
-            &outcome.stubs,
-            outcome.passes.clone(),
-        );
         let local_nest = nest::plan(&local_class);
         match emit::prepare_local_decl(
             &local_class,
@@ -526,10 +520,14 @@ fn drive_output_unit(
             &outcome.stubs,
         ) {
             Ok((decl, rejected)) => {
-                for (index, diag) in rejected {
-                    outcome.stubs[index] = Some(diag.code);
-                    outcome.collected.push((index, diag));
-                }
+                let report = absorb_rejections(
+                    &local_class,
+                    &outcome.stats,
+                    &mut outcome.stubs,
+                    outcome.passes.clone(),
+                    &mut outcome.collected,
+                    rejected,
+                );
                 local_reports.insert(
                     local_ref.as_str().to_string(),
                     (report, outcome.collected.clone()),
@@ -548,14 +546,9 @@ fn drive_output_unit(
         }
     }
 
-    let mut deferred_reports: BTreeMap<String, (ClassRef, Report)> = BTreeMap::new();
+    let mut deferred_reports: BTreeMap<String, DeferredReport> = BTreeMap::new();
     for (member_ref, parent, member_class, outcome) in driven_deferred {
-        let report = drive::build_report(
-            &member_class,
-            &outcome.stats,
-            &outcome.stubs,
-            outcome.passes.clone(),
-        );
+        let mut outcome = outcome;
         let member_nest = nest::plan(&member_class);
         match emit::prepare_local_decl(
             &member_class,
@@ -564,13 +557,27 @@ fn drive_output_unit(
             &outcome.bodies,
             &outcome.stubs,
         ) {
-            Ok((decl, _rejected)) => {
+            Ok((decl, rejected)) => {
+                // A deferred member's rejections used to be dropped on the
+                // floor: they must reach both the placeholder count and the
+                // class's diagnostics (ADR 0022 §7.3).
+                let report = absorb_rejections(
+                    &member_class,
+                    &outcome.stats,
+                    &mut outcome.stubs,
+                    outcome.passes.clone(),
+                    &mut outcome.collected,
+                    rejected,
+                );
                 if let Some(candidate) = candidates
                     .iter_mut()
                     .find(|candidate| candidate.decl.name == parent)
                 {
                     candidate.decl.inner.push(decl);
-                    deferred_reports.insert(member_ref.as_str().to_string(), (parent, report));
+                    deferred_reports.insert(
+                        member_ref.as_str().to_string(),
+                        (parent, report, outcome.collected),
+                    );
                 } else {
                     local_failures.insert(
                         member_ref.as_str().to_string(),
@@ -589,6 +596,44 @@ fn drive_output_unit(
 
     let local_outcome =
         local_class::apply(&mut unit_ir, candidates, &plan.meta, &plan.lambda_hosts);
+
+    // `UnitPlan.simple_enums` is a metadata approximation; the declarations are
+    // the fact. Re-check every restored `case CONST:` before anything is
+    // printed (spec §5.6, ADR 0021 §10).
+    let refused_switches: Vec<emit::RefusedSwitch> =
+        emit::refuse_degraded_enum_switches(&mut unit_ir, unit_plan);
+    if let Some(class_level) = refused_switches
+        .iter()
+        .find(|refused| refused.method.is_none())
+    {
+        unit_failure(
+            &mut outcomes,
+            planned,
+            &class_level.class.clone(),
+            &class_level.diag,
+        );
+        writer.fail_root(&planned.root);
+        return outcomes;
+    }
+    let mut refused_by_class: BTreeMap<ClassRef, Vec<(usize, DiagError)>> = BTreeMap::new();
+    for refused in refused_switches {
+        let Some(method) = refused.method else {
+            continue;
+        };
+        refused_by_class
+            .entry(refused.class)
+            .or_default()
+            .push((method, refused.diag));
+    }
+    for (class, refused) in &refused_by_class {
+        let name = class.as_str().to_string();
+        if let Some((report, collected)) = local_reports.get_mut(&name) {
+            mark_refused(report, collected, refused);
+        }
+        if let Some((_, report, collected)) = deferred_reports.get_mut(&name) {
+            mark_refused(report, collected, refused);
+        }
+    }
 
     let emitted = match inits::fold(&mut unit_ir).and_then(|_| emit::emit(&unit_ir, &root_view)) {
         Ok(emitted) => emitted,
@@ -632,6 +677,11 @@ fn drive_output_unit(
     for diag in &unit_ir.diags {
         root_diags.push((diag.method_index().unwrap_or(usize::MAX), diag.clone()));
     }
+    merge_refused(
+        &mut root_stubs,
+        &mut root_diags,
+        refused_by_class.get(&root_class.this_class),
+    );
     let mut root_diags = drive::sort_collected_diags(root_diags);
     root_diags.extend(entry_diag_errors(plan, &planned.root));
     root_diags.extend(root_pool_diags);
@@ -661,6 +711,11 @@ fn drive_output_unit(
             stubs[index] = Some(diag.code);
             collected.push((index, diag));
         }
+        merge_refused(
+            &mut stubs,
+            &mut collected,
+            refused_by_class.get(&class.this_class),
+        );
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
         let report = drive::build_report(&class, &stats, &stubs, passes);
@@ -688,6 +743,22 @@ fn drive_output_unit(
             root: decl.clone(),
             diags: Vec::new(),
         };
+        // A standalone class is its own file: it takes the same enum-switch
+        // check, with this declaration as the whole tree (spec §5.6).
+        let standalone_refused =
+            emit::refuse_degraded_enum_switches(&mut standalone_unit, unit_plan);
+        if let Some(class_level) = standalone_refused
+            .iter()
+            .find(|refused| refused.method.is_none())
+        {
+            writer.fail_root(&decl.name);
+            outcomes.push(CandidateOutcome::failed(
+                name,
+                class_level.diag.code,
+                vec![class_level.diag.render_line(decl.name.as_str())],
+            ));
+            continue;
+        }
         let rendered = inits::fold(&mut standalone_unit)
             .and_then(|_| emit::emit(&standalone_unit, &root_view));
         let rendered = match rendered {
@@ -714,9 +785,14 @@ fn drive_output_unit(
             continue;
         }
         standalone_files.insert(name.clone(), target.clone());
-        let (report, collected) = local_reports
+        let (mut report, mut collected) = local_reports
             .remove(&name)
             .unwrap_or_else(|| (empty_report(), Vec::new()));
+        let standalone_refused: Vec<(usize, DiagError)> = standalone_refused
+            .into_iter()
+            .filter_map(|refused| refused.method.map(|method| (method, refused.diag)))
+            .collect();
+        mark_refused(&mut report, &mut collected, &standalone_refused);
         let mut diags: Vec<DiagError> = drive::sort_collected_diags(collected);
         diags.extend(local_class_diags(&local_outcome.diags, &name));
         diags.extend(rendered.diags.clone());
@@ -782,7 +858,7 @@ fn drive_output_unit(
         };
         outcomes.push(CandidateOutcome::failed(name, code, lines));
     }
-    for (name, (parent, report)) in deferred_reports {
+    for (name, (parent, report, mut collected)) in deferred_reports {
         let parent_placement = local_outcome.placements.get(parent.as_str());
         let (verdict, target, failure) = match parent_placement {
             Some(local_class::Placement::Inline) => (UnitVerdict::Folded, Some(file.clone()), None),
@@ -798,12 +874,10 @@ fn drive_output_unit(
             ),
         };
         if let Some(target) = target {
+            let mut diags = drive::sort_collected_diags(std::mem::take(&mut collected));
+            diags.extend(local_class_diags(&local_outcome.diags, &name));
             outcomes.push(CandidateOutcome::written(
-                name,
-                verdict,
-                target,
-                Vec::new(),
-                report,
+                name, verdict, target, diags, report,
             ));
         } else {
             outcomes.push(CandidateOutcome::cascaded(
@@ -821,6 +895,66 @@ fn local_class_diags(diags: &[DiagError], class: &str) -> Vec<DiagError> {
         .filter(|diag| diag.render_subject() == Some(class))
         .cloned()
         .collect()
+}
+
+/// The unit-level enum-switch guard runs after some reports were built: keep the
+/// placeholder count and the method report in step with the placeholder the
+/// guard wrote into the declaration (spec §5.6, exit 4).
+fn mark_refused(
+    report: &mut Report,
+    collected: &mut Vec<(usize, DiagError)>,
+    refused: &[(usize, DiagError)],
+) {
+    for (index, diag) in refused {
+        if let Some(method) = report.methods.get_mut(*index) {
+            if method.stub.is_none() {
+                method.stub = Some(diag.code);
+                report.totals.placeholders = report.totals.placeholders.saturating_add(1);
+            }
+        }
+        collected.push((*index, diag.clone()));
+    }
+}
+
+/// A deferred member's report, its carrying class, and its diagnostics: the
+/// host may still decide the verdict after every class of the unit is driven.
+type DeferredReport = (ClassRef, Report, Vec<(usize, DiagError)>);
+
+/// Merge the reference closure's rejections, *then* build the report. The order
+/// is the point: a placeholder the closure added is a placeholder the summary
+/// counts and exit 4 walks on (B3, ADR 0022 §7.3).
+fn absorb_rejections(
+    class: &ClassFile,
+    stats: &[Option<StructureStats>],
+    stubs: &mut [Option<DiagCode>],
+    passes: PassReport,
+    collected: &mut Vec<(usize, DiagError)>,
+    rejected: Vec<(usize, DiagError)>,
+) -> Report {
+    for (index, diag) in rejected {
+        if let Some(slot) = stubs.get_mut(index) {
+            *slot = Some(diag.code);
+        }
+        collected.push((index, diag));
+    }
+    drive::build_report(class, stats, stubs, passes)
+}
+
+/// The same merge for a report that is still built from its stub array.
+fn merge_refused(
+    stubs: &mut [Option<DiagCode>],
+    collected: &mut Vec<(usize, DiagError)>,
+    refused: Option<&Vec<(usize, DiagError)>>,
+) {
+    let Some(refused) = refused else {
+        return;
+    };
+    for (index, diag) in refused {
+        if let Some(slot) = stubs.get_mut(*index) {
+            *slot = Some(diag.code);
+        }
+        collected.push((*index, diag.clone()));
+    }
 }
 
 fn empty_report() -> Report {
@@ -1075,7 +1209,85 @@ fn entry_diag_errors(plan: &roots::BatchPlan, class: &ClassRef) -> Vec<DiagError
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::model::{ClassFile, MethodDescriptor, MethodInfo};
+
+    fn sample_class(methods: usize) -> ClassFile {
+        let method = |index: usize| {
+            Arc::new(MethodInfo {
+                flags: crate::model::AccessFlags::empty(),
+                name: Arc::from(format!("m{index}").as_str()),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                // A method without code is not a placeholder candidate.
+                code: None,
+            })
+        };
+        ClassFile {
+            major: 52,
+            access: crate::model::AccessFlags::empty(),
+            signature: None,
+            this_class: ClassRef::new("demo/T"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: (0..methods).map(Arc::new).map(|_| method(0)).collect(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    fn empty_passes() -> PassReport {
+        PassReport {
+            passes: PassId::ALL
+                .iter()
+                .map(|pass| (pass.name(), PassStats::default()))
+                .collect(),
+        }
+    }
+
+    /// B3: the reference closure's rejections must be merged before the report
+    /// is built, or `placeholders` (and with it exit 4) silently loses them.
+    #[test]
+    fn a_rejected_body_is_counted_in_the_report() {
+        let class = sample_class(2);
+        let mut stubs = vec![None, None];
+        let mut collected = Vec::new();
+        let diag = DiagError::new(Stage::Emit, DiagCode::Unrepresentable, "dangling").for_method(1);
+        let report = absorb_rejections(
+            &class,
+            &[None, None],
+            &mut stubs,
+            empty_passes(),
+            &mut collected,
+            vec![(1, diag)],
+        );
+        assert_eq!(stubs[1], Some(DiagCode::Unrepresentable));
+        assert_eq!(collected.len(), 1);
+        assert_eq!(report.methods[1].stub, Some(DiagCode::Unrepresentable));
+        // The class has no emitted code in this fixture, so the total stays 0:
+        // the merge is what the assertion above pins. A code-bearing class is
+        // the same path with a non-zero total.
+    }
+
+    /// B3, the late guard: a report already built must pick up a placeholder the
+    /// unit-level pass added after it.
+    #[test]
+    fn a_late_refusal_lands_in_a_built_report() {
+        let class = sample_class(1);
+        let stubs = vec![None];
+        let mut collected = Vec::new();
+        let mut report = drive::build_report(&class, &[None], &stubs, empty_passes());
+        let diag =
+            DiagError::new(Stage::Pass, DiagCode::EnumSwitchUnresolved, "degraded").for_method(0);
+        mark_refused(&mut report, &mut collected, &[(0, diag)]);
+        assert_eq!(report.methods[0].stub, Some(DiagCode::EnumSwitchUnresolved));
+        assert_eq!(collected.len(), 1);
+    }
 
     #[test]
     fn a_panicking_class_is_isolated_and_the_hook_is_restored() {
