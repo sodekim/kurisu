@@ -28,6 +28,11 @@ pub(crate) struct UnitPlan {
     /// Classes of this run that print as `enum` syntax, so `case CONST:` is
     /// legal for them (ADR 0022 §5 condition 6).
     pub(crate) simple_enums: BTreeSet<ClassRef>,
+    /// Enums this unit promotes to `enum` syntax because at least one constant
+    /// body of theirs is in the input unit (ADR 0021 §1). `prepare` reads this
+    /// to select `EnumMode::Promoted`; `enum_body` is the pass that implements
+    /// it.
+    pub(crate) promoted_enums: BTreeSet<ClassRef>,
     /// Declared method signatures per class, for the deterministic
     /// `$access$NNN` helper naming of ADR 0022 §4.
     methods: BTreeMap<ClassRef, BTreeSet<(String, String)>>,
@@ -107,6 +112,13 @@ impl UnitPlan {
 
     pub(crate) fn is_simple_enum(&self, class: &ClassRef) -> bool {
         self.simple_enums.contains(class)
+    }
+
+    /// This enum has a constant body in the unit, so `enum_body` promotes it
+    /// (ADR 0021 §1). A metadata fact: the pass still decides whether the
+    /// promotion holds.
+    pub(crate) fn is_promoted_enum(&self, class: &ClassRef) -> bool {
+        self.promoted_enums.contains(class)
     }
 }
 

@@ -13,6 +13,7 @@ use crate::batch::write::order_key;
 use crate::classfile;
 use crate::classpool::shapes::is_switch_map_holder;
 use crate::diag::{DiagCode, DiagError, Stage};
+use crate::enum_body;
 use crate::input::{sniff::invalid, CandidateState, InputDiag, InputUnit};
 use crate::model::{
     self, AccessFlags, BootstrapArg, ClassFile, ClassRef, ImplMethod, Instr, InvokeKind, MethodInfo,
@@ -24,6 +25,9 @@ pub(crate) enum Shape {
     /// `$SwitchMap$…` holder (ADR 0022 §1): indexed, never a candidate, never
     /// an output root, never counted in any summary column.
     Holder,
+    /// Enum constant body: the `{ ... }` of one enum constant (ADR 0021 §4).
+    /// Never a candidate of the local/anonymous ladder.
+    EnumBody(ClassRef),
     /// Local or anonymous class; `local_class` decides inline vs standalone.
     Deferred,
     /// Member class; `chain` is outermost-first and ends with the class.
@@ -37,6 +41,9 @@ pub(crate) struct PlannedUnit {
     /// Member classes folded into the root's `inner`, in fold order
     /// (internal-name byte order).
     pub(crate) members: Vec<ClassRef>,
+    /// Enum constant bodies claimed by an enum of this unit (ADR 0021 §4);
+    /// their source goes into the host's constant list.
+    pub(crate) enum_bodies: Vec<ClassRef>,
     /// Local/anonymous classes owned by this output unit; `local_class`
     /// decides inline or standalone (ADR 0015 §1).
     pub(crate) locals: Vec<ClassRef>,
@@ -56,6 +63,12 @@ pub(crate) struct BatchPlan {
     pub(crate) missing_host: BTreeMap<ClassRef, ClassRef>,
     /// Local/anonymous classes whose enclosing host is not in the unit.
     pub(crate) unhosted: BTreeMap<ClassRef, ClassRef>,
+    /// Enum constant bodies whose host enum is not an output class of the unit
+    /// (absent, `-cp`-only, skipped): `EnumConstantBodyUnhosted` (ADR 0021 §6).
+    pub(crate) enum_body_unhosted: BTreeMap<ClassRef, ClassRef>,
+    /// Enums whose `<clinit>` constructs a constant body the unit does not
+    /// hold: `EnumConstantBodyUnsupported` (ADR 0021 §6).
+    pub(crate) missing_bodies: BTreeMap<ClassRef, ClassRef>,
     /// Parsed metadata of every attemptable class of the unit, for
     /// `local_class` shape decisions. Method bodies are stripped here: the plan
     /// outlives every class body of the unit (ADR 0016 §7).
@@ -88,6 +101,7 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
     // Decided from the complete classfile: the plan's metadata is stripped of
     // method bodies before it is handed out (B5, ADR 0016 §7).
     let mut enum_printable: BTreeSet<ClassRef> = BTreeSet::new();
+    let mut full: BTreeMap<ClassRef, ClassFile> = BTreeMap::new();
     let mut meta_classes: BTreeMap<ClassRef, ClassFile> = BTreeMap::new();
     let mut lambda_hosts: BTreeSet<ImplMethod> = BTreeSet::new();
     let mut locations: BTreeMap<ClassRef, String> = BTreeMap::new();
@@ -117,16 +131,69 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
                 if !candidate.diags.is_empty() {
                     entry_diags.insert(class.clone(), candidate.diags.clone());
                 }
-                shapes.insert(class.clone(), classify(&parsed));
-                if prints_as_enum(&parsed) {
-                    enum_printable.insert(class.clone());
-                }
-                let (meta, hosts) = plan_metadata(parsed);
-                lambda_hosts.extend(hosts);
-                meta_classes.insert(class.clone(), meta);
+                full.insert(class, parsed);
             }
             Err(error) => {
                 broken.insert(class, error);
+            }
+        }
+    }
+
+    // Enum constant bodies are claimed before anything else claims a local or
+    // anonymous class (ADR 0021 §4). The decision needs the host's `<clinit>`,
+    // so it happens once every classfile is parsed.
+    let mut body_host: BTreeMap<ClassRef, ClassRef> = BTreeMap::new();
+    for (class, parsed) in &full {
+        let Some(host) = enum_body::constant_body_host(parsed) else {
+            continue;
+        };
+        let Some(host_class) = full.get(&host) else {
+            continue;
+        };
+        if host_class.access.contains(AccessFlags::ENUM)
+            && enum_body::host_constructs(host_class, class)
+        {
+            body_host.insert(class.clone(), host);
+        }
+    }
+    // Hosts of a classified body are promoted; the rest of the enum set stays
+    // the metadata approximation `enum_switch` needs.
+    let promoted: BTreeSet<ClassRef> = body_host.values().cloned().collect();
+    // javac also emits an empty synthetic class solely as the marker type of the
+    // enum's accessor shim (`Outer$1` for a nested enum). The shim has no source
+    // form, so its marker type has none either: it is dropped like a
+    // `$SwitchMap$` holder and must never reach the output tree.
+    let marker_holders = marker_holders(&full, &promoted);
+    for (class, parsed) in &full {
+        shapes.insert(
+            class.clone(),
+            if marker_holders.contains(class) {
+                Shape::Holder
+            } else {
+                match body_host.get(class) {
+                    Some(host) => Shape::EnumBody(host.clone()),
+                    None => classify(parsed),
+                }
+            },
+        );
+        if prints_as_enum(parsed, &promoted) {
+            enum_printable.insert(class.clone());
+        }
+        let (meta, hosts) = plan_metadata(parsed.clone());
+        lambda_hosts.extend(hosts);
+        meta_classes.insert(class.clone(), meta);
+    }
+    // An enum whose `<clinit>` creates a constant body that the unit does not
+    // hold cannot be promoted, and the enum is a class-level failure (ADR 0021
+    // §6 `EnumConstantBodyUnsupported`).
+    let mut missing_bodies: BTreeMap<ClassRef, ClassRef> = BTreeMap::new();
+    for (class, parsed) in &full {
+        if !parsed.access.contains(AccessFlags::ENUM) {
+            continue;
+        }
+        for body in enum_body::constructed_constant_bodies(parsed) {
+            if !body_host.contains_key(&body) {
+                missing_bodies.entry(class.clone()).or_insert(body);
             }
         }
     }
@@ -137,6 +204,8 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
     let mut members: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
     let mut locals: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
     let mut deferred_members: BTreeMap<ClassRef, Vec<(ClassRef, ClassRef)>> = BTreeMap::new();
+    let mut enum_bodies: BTreeMap<ClassRef, Vec<ClassRef>> = BTreeMap::new();
+    let mut enum_body_unhosted: BTreeMap<ClassRef, ClassRef> = BTreeMap::new();
 
     // `shapes` iterates in internal-name byte order, so member lists and the
     // output unit list are both ordered without a second sort.
@@ -155,6 +224,12 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
                     }
                 }
             }
+            Shape::EnumBody(host) => match output_root(host, &shapes, &meta_classes) {
+                Some(root) => enum_bodies.entry(root).or_default().push(class.clone()),
+                None => {
+                    enum_body_unhosted.insert(class.clone(), host.clone());
+                }
+            },
             Shape::TopLevel => {}
             Shape::Member(chain) => match host_of(chain, &shapes, &meta_classes) {
                 Host::Present(root) => {
@@ -183,6 +258,7 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
             members: members.remove(class).unwrap_or_default(),
             locals: locals.remove(class).unwrap_or_default(),
             deferred_members: deferred_members.remove(class).unwrap_or_default(),
+            enum_bodies: enum_bodies.remove(class).unwrap_or_default(),
             file: format!("{}.java", class.as_str()),
         });
     }
@@ -211,12 +287,14 @@ pub(crate) fn plan(unit: &InputUnit) -> Result<BatchPlan, DiagError> {
         ));
     }
 
-    let unit_plan = build_unit_plan(&units, &skipped, &meta_classes, &enum_printable);
+    let unit_plan = build_unit_plan(&units, &skipped, &meta_classes, &enum_printable, &promoted);
 
     Ok(BatchPlan {
         units,
         missing_host,
         unhosted,
+        enum_body_unhosted,
+        missing_bodies,
         meta: meta_classes,
         lambda_hosts,
         skipped,
@@ -236,12 +314,18 @@ fn build_unit_plan(
     skipped: &BTreeSet<ClassRef>,
     meta: &BTreeMap<ClassRef, ClassFile>,
     enum_printable: &BTreeSet<ClassRef>,
+    promoted: &BTreeSet<ClassRef>,
 ) -> model::UnitPlan {
     let mut plan = model::UnitPlan::new();
     for unit in units {
         plan.add_fixed(&unit.root, &unit.root);
         for member in &unit.members {
             plan.add_fixed(member, &unit.root);
+        }
+        // A constant body is folded into its enum's file, so its members see
+        // the same private members the enum does (ADR 0021 §5/§7).
+        for body in &unit.enum_bodies {
+            plan.add_fixed(body, &unit.root);
         }
         for local in &unit.locals {
             plan.add_deferred(local, &unit.root);
@@ -263,22 +347,37 @@ fn build_unit_plan(
             plan.simple_enums.insert(class.clone());
         }
     }
+    for class in promoted {
+        if plan.is_real(class) {
+            plan.promoted_enums.insert(class.clone());
+        }
+    }
     plan
 }
 
-/// A metadata-only pre-check for "this enum can print as `enum` syntax":
-/// an enum, not abstract, with `java/lang/Enum` as its superclass, whose
-/// `<clinit>` does nothing but assemble the constants and `$VALUES`.
+/// A metadata-only pre-check for "this enum can print as `enum` syntax", used
+/// only to let `enum_switch` write `case CONST:` (ADR 0022 §5 condition 6).
 ///
-/// This is a deliberate *approximation* of `emit::is_simple_enum`, which reads
-/// the lifted `<clinit>` body; it only decides whether `enum_switch` may write
-/// `case CONST:`. It must therefore stay conservative in exactly one direction:
-/// any instruction that `emit` would turn into a third statement (a user static
-/// initializer, a second constructed type, a branch, an exception handler) makes
-/// the class print as a degraded `final class`, where `case CONST:` does not
-/// compile at all (ADR 0021 §10).
-fn prints_as_enum(class: &ClassFile) -> bool {
-    if !class.access.contains(AccessFlags::ENUM) || class.access.contains(AccessFlags::ABSTRACT) {
+/// Two shapes qualify. An enum with a classified constant body is **promoted**
+/// by `enum_body` regardless of abstractness, constructor arguments or user
+/// static initialization (ADR 0021 §1/§3), so it always prints as `enum`. The
+/// rest keeps the v0.1 approximation of `emit::is_simple_enum`: an enum, not
+/// abstract, with `java/lang/Enum` as its superclass, whose `<clinit>` does
+/// nothing but assemble the constants and `$VALUES`. That approximation must
+/// stay conservative in one direction: any instruction that `emit` would turn
+/// into a third statement (a user static initializer, a second constructed
+/// type, a branch, an exception handler) makes the class print as a degraded
+/// `final class`, where `case CONST:` does not compile at all (ADR 0021 §10).
+/// The final fact is always the declaration: `emit::refuse_degraded_enum_switches`
+/// re-checks every restored label after `local_class`.
+fn prints_as_enum(class: &ClassFile, promoted: &BTreeSet<ClassRef>) -> bool {
+    if !class.access.contains(AccessFlags::ENUM) {
+        return false;
+    }
+    if promoted.contains(&class.this_class) {
+        return true;
+    }
+    if class.access.contains(AccessFlags::ABSTRACT) {
         return false;
     }
     if class.super_class.as_ref().map(ClassRef::as_str) != Some("java/lang/Enum") {
@@ -339,6 +438,51 @@ fn prints_as_enum(class: &ClassFile) -> bool {
     })
 }
 
+/// Classes that only exist as the trailing marker parameter of a promoted
+/// enum's synthetic accessor constructor: anonymous, `ACC_SYNTHETIC`, empty,
+/// extending `Object`. They are compiler artifacts with no source form.
+fn marker_holders(
+    full: &BTreeMap<ClassRef, ClassFile>,
+    promoted: &BTreeSet<ClassRef>,
+) -> BTreeSet<ClassRef> {
+    let mut holders = BTreeSet::new();
+    for host in promoted {
+        let Some(parsed) = full.get(host) else {
+            continue;
+        };
+        for method in &parsed.methods {
+            if &*method.name != "<init>" || !method.flags.contains(AccessFlags::SYNTHETIC) {
+                continue;
+            }
+            let Some(crate::model::TypeRef::Class(marker)) = method.desc.params.last() else {
+                continue;
+            };
+            let Some(candidate) = full.get(marker) else {
+                continue;
+            };
+            let anonymous = candidate
+                .inner_classes
+                .iter()
+                .find(|entry| entry.inner == candidate.this_class)
+                .is_some_and(|entry| entry.inner_name.is_none());
+            let class_level_enclosing = candidate
+                .enclosing
+                .as_ref()
+                .is_some_and(|enclosing| enclosing.method.is_none());
+            if candidate.access.contains(AccessFlags::SYNTHETIC)
+                && candidate.fields.is_empty()
+                && candidate.methods.is_empty()
+                && candidate.super_class.as_ref().map(ClassRef::as_str) == Some("java/lang/Object")
+                && anonymous
+                && class_level_enclosing
+            {
+                holders.insert(marker.clone());
+            }
+        }
+    }
+    holders
+}
+
 enum Host {
     Present(ClassRef),
     /// The chain passes through a local/anonymous host: the output root and the
@@ -388,7 +532,27 @@ fn local_root(
             }
             local_root(&host, shapes, meta, seen)
         }
+        // A local class declared in a constant body's method belongs to the
+        // enum's output unit (ADR 0021 §5).
+        Shape::EnumBody(host) => local_root(host, shapes, meta, seen),
         Shape::Holder => LocalHost::Missing(class.clone()),
+    }
+}
+
+/// The output unit of a class that must own a file (a body's host enum), or
+/// `None` when any link is outside the unit.
+fn output_root(
+    class: &ClassRef,
+    shapes: &BTreeMap<ClassRef, Shape>,
+    meta: &BTreeMap<ClassRef, ClassFile>,
+) -> Option<ClassRef> {
+    match shapes.get(class)? {
+        Shape::TopLevel => Some(class.clone()),
+        Shape::Member(chain) => match host_of(chain, shapes, meta) {
+            Host::Present(root) => Some(root),
+            _ => None,
+        },
+        Shape::Deferred | Shape::EnumBody(_) | Shape::Holder => None,
     }
 }
 
@@ -409,7 +573,7 @@ fn host_of(
     for link in &chain[..chain.len() - 1] {
         match shapes.get(link) {
             Some(Shape::TopLevel | Shape::Member(_)) => {}
-            Some(Shape::Deferred) => {
+            Some(Shape::Deferred | Shape::EnumBody(_)) => {
                 let parent = chain[chain.len() - 2].clone();
                 return match local_root(link, shapes, meta, &mut BTreeSet::new()) {
                     LocalHost::Present(root) => Host::ThroughLocal(root, parent),

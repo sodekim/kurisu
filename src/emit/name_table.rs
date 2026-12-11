@@ -5,7 +5,7 @@
 //! `java.lang` stripped for readability. That is always legal Java and keeps
 //! the skeleton deterministic without an import collector.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::body::{Body, Stmt};
 use crate::ir::unit::{ClassDecl, Unit};
@@ -17,17 +17,28 @@ pub(crate) struct NameTable {
     root_standalone: bool,
     /// Inline local classes, printed by their `InnerClasses.inner_name`.
     locals: BTreeMap<ClassRef, String>,
+    /// Enum constant bodies (ADR 0021): their instances have no source name.
+    constant_bodies: BTreeSet<ClassRef>,
 }
 
 impl NameTable {
     pub(crate) fn new(unit: &Unit) -> Self {
         let mut locals = BTreeMap::new();
         collect_names(&unit.root, &mut locals);
+        let mut constant_bodies = BTreeSet::new();
+        collect_constant_bodies(&unit.root, &mut constant_bodies);
         Self {
             root: unit.root.name.clone(),
             root_standalone: unit.root.standalone,
             locals,
+            constant_bodies,
         }
+    }
+
+    /// A promoted constant body: an instance member access on it is written
+    /// unqualified, because the source has no name for the body (ADR 0021 §2).
+    pub(crate) fn is_constant_body(&self, class: &ClassRef) -> bool {
+        self.constant_bodies.contains(class)
     }
 
     pub(crate) fn is_root(&self, class: &ClassRef) -> bool {
@@ -82,6 +93,18 @@ impl NameTable {
     }
 }
 
+fn collect_constant_bodies(decl: &ClassDecl, bodies: &mut BTreeSet<ClassRef>) {
+    for constant in &decl.enum_constants {
+        if let Some(body) = &constant.body {
+            bodies.insert(body.name.clone());
+            collect_constant_bodies(body, bodies);
+        }
+    }
+    for inner in &decl.inner {
+        collect_constant_bodies(inner, bodies);
+    }
+}
+
 fn collect_names(decl: &ClassDecl, locals: &mut BTreeMap<ClassRef, String>) {
     if decl.kind == crate::ir::unit::ClassKind::Local && !decl.standalone {
         if let Some(name) = &decl.inner_name {
@@ -90,6 +113,13 @@ fn collect_names(decl: &ClassDecl, locals: &mut BTreeMap<ClassRef, String>) {
     }
     for inner in &decl.inner {
         collect_names(inner, locals);
+    }
+    // A promoted constant body is a declaration of this unit too (ADR 0021 §7):
+    // its local classes are printed by their `inner_name` like any other.
+    for constant in &decl.enum_constants {
+        if let Some(body) = &constant.body {
+            collect_names(body, locals);
+        }
     }
     for method in &decl.methods {
         if let Some(body) = &method.body {

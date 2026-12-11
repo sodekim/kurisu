@@ -32,6 +32,17 @@ const UNITS: &[(&str, u32)] = &[
     ("EnumSwitchCross", 0),
     ("EnumSwitchKept", 1),
     ("AccessorCtor", 2),
+    // M2: enum constant body promotion (ADR 0021). A claimed body is written
+    // inside its enum's file, so it never counts as degraded.
+    ("EnumBody", 0),
+    ("EnumBodyArgs", 0),
+    ("EnumBodyAbstract", 0),
+    ("EnumBodyEmpty", 0),
+    ("EnumBodyMembers", 0),
+    ("EnumBodyNested", 0),
+    ("EnumBodyAccess", 0),
+    ("EnumBodyStatic", 0),
+    ("EnumBodyNestedEnum", 0),
     // M3: merge-point evidence and the type hierarchy (ADR 0023).
     ("TypesMerge", 0),
 ];
