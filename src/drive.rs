@@ -140,7 +140,10 @@ pub struct MethodReport {
     /// placeholder, so this is the guard a late `stub` merge needs: a report
     /// built before `inits`/`emit` decides is corrected from the declaration,
     /// and the placeholder total may only grow for a real body (spec §7.2).
-    pub code: bool,
+    ///
+    /// Crate-private: the public `Report`/`MethodReport` shape is v0.1's
+    /// (spec §3.3, spec v0.1 §3.3), and the batch layer is the only reader.
+    pub(crate) code: bool,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -389,6 +389,13 @@ pub struct DiagError {
     /// Explicit rendering subject for diagnostics that are not about a method
     /// (pool lookups name the external class, not the class under work).
     pub(crate) subject: Option<String>,
+    /// The declaration a unit-wide pass refused. `inits` and `emit` walk the
+    /// whole output unit (root, members, constant bodies, inlined locals), so
+    /// their diagnostics must name the class they belong to; the batch layer
+    /// routes each one to that candidate instead of piling them on the root
+    /// (spec §7.2). `None` for diagnostics that are scoped by their method or
+    /// subject already.
+    pub(crate) owner: Option<crate::model::ClassRef>,
 }
 
 impl DiagError {
@@ -401,7 +408,32 @@ impl DiagError {
             message: message.into(),
             method: None,
             subject: None,
+            owner: None,
         }
+    }
+
+    /// Name the declaration this diagnostic belongs to. Monotone: a nested
+    /// class tags its own diagnostics first, so an outer walk never overwrites
+    /// the inner owner.
+    pub(crate) fn set_owner(&mut self, class: crate::model::ClassRef) {
+        if self.owner.is_none() {
+            self.owner = Some(class);
+        }
+    }
+
+    pub(crate) fn owner(&self) -> Option<&crate::model::ClassRef> {
+        self.owner.as_ref()
+    }
+
+    pub(crate) fn for_class(mut self, class: crate::model::ClassRef) -> Self {
+        self.set_owner(class);
+        self
+    }
+
+    /// Drop the owner once the batch layer has routed the diagnostic; a
+    /// routed diagnostic renders against the candidate it was routed to.
+    pub(crate) fn clear_owner(&mut self) {
+        self.owner = None;
     }
 
     pub(crate) fn with_subject(mut self, subject: impl Into<String>) -> Self {

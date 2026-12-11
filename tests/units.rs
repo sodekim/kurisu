@@ -876,6 +876,25 @@ fn a_standalone_class_keeps_the_accessor_constructor_with_an_object_marker() {
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
     assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
+    // The marker class is not a candidate and not `skipped`: it is a compiler
+    // artifact with no source form, so it must not move any summary column
+    // (only holders are skipped; ADR 0022 §1, ADR 0017 §3).
+    assert_eq!(batch.summary.candidates, 3, "{}", batch.summary);
+    assert_eq!(batch.summary.skipped, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+    assert!(
+        batch
+            .candidates
+            .iter()
+            .all(|candidate| candidate.class != "demo/AccessorCtor$1"),
+        "the accessor marker is not a candidate: {:?}",
+        batch
+            .candidates
+            .iter()
+            .map(|candidate| candidate.class.as_str())
+            .collect::<Vec<_>>()
+    );
     let host = fs::read_to_string(out.join("demo/AccessorCtor.java")).expect("host source");
     assert!(
         host.contains("Box(int p0, Object p1) {"),

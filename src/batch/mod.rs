@@ -241,26 +241,36 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
                     ));
                 }
                 if let Some(host) = plan.enum_body_unhosted.get(class) {
-                    // A body is classified as one only when its host enum parsed
-                    // into this plan, so the host is always *in* the input unit:
-                    // what it lacks is a writable place (its own host chain is
-                    // missing, so the enum itself fails `MissingHost`). Saying
-                    // the host is absent would be wrong (ADR 0021 §6).
-                    let because = match plan.missing_host.get(host) {
-                        Some(missing) => {
-                            format!("its own host {} is not in the input unit", missing.as_str())
-                        }
-                        None => "it has no writable place in this unit".to_string(),
-                    };
-                    let error = DiagError::new(
-                        Stage::Emit,
-                        DiagCode::EnumConstantBodyUnhosted,
+                    // Two shapes land here (ADR 0021 §6). The host is *in* the
+                    // unit but cannot be written — its own host chain is
+                    // missing, so the enum itself fails `MissingHost` — or the
+                    // host is absent entirely (not an entry, `-cp`-only, or its
+                    // classfile did not parse). The message must say which.
+                    let message = if plan.meta.contains_key(host) {
+                        let because = match plan.missing_host.get(host) {
+                            Some(missing) => format!(
+                                "its own host {} is not in the input unit",
+                                missing.as_str()
+                            ),
+                            None => "it has no writable place in this unit".to_string(),
+                        };
                         format!(
                             "host enum {} is in the input unit but cannot be written ({because}), so constant body {} has no place to live",
                             host.as_str(),
                             class.as_str()
-                        ),
-                    );
+                        )
+                    } else {
+                        // Absent, `-cp`-only, or a classfile that did not even
+                        // survive enumeration: all of them leave the body with
+                        // no host to write into.
+                        format!(
+                            "host enum {} is not a usable class of the input unit, so constant body {} has no place to live",
+                            host.as_str(),
+                            class.as_str()
+                        )
+                    };
+                    let error =
+                        DiagError::new(Stage::Emit, DiagCode::EnumConstantBodyUnhosted, message);
                     let mut lines = entry_diags(&candidate.diags);
                     lines.push(error.render_line(class.as_str()));
                     outcomes.push(CandidateOutcome::failed(
@@ -868,6 +878,16 @@ fn drive_output_unit(
         }
     };
 
+    // `inits`/`emit` walked the whole tree and named each diagnostic's
+    // declaration; route them before any report is built (spec §7.2).
+    let mut late_diags: BTreeMap<String, Vec<(usize, DiagError)>> = BTreeMap::new();
+    let mut tree_diags = route_tree_diags(emitted.diags, &root_class.this_class, &mut late_diags);
+    tree_diags.extend(route_tree_diags(
+        std::mem::take(&mut unit_ir.diags),
+        &root_class.this_class,
+        &mut late_diags,
+    ));
+
     // Host file first: every standalone class depends on it.
     if let Err(error) = writer.write(&file, &emitted.source) {
         let diag = DiagError::new(
@@ -895,12 +915,7 @@ fn drive_output_unit(
         root_stubs[index] = Some(diag.code);
         root_diags.push((index, diag));
     }
-    for diag in emitted.diags {
-        root_diags.push((diag.method_index().unwrap_or(usize::MAX), diag));
-    }
-    for diag in &unit_ir.diags {
-        root_diags.push((diag.method_index().unwrap_or(usize::MAX), diag.clone()));
-    }
+    root_diags.extend(tree_diags);
     merge_refused(
         &mut root_stubs,
         &mut root_diags,
@@ -946,6 +961,11 @@ fn drive_output_unit(
             refused_by_class.get(&class.this_class),
         );
         sync_decl_stubs(find_decl(&unit_ir.root, &class.this_class), &mut stubs);
+        collected.extend(
+            late_diags
+                .remove(class.this_class.as_str())
+                .unwrap_or_default(),
+        );
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class.this_class));
         let report = drive::build_report(&class, &stats, &stubs, passes);
@@ -981,6 +1001,7 @@ fn drive_output_unit(
             find_decl(&unit_ir.root, &ClassRef::new(name.as_str())),
             &mut report,
         );
+        collected.extend(late_diags.remove(name.as_str()).unwrap_or_default());
         let mut diags = drive::sort_collected_diags(collected);
         diags.extend(entry_diag_errors(plan, &class));
         let dump = local_dumps.remove(&name).flatten();
@@ -1061,11 +1082,24 @@ fn drive_output_unit(
             .collect();
         mark_refused(&mut report, &mut collected, &standalone_refused);
         // The standalone class is its own output unit: `inits`/`emit` decided
-        // on this declaration after the report was built (spec §7.2).
+        // on this declaration after the report was built (spec §7.2). Its own
+        // diagnostics belong to this candidate; a nested member's are parked
+        // for the member's own report.
         sync_report_stubs(Some(&standalone_unit.root), &mut report);
+        let mut own = route_tree_diags(
+            std::mem::take(&mut standalone_unit.diags),
+            &decl.name,
+            &mut late_diags,
+        );
+        own.extend(route_tree_diags(
+            rendered.diags,
+            &decl.name,
+            &mut late_diags,
+        ));
+        own.extend(late_diags.remove(name.as_str()).unwrap_or_default());
         let mut diags: Vec<DiagError> = drive::sort_collected_diags(collected);
         diags.extend(local_class_diags(&local_outcome.diags, &name));
-        diags.extend(rendered.diags.clone());
+        diags.extend(own.into_iter().map(|(_, diag)| diag));
         outcomes.push(CandidateOutcome::written(
             name,
             UnitVerdict::Output,
@@ -1091,6 +1125,8 @@ fn drive_output_unit(
                     find_decl(&unit_ir.root, &ClassRef::new(name.as_ref())),
                     &mut report,
                 );
+                let mut collected = collected;
+                collected.extend(late_diags.remove(name.as_str()).unwrap_or_default());
                 let sorted = drive::sort_collected_diags(collected);
                 let mut all = sorted;
                 all.extend(diags);
@@ -1164,6 +1200,7 @@ fn drive_output_unit(
             ),
         };
         if let Some(target) = target {
+            collected.extend(late_diags.remove(name.as_str()).unwrap_or_default());
             let mut diags = drive::sort_collected_diags(std::mem::take(&mut collected));
             diags.extend(local_class_diags(&local_outcome.diags, &name));
             outcomes.push(CandidateOutcome::written(
@@ -1181,6 +1218,21 @@ fn drive_output_unit(
             ));
         }
     }
+    if !late_diags.is_empty() {
+        // Every declaration in this tree belongs to a candidate, so this is a
+        // safety net: never drop a diagnostic a pass recorded. Render it on the
+        // root rather than lose it (the root is always the first outcome).
+        if let Some(root) = outcomes
+            .iter_mut()
+            .find(|outcome| outcome.report.class == planned.root.as_str())
+        {
+            for (owner, diags) in late_diags {
+                for (_, diag) in diags {
+                    root.diags.push(diag.render_line(&owner));
+                }
+            }
+        }
+    }
     outcomes
 }
 
@@ -1192,13 +1244,40 @@ fn local_class_diags(diags: &[DiagError], class: &str) -> Vec<DiagError> {
         .collect()
 }
 
-/// The declaration a candidate's report is built for: the root itself, or a
-/// member class folded into it.
+/// The declaration a candidate's report is built for, anywhere in the output
+/// unit's tree: the root itself, a folded member, an enum constant body (or a
+/// member of one), a local class in any method body, or an inline anonymous
+/// class. A late placeholder the declaration wrote must reach its report
+/// (spec §7.2), so this walk has to cover the whole tree, not just `inner`.
 fn find_decl<'a>(decl: &'a ClassDecl, name: &ClassRef) -> Option<&'a ClassDecl> {
-    if &decl.name == name {
-        return Some(decl);
+    local_class::find_class(decl, name.as_str())
+}
+
+/// A unit-wide pass (`inits`, `emit`) names the declaration it refused; its
+/// diagnostics belong to the candidate that owns that declaration, not to the
+/// root (spec §7.2). Root-owned and unowned diagnostics stay with the root;
+/// every other owner is parked in `late` for its candidate to drain.
+fn route_tree_diags(
+    diags: Vec<DiagError>,
+    root: &ClassRef,
+    late: &mut BTreeMap<String, Vec<(usize, DiagError)>>,
+) -> Vec<(usize, DiagError)> {
+    let mut root_diags = Vec::new();
+    for mut diag in diags {
+        let index = diag.method_index().unwrap_or(usize::MAX);
+        let owner = diag.owner().map(|class| class.as_str().to_string());
+        match owner {
+            Some(owner) if owner != root.as_str() => {
+                diag.clear_owner();
+                late.entry(owner).or_default().push((index, diag));
+            }
+            _ => {
+                diag.clear_owner();
+                root_diags.push((index, diag));
+            }
+        }
     }
-    decl.inner.iter().find_map(|inner| find_decl(inner, name))
+    root_diags
 }
 
 /// A body may be refused after `decompile_methods` built `stubs`: `inits`
@@ -1591,6 +1670,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::ir::body::Stmt;
     use crate::ir::unit::{ClassKind, MethodDecl, MethodId};
     use crate::model::{ClassFile, MethodDescriptor, MethodInfo};
 
@@ -1795,6 +1875,67 @@ mod tests {
         mark_refused(&mut report, &mut collected, &[(0, diag)]);
         assert_eq!(report.methods[0].stub, Some(DiagCode::EnumSwitchUnresolved));
         assert_eq!(collected.len(), 1);
+    }
+
+    /// `find_decl` must reach every candidate's declaration, or a late
+    /// placeholder never reaches the report that counts it (spec §7.2). The
+    /// positions are a folded member (`inner`), a local class in a method body
+    /// (any statement slot), an enum constant body, and a member of one.
+    #[test]
+    fn the_declaration_walk_covers_locals_bodies_and_body_members() {
+        let named = |name: &str| {
+            let mut class = class_with_code(&[true]);
+            class.this_class = ClassRef::new(name);
+            class
+        };
+        let root_class = named("demo/Host");
+        let local_class = named("demo/Host$1Local");
+        let body_class = named("demo/E$1");
+        let member_class = named("demo/E$1$Helper");
+
+        let mut member_decl = decl_with_stub(&member_class, 0, Some(DiagCode::Unrepresentable));
+        member_decl.kind = ClassKind::Member;
+        let mut body_decl = decl_with_stub(&body_class, 0, Some(DiagCode::CtorUnrepresentable));
+        body_decl.kind = ClassKind::EnumConstantBody;
+        body_decl.inner.push(member_decl);
+        let mut local_decl = decl_with_stub(&local_class, 0, Some(DiagCode::Unrepresentable));
+        local_decl.kind = ClassKind::Local;
+
+        let mut root_decl = decl_with_stub(&root_class, 0, None);
+        root_decl.methods[0].body = Some(crate::ir::body::Body {
+            root: Stmt::LocalClass(Box::new(local_decl)),
+            types: Default::default(),
+            vars: Default::default(),
+        });
+        root_decl
+            .enum_constants
+            .push(crate::ir::unit::EnumConstantDecl {
+                field: Arc::new(crate::model::FieldInfo {
+                    flags: crate::model::AccessFlags::ENUM,
+                    name: Arc::from("A"),
+                    desc: crate::model::TypeRef::Class(body_class.this_class.clone()),
+                    signature: None,
+                    constant: None,
+                }),
+                args: Vec::new(),
+                types: Arc::new(Default::default()),
+                body: Some(body_decl),
+            });
+
+        for class in [&body_class, &member_class, &local_class] {
+            let mut report = drive::build_report(class, &[None], &[None], empty_passes());
+            assert_eq!(report.totals.placeholders, 0);
+            sync_report_stubs(find_decl(&root_decl, &class.this_class), &mut report);
+            assert_eq!(
+                report.totals.placeholders,
+                1,
+                "{} is found by the declaration walk",
+                class.this_class.as_str()
+            );
+            assert!(report.methods[0].stub.is_some());
+        }
+        // A name that is not in the tree stays `None` instead of aliasing a host.
+        assert!(find_decl(&root_decl, &ClassRef::new("demo/Host$2Missing")).is_none());
     }
 
     #[test]
