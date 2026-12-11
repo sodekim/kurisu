@@ -25,6 +25,7 @@ const POSITIVE: &[&str] = &[
     "EnumBodyAccess",
     "EnumBodyStatic",
     "EnumBodyNestedEnum",
+    "EnumBodyStaticOwner",
 ];
 
 fn fixture_dir(name: &str) -> PathBuf {
@@ -283,6 +284,12 @@ fn a_constant_body_is_absorbed_into_a_promoted_enum() {
             !source.contains("$VALUES") && !source.contains("$values"),
             "{name} must not print the enum machinery:\n{source}"
         );
+        // ADR 0021 §5: a constant body has no source name, so not even a
+        // field/method owner may print it (`E$1.B`, `E$1.helper()`).
+        assert!(
+            !source.contains(&format!("{name}$")),
+            "{name} must not print a constant body name:\n{source}"
+        );
         // The output tree is the recompile gate of this milestone.
         recompile(&support::javac8(), &work, &out);
     }
@@ -306,6 +313,51 @@ fn a_missing_constant_body_is_a_class_level_failure() {
     let host = classes.join("demo/EnumBody.class");
     let output = run(&[host.to_str().expect("path")]);
     assert_failure(&output, 5, DiagCode::EnumConstantBodyUnsupported.as_str());
+}
+
+/// ADR 0021 §6: a member enum whose own host is missing cannot be written, but
+/// the enum itself *is* in the input unit. Its constant body keeps
+/// `EnumConstantBodyUnhosted`, and the message must say why the host has no
+/// place to live instead of claiming the host is absent.
+#[test]
+fn a_body_of_an_unwritable_host_enum_names_the_real_reason() {
+    let work = work_dir("negative-unwritable-host");
+    let classes = compile_sources(&work, &fixture_dir("EnumBodyNestedEnum").join("src"));
+    // Drop the outer class: `Kind` loses its host and `Kind$1` loses its enum.
+    let input = work.join("input");
+    fs::create_dir_all(input.join("demo")).expect("input dir");
+    for entry in fs::read_dir(classes.join("demo")).expect("classes dir") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("file name");
+        if name == "EnumBodyNestedEnum.class" {
+            continue;
+        }
+        fs::copy(&path, input.join("demo").join(name))
+            .unwrap_or_else(|error| panic!("copy {}: {error}", path.display()));
+    }
+    let out = work.join("out");
+    let output = run(&[
+        "-o",
+        out.to_str().expect("out"),
+        input.to_str().expect("path"),
+    ]);
+    assert_failure(&output, 6, DiagCode::EnumConstantBodyUnhosted.as_str());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("is in the input unit but cannot be written"),
+        "the message must name the real reason:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("its own host demo/EnumBodyNestedEnum is not in the input unit"),
+        "the message must carry the missing host chain:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("is not in the input unit, so constant body"),
+        "the host enum is in the unit, so it must not be called absent:\n{stderr}"
+    );
 }
 
 /// ADR 0021 §9 negative: the constant creation is no longer recognisable as

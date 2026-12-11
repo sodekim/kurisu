@@ -1794,8 +1794,9 @@ fn is_generated_enum_method(method: &MethodInfo, class: &ClassFile) -> bool {
 }
 
 /// A local/anonymous/constant-body declaration for the unit-level passes. A
-/// constant body keeps its constructor for now: `enum_body` turns the residual
-/// statements into the body's `initializer` (ADR 0021 §2).
+/// constant body keeps its constructor for now: `enum_body` claims the
+/// declaration, and `inits` (`demote_constant_body_ctor`) turns the residual
+/// `<init>` statements into the body's `initializer` (ADR 0021 §2).
 pub(crate) fn prepare_enum_body_decl(
     class: &ClassFile,
     nest: &NestPlan,

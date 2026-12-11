@@ -729,7 +729,7 @@ pub enum ExprKind { /* v0.1 */,
 
 **枚举常量体增量（ADR 0021 §7）**。`enum_body`（单元级 pass，不进 `PassId`/`--dump-after`）在 `local_class` 之前跑，把一个已被分类的 body 声明写进宿主的 `enum_constants`：
 
-- `ClassKind::EnumConstantBody`：body 没有源码名、没有 captures、不打印 header；`initializer` 承载其 `<init>` 去掉 `super(...)` 后的残余语句，`super_`/`interfaces` 恒为空，`<init>` 在 `inits` 里被丢弃。
+- `ClassKind::EnumConstantBody`：body 没有源码名、没有 captures、不打印 header；`initializer` 承载其 `<init>` 去掉 `super(...)` 后的残余语句（由 `inits` 的 `demote_constant_body_ctor` 填入，`enum_body` 只挂声明），`super_`/`interfaces` 恒为空，`<init>` 在 `inits` 里被丢弃。
 - `enum_constants` 非空就是**提升形态**：常量列表按 `ACC_ENUM` 字段顺序打印，`args` 来自 `<clinit>` 的构造调用（去掉 `String`/`int`），`body` 是那段 `{ ... }`。`EnumConstantDecl.field` 决定名字与顺序；`args` 的 `TypeVarId` 属 `types`（宿主的 `<clinit>` 表），不是常量体自己的表。
 - 被认领的 body 不再进入 `local_class` 的候选集；body 方法里的局部/匿名类照常由 `local_class` 放进 body 声明的 `methods`/`initializer`。
 - `enum_constants` 为空表示不是提升形态；简单 enum 与降级 enum 都保持这个形态。
