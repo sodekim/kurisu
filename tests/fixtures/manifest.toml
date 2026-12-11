@@ -584,6 +584,19 @@ diagnostics = ["error[Unrepresentable]"]
 exit = 4
 summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=1 degraded=0"
 
+# Exit 4 from a refused `case CONST:` (ADR 0021 §10): the enum is written as a
+# degraded `final class`, so both switches — the one in its own member class
+# (same output unit) and the one in a separate class (cross-unit) — become
+# placeholders. The rest of the tree still recompiles and runs.
+[[unit]]
+name = "EnumSwitchDegraded"
+unit = "units/EnumSwitchDegraded"
+main = "demo.EnumSwitchDegradedProbe"
+stdout = "units/EnumSwitchDegraded/expected.txt"
+diagnostics = ["error[EnumSwitchUnresolved]", "error[EnumSwitchUnresolved]"]
+exit = 4
+summary = "candidates=3 files=2 failed=0 skipped=0 placeholders=2 degraded=0"
+
 [[unit]]
 name = "DupEntry"
 unit = "units/DupEntry"

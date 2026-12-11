@@ -27,7 +27,7 @@ use serde::Deserialize;
 mod support;
 use support::units::{self, materialize_mutated, Mutation, Unit, Variant};
 
-/// The 18 positive + 18 negative rows of ADR 0027 §6, in declaration order.
+/// The 19 positive + 18 negative rows of ADR 0027 §6, in declaration order.
 const MATRIX: &[&str] = &[
     // Positive (exit 0/4).
     "FoldLocal",
@@ -43,6 +43,7 @@ const MATRIX: &[&str] = &[
     "CpExternalNoCp",
     "JarTree",
     "Placeholder",
+    "EnumSwitchDegraded",
     "DupEntry",
     "Misplaced",
     "MultiRelease",
@@ -622,13 +623,19 @@ fn recompile_gate(case: &Case, unit: &Unit, paths: &Paths, javac: &Path) -> Path
         let bytes = fs::read(&class_file).unwrap_or_else(|error| {
             panic!("{name}: cannot read {}: {error}", class_file.display())
         });
+        let header = units::class_header(&bytes);
         assert!(
-            !contains(&bytes, b"EnclosingMethod"),
-            "{name}: {relative} must be a top-level class, not a local/anonymous one"
+            !header
+                .attributes
+                .iter()
+                .any(|attribute| attribute == "EnclosingMethod"),
+            "{name}: {relative} must be a top-level class, not a local/anonymous one (attributes: {:?})",
+            header.attributes
         );
         let source_name = format!("{simple}.java");
-        assert!(
-            contains(&bytes, source_name.as_bytes()),
+        assert_eq!(
+            header.source_file.as_deref(),
+            Some(source_name.as_str()),
             "{name}: {relative} must name itself in SourceFile"
         );
     }
@@ -643,12 +650,6 @@ fn path_inside(unit: &Unit, entry: &str) -> bool {
         }
     }
     false
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
 }
 
 /// ADR 0019 §5 step 4, ADR 0027 §5: the unchanged `B|` surface of the original
