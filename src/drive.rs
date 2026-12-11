@@ -478,6 +478,33 @@ pub(crate) fn decompile_class(
     opts: &Options,
     pool: &ClassPool,
 ) -> Result<Output, DiagError> {
+    // ADR 0021 §5/§6: a constant body has no source form outside its enum's
+    // constant list, and the enum needs the body classfile to recover it. A
+    // single-class input has neither, so both are class-level failures.
+    if let Some(host) = crate::enum_body::constant_body_host(class) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EnumConstantBodyUnhosted,
+            format!(
+                "{} is an enum constant body of {}, which is not in the input unit",
+                class.this_class.source_name(),
+                host.source_name()
+            ),
+        ));
+    }
+    if class.access.contains(crate::model::AccessFlags::ENUM) {
+        if let Some(body) = crate::enum_body::constructed_constant_bodies(class).first() {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EnumConstantBodyUnsupported,
+                format!(
+                    "{} constructs the constant body {}, which is not in the input unit",
+                    class.this_class.source_name(),
+                    body.source_name()
+                ),
+            ));
+        }
+    }
     let view = PoolView::new(class, pool);
     let nest = nest::plan(class);
     let plan = UnitPlan::single(&class.this_class);

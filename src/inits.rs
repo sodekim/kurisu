@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::TypeTable;
-use crate::ir::unit::{ClassDecl, FieldInit, MethodDecl, Unit};
+use crate::ir::unit::{ClassDecl, ClassKind, FieldInit, MethodDecl, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{AccessFlags, ClassRef, Constant, Primitive, TypeRef};
 
@@ -31,7 +31,11 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         promote_interface_static_init(class)?;
     }
 
-    let enum_class = class.flags.contains(AccessFlags::ENUM);
+    // A constant body's classfile carries `ACC_ENUM`, but it is not an enum
+    // declaration: it is the `{ ... }` of one constant and inherits `Enum` from
+    // its host (ADR 0021 §2).
+    let enum_class =
+        class.flags.contains(AccessFlags::ENUM) && class.kind != ClassKind::EnumConstantBody;
     let simple_enum = enum_class && class.methods.iter().any(|method| method.enum_header);
     let complex_enum = enum_class && !simple_enum;
 
@@ -61,6 +65,12 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
 
     hoist_constructor_dispatchers(class);
     recover_instance_inits(class);
+    if class.kind == ClassKind::EnumConstantBody {
+        // ADR 0021 §2: a constant body prints no constructor. After the leading
+        // field stores are hoisted, the residual `<init>` statements become the
+        // body's instance initializer block.
+        demote_constant_body_ctor(class);
+    }
     repair_final_fields(class, diags);
     if simple_enum {
         strip_simple_enum_heads(class);
@@ -75,6 +85,11 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
 /// Local class declarations and inline anonymous classes carry their own
 /// constructors/fields; fold them after their host (ADR 0015 §11).
 fn fold_local_classes(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    for constant in &mut class.enum_constants {
+        if let Some(body) = &mut constant.body {
+            fold_class(body, diags)?;
+        }
+    }
     for method in &mut class.methods {
         if let Some(body) = &mut method.body {
             fold_stmt_local_classes(&mut body.root, diags)?;
@@ -356,6 +371,37 @@ fn assigns_state(stmt: &Stmt, state: LocalId, initial: i32) -> bool {
 
 /// Longest leading `this.field = expr` prefix per directly-super-calling
 /// constructor, promoted only where all such constructors agree.
+/// ADR 0021 §2: drop the constant body's constructor. The `super(...)` head is
+/// not printed (the enum's constant list owns construction) and the rest of the
+/// body becomes `initializer`.
+fn demote_constant_body_ctor(class: &mut ClassDecl) {
+    let Some(index) = class
+        .methods
+        .iter()
+        .position(|method| &*method.info.name == "<init>")
+    else {
+        return;
+    };
+    let method = class.methods.remove(index);
+    let Some(mut body) = method.body else {
+        return;
+    };
+    let Stmt::Seq(mut stmts) = body.root else {
+        return;
+    };
+    if matches!(stmts.first(), Some(Stmt::CtorCall { .. })) {
+        stmts.remove(0);
+    }
+    stmts.retain(|stmt| !matches!(stmt, Stmt::Return(None) | Stmt::Empty));
+    if stmts.is_empty() {
+        return;
+    }
+    body.root = Stmt::Seq(stmts);
+    if class.initializer.is_none() {
+        class.initializer = Some(body);
+    }
+}
+
 fn recover_instance_inits(class: &mut ClassDecl) {
     let fields: Vec<(Arc<str>, TypeRef)> = class
         .fields
@@ -1331,6 +1377,7 @@ mod tests {
             methods,
             static_init: None,
             inner: Vec::new(),
+            enum_constants: Vec::new(),
         }
     }
 

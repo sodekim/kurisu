@@ -26,9 +26,10 @@ use crate::classpool::{ClassPool, PoolView};
 use crate::diag::{DiagCode, DiagError, PassReport, PassStats, Stage, StructureStats};
 use crate::drive::{self, MethodOutcome, Options, PassId, Report};
 use crate::emit;
+use crate::enum_body;
 use crate::inits;
 use crate::input::{self, sniff, CandidateState, InputUnit};
-use crate::ir::unit::Unit;
+use crate::ir::unit::{ClassDecl, Unit};
 use crate::local_class::{self, LocalCandidate};
 use crate::model::{ClassFile, ClassRef, NestPlan, SyntheticPlan};
 use crate::nest;
@@ -238,6 +239,25 @@ pub(crate) fn run(input: &Path, opts: &Options) -> Result<BatchRun, DiagError> {
                         lines,
                     ));
                 }
+                if let Some(host) = plan.enum_body_unhosted.get(class) {
+                    let error = DiagError::new(
+                        Stage::Emit,
+                        DiagCode::EnumConstantBodyUnhosted,
+                        format!(
+                            "host enum {} is not in the input unit, so constant body {} has no place to live",
+                            host.as_str(),
+                            class.as_str()
+                        ),
+                    );
+                    let mut lines = entry_diags(&candidate.diags);
+                    lines.push(error.render_line(class.as_str()));
+                    outcomes.push(CandidateOutcome::failed(
+                        class.as_str().to_string(),
+                        DiagCode::EnumConstantBodyUnhosted,
+                        lines,
+                    ));
+                    continue;
+                }
                 if let Some(host) = plan.unhosted.get(class) {
                     let error = DiagError::new(
                         Stage::Emit,
@@ -293,6 +313,12 @@ fn drive_output_unit(
                 DiagCode::WriteFailed,
             ));
         }
+        for body in &planned.enum_bodies {
+            outcomes.push(CandidateOutcome::cascaded(
+                body.as_str().to_string(),
+                DiagCode::WriteFailed,
+            ));
+        }
         for local in &planned.locals {
             outcomes.push(CandidateOutcome::cascaded(
                 local.as_str().to_string(),
@@ -304,6 +330,25 @@ fn drive_output_unit(
             DiagCode::WriteFailed,
         ));
         return outcomes;
+    }
+
+    // An enum whose constant body classfile is not in the unit cannot be
+    // promoted: the enum is the failure, the whole unit follows (ADR 0021 §5/§6).
+    for candidate in std::iter::once(&planned.root).chain(planned.members.iter()) {
+        if let Some(body) = plan.missing_bodies.get(candidate) {
+            let error = DiagError::new(
+                Stage::Emit,
+                DiagCode::EnumConstantBodyUnsupported,
+                format!(
+                    "{} constructs the constant body {}, which is not in the input unit",
+                    candidate.as_str(),
+                    body.as_str()
+                ),
+            );
+            unit_failure(&mut outcomes, planned, candidate, &error);
+            writer.fail_root(&planned.root);
+            return outcomes;
+        }
     }
 
     let cursor = std::rc::Rc::new(std::cell::RefCell::new(crate::diag::PoolCursor::new(
@@ -480,6 +525,47 @@ fn drive_output_unit(
         driven_deferred.push((member_ref.clone(), parent.clone(), member_class, outcome));
     }
 
+    // Enum constant bodies (ADR 0021 §4): driven like locals, then claimed by
+    // their enum before `local_class` can see them.
+    let mut driven_bodies: Vec<(ClassRef, ClassFile, MethodOutcome)> = Vec::new();
+    for body_ref in &planned.enum_bodies {
+        let body_class = match load_class(unit, plan, body_ref) {
+            Ok(class) => class,
+            Err(error) => {
+                unit_failure(&mut outcomes, planned, body_ref, &error);
+                writer.fail_root(&planned.root);
+                return outcomes;
+            }
+        };
+        let view = PoolView::shared(&body_class, pool, cursor.clone(), pool_report.clone());
+        let body_nest = nest::plan(&body_class);
+        let driven = isolate(|| {
+            drive::decompile_methods(
+                &body_class,
+                opts,
+                &view,
+                &body_nest,
+                true,
+                unit_plan,
+                &mut synth,
+            )
+        });
+        match driven {
+            Ok(Ok(outcome)) => driven_bodies.push((body_ref.clone(), body_class, outcome)),
+            Ok(Err(error)) => {
+                unit_failure(&mut outcomes, planned, body_ref, &error);
+                writer.fail_root(&planned.root);
+                return outcomes;
+            }
+            Err(_) => {
+                let error = internal_panic(body_ref);
+                unit_failure(&mut outcomes, planned, body_ref, &error);
+                writer.fail_root(&planned.root);
+                return outcomes;
+            }
+        }
+    }
+
     let file = planned.file.clone();
     let member_inputs: Vec<emit::MemberDecl<'_>> = members
         .iter()
@@ -497,6 +583,7 @@ fn drive_output_unit(
         &root_outcome.bodies,
         &root_outcome.stubs,
         &member_inputs,
+        unit_plan,
     );
     let (mut unit_ir, mut rejected) = match assembled {
         Ok(prepared) => (prepared.unit, prepared.rejected),
@@ -507,6 +594,61 @@ fn drive_output_unit(
         }
     };
     let root_rejected = rejected.remove(&root_class.this_class).unwrap_or_default();
+
+    // Constant bodies: prepared into declarations, then claimed by their enum
+    // (ADR 0021 §2/§4). A body that cannot become a class body fails the enum,
+    // not itself (ADR 0021 §6).
+    let mut body_decls: BTreeMap<ClassRef, BodyDecl> = BTreeMap::new();
+    for (body_ref, body_class, outcome) in driven_bodies {
+        let mut outcome = outcome;
+        let body_nest = nest::plan(&body_class);
+        match emit::prepare_enum_body_decl(
+            &body_class,
+            &body_nest,
+            &synth,
+            &outcome.bodies,
+            &outcome.stubs,
+        ) {
+            Ok((decl, refused)) => {
+                let report = absorb_rejections(
+                    &body_class,
+                    &outcome.stats,
+                    &mut outcome.stubs,
+                    outcome.passes.clone(),
+                    &mut outcome.collected,
+                    refused,
+                );
+                body_decls.insert(
+                    body_ref,
+                    BodyDecl {
+                        class: body_class,
+                        decl,
+                        report,
+                        collected: outcome.collected,
+                    },
+                );
+            }
+            Err(error) => {
+                let host = body_class
+                    .enclosing
+                    .as_ref()
+                    .map(|enclosing| enclosing.class.clone())
+                    .unwrap_or_else(|| body_ref.clone());
+                let error = DiagError::new(
+                    Stage::Emit,
+                    DiagCode::EnumConstantBodyUnsupported,
+                    format!(
+                        "{} cannot be written as a constant body: {}",
+                        body_ref.as_str(),
+                        error.message
+                    ),
+                );
+                unit_failure(&mut outcomes, planned, &host, &error);
+                writer.fail_root(&planned.root);
+                return outcomes;
+            }
+        }
+    }
 
     let mut candidates: Vec<LocalCandidate> = Vec::new();
     for (local_ref, local_class, outcome) in driven_locals {
@@ -547,6 +689,7 @@ fn drive_output_unit(
     }
 
     let mut deferred_reports: BTreeMap<String, DeferredReport> = BTreeMap::new();
+    let mut body_deferred_reports: BTreeMap<String, DeferredReport> = BTreeMap::new();
     for (member_ref, parent, member_class, outcome) in driven_deferred {
         let mut outcome = outcome;
         let member_nest = nest::plan(&member_class);
@@ -569,7 +712,13 @@ fn drive_output_unit(
                     &mut outcome.collected,
                     rejected,
                 );
-                if let Some(candidate) = candidates
+                if let Some(body) = body_decls.get_mut(&parent) {
+                    body.decl.inner.push(decl);
+                    body_deferred_reports.insert(
+                        member_ref.as_str().to_string(),
+                        (parent, report, outcome.collected),
+                    );
+                } else if let Some(candidate) = candidates
                     .iter_mut()
                     .find(|candidate| candidate.decl.name == parent)
                 {
@@ -592,6 +741,22 @@ fn drive_output_unit(
                 );
             }
         }
+    }
+
+    // The enum claims its constant bodies before `local_class` runs: a claimed
+    // body never becomes a local/anonymous class, and the locals of a body
+    // method are placed into the body's own methods afterwards (ADR 0021 §4/§7).
+    let body_inputs: Vec<enum_body::BodyInput> = body_decls
+        .values()
+        .map(|body| enum_body::BodyInput {
+            class: body.class.clone(),
+            decl: body.decl.clone(),
+        })
+        .collect();
+    if let Err((host, error)) = enum_body::apply(&mut unit_ir, body_inputs) {
+        unit_failure(&mut outcomes, planned, &host, &error);
+        writer.fail_root(&planned.root);
+        return outcomes;
     }
 
     let local_outcome =
@@ -721,6 +886,31 @@ fn drive_output_unit(
         let report = drive::build_report(&class, &stats, &stubs, passes);
         outcomes.push(CandidateOutcome::written(
             class.this_class.as_str().to_string(),
+            UnitVerdict::Folded,
+            file.clone(),
+            diags,
+            report,
+        ));
+    }
+
+    // A claimed constant body is written inside its enum's `.java`, so it is a
+    // successful candidate and never a degraded one (ADR 0021 §6). Members of
+    // a body are folded into it the same way.
+    let mut enum_body_reports: BTreeMap<String, DeferredReport> = BTreeMap::new();
+    for body in body_decls.into_values() {
+        enum_body_reports.insert(
+            body.class.this_class.as_str().to_string(),
+            (body.class.this_class.clone(), body.report, body.collected),
+        );
+    }
+    enum_body_reports.extend(body_deferred_reports);
+    for (name, (class, mut report, mut collected)) in enum_body_reports {
+        let refused = refused_by_class.get(&class).cloned().unwrap_or_default();
+        mark_refused(&mut report, &mut collected, &refused);
+        let mut diags = drive::sort_collected_diags(collected);
+        diags.extend(entry_diag_errors(plan, &class));
+        outcomes.push(CandidateOutcome::written(
+            name,
             UnitVerdict::Folded,
             file.clone(),
             diags,
@@ -997,6 +1187,14 @@ fn unit_failure(
             ));
         }
     }
+    for body in &planned.enum_bodies {
+        if body != culprit {
+            outcomes.push(CandidateOutcome::cascaded(
+                body.as_str().to_string(),
+                error.code,
+            ));
+        }
+    }
     for local in &planned.locals {
         if local != culprit {
             outcomes.push(CandidateOutcome::cascaded(
@@ -1019,6 +1217,16 @@ struct ClassIr {
     class: ClassFile,
     nest: NestPlan,
     outcome: MethodOutcome,
+}
+
+/// One claimed enum constant body: its classfile, its prepared declaration, and
+/// the report its own candidates carry (ADR 0021 §6: absorbed bodies count as
+/// written, never as degraded).
+struct BodyDecl {
+    class: ClassFile,
+    decl: ClassDecl,
+    report: Report,
+    collected: Vec<(usize, DiagError)>,
 }
 
 /// One candidate's state until the summary is built.

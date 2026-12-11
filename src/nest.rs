@@ -63,7 +63,7 @@ pub(crate) fn lower(
             CtorTarget::This => Some(class.this_class.clone()),
         };
         if let Some(target) = target {
-            let verdict = trim_accessor_head(values, head, &target, plan)?;
+            let verdict = trim_accessor_head(values, head, &target, plan, class)?;
             if verdict == Verdict::Mismatch {
                 return Err(DiagError::new(
                     Stage::Nest,
@@ -281,12 +281,15 @@ fn trim_accessor_head(
     head: &mut CtorHead,
     target: &ClassRef,
     plan: &NestPlan,
+    class: &ClassFile,
 ) -> Result<Verdict, DiagError> {
     let Some(last) = head.desc.params.last().cloned() else {
         return Ok(Verdict::Untouched);
     };
     if !marker_matches(&last, target) {
-        if marker_like(&last) && !in_unit(plan, target) {
+        // ADR 0021 §7: a constant body's `super(...)` targets its enclosing
+        // enum, which the body's own `NestPlan` cannot see (it has no chain).
+        if marker_like(&last) && !in_unit(plan, target) && !is_enclosing(class, target) {
             return Ok(Verdict::Mismatch);
         }
         return Ok(Verdict::Untouched);
@@ -382,7 +385,10 @@ fn rewrite_accessor_invoke(
     if !marker_like(&last) {
         return Ok(());
     }
-    let own_nest = in_unit(plan, &owner) || owner == class.this_class;
+    let own_nest = in_unit(plan, &owner)
+        || owner == class.this_class
+        || is_enclosing(class, &owner)
+        || is_nested_in(class, &owner);
     if !is_null(values, last_arg) {
         if !own_nest {
             return Err(DiagError::new(
@@ -538,6 +544,37 @@ fn marker_like(param: &TypeRef) -> bool {
     !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// `target` is the class that lexically encloses `class`, and `class` is an
+/// enum constant body (ADR 0021 §7: the body's own `NestPlan` cannot see its
+/// host, and its `super(...)` head is dropped by `enum_body` anyway).
+fn is_enclosing(class: &ClassFile, target: &ClassRef) -> bool {
+    if crate::enum_body::constant_body_host(class).is_none() {
+        return false;
+    }
+    class
+        .enclosing
+        .as_ref()
+        .is_some_and(|enclosing| &enclosing.class == target)
+}
+
+/// `owner` is a local/anonymous class named `<class>$<digits>…` declared inside
+/// an enum constant body, so its constructor is part of the same source nest
+/// (ADR 0021 §7).
+fn is_nested_in(class: &ClassFile, owner: &ClassRef) -> bool {
+    if crate::enum_body::constant_body_host(class).is_none() {
+        return false;
+    }
+    let Some(tail) = owner.as_str().strip_prefix(class.this_class.as_str()) else {
+        return false;
+    };
+    tail.strip_prefix('$').is_some_and(|digits| {
+        digits
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_digit())
+    })
+}
+
 /// Whether `target` is declared inside the output unit (input class, a host
 /// level, or a member class nested in one of them).
 fn in_unit(plan: &NestPlan, target: &ClassRef) -> bool {
@@ -624,6 +661,24 @@ mod tests {
         assert_eq!(head.desc.params, vec![TypeRef::int()]);
     }
 
+    /// `demo/Outer` itself: the marker test's `super(...)` target's enclosing
+    /// information is irrelevant, so the classfile only needs an identity.
+    fn outer_class() -> crate::model::ClassFile {
+        crate::model::ClassFile {
+            major: 52,
+            access: crate::model::AccessFlags::empty(),
+            this_class: ClassRef::new("demo/Outer"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            signature: None,
+            fields: Vec::new(),
+            methods: Vec::new(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
     #[test]
     fn accessor_constructor_marker_and_null_argument_are_trimmed() {
         let mut values = arena(vec![
@@ -640,6 +695,7 @@ mod tests {
             &mut head,
             &ClassRef::new("demo/Outer"),
             &NestPlan::default(),
+            &outer_class(),
         )
         .expect("trim");
         assert_eq!(verdict, Verdict::Trimmed);

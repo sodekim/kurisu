@@ -10,6 +10,7 @@ mod cli;
 mod convert;
 mod drive;
 mod emit;
+mod enum_body;
 mod inits;
 mod input;
 mod ir;

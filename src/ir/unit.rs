@@ -21,6 +21,10 @@ pub(crate) enum ClassKind {
     Local,
     /// An anonymous class inlined into a `new Base(args) { ... }` expression.
     Anonymous,
+    /// The `{ ... }` after one enum constant (ADR 0021). It has no source
+    /// name, no captures and no constructor: the residual `<init>` statements
+    /// become `initializer`.
+    EnumConstantBody,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +66,24 @@ pub(crate) struct ClassDecl {
     pub methods: Vec<MethodDecl>,
     pub static_init: Option<Body>,
     pub inner: Vec<ClassDecl>,
+    /// A promoted enum's constant list (ADR 0021 §7); empty means the class is
+    /// not in the promoted form.
+    pub enum_constants: Vec<EnumConstantDecl>,
+}
+
+/// One `NAME(args) { ... }` entry of a promoted enum's constant list.
+#[derive(Clone, Debug)]
+pub(crate) struct EnumConstantDecl {
+    /// The `ACC_ENUM` field this constant is stored into: name and descriptor
+    /// come from the classfile, never from the source.
+    pub field: Arc<FieldInfo>,
+    /// Construction arguments with the `(String, int)` header removed; their
+    /// `TypeVarId`s belong to `types`.
+    pub args: Vec<Expr>,
+    /// The `<clinit>` type space the arguments were lifted from.
+    pub types: Arc<TypeTable>,
+    /// The constant body; `None` for a constant without `{ ... }`.
+    pub body: Option<ClassDecl>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +109,15 @@ pub(crate) struct MethodDecl {
     /// `Object` and the call sites pass `null` (ADR 0015 §7).
     pub accessor_marker: bool,
     pub stub: Option<DiagCode>,
+}
+
+impl PartialEq for EnumConstantDecl {
+    fn eq(&self, other: &Self) -> bool {
+        self.field.name == other.field.name
+            && self.field.desc == other.field.desc
+            && self.args == other.args
+            && self.body == other.body
+    }
 }
 
 impl PartialEq for FieldDecl {

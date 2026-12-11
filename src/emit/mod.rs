@@ -16,7 +16,7 @@ use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, Me
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{
     AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
-    MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef,
+    MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef, UnitPlan,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -44,8 +44,9 @@ pub(crate) fn prepare(
 ) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
-    let mut input = prepare_root(class, nest, synth, bodies, &mut diags)?;
-    let refused = close_references(class, &mut input)?;
+    let mut input = prepare_root(class, nest, synth, bodies, false, &mut diags)?;
+    let mut refused = normalize_enum_values(class, bodies, false, &mut input)?;
+    refused.extend(close_references(class, &mut input)?);
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -265,11 +266,14 @@ pub(crate) fn prepare_unit(
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
     members: &[MemberDecl<'_>],
+    plan: &UnitPlan,
 ) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
-    let mut root = prepare_root(class, nest, synth, bodies, &mut diags)?;
-    let refused = close_references(class, &mut root)?;
+    let promoted = plan.is_promoted_enum(&class.this_class);
+    let mut root = prepare_root(class, nest, synth, bodies, promoted, &mut diags)?;
+    let mut refused = normalize_enum_values(class, bodies, false, &mut root)?;
+    refused.extend(close_references(class, &mut root)?);
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -301,7 +305,8 @@ pub(crate) fn prepare_unit(
             ));
         }
         let static_writes = collect_static_writes(member.class, member.bodies);
-        let enum_mode = enum_mode(member.class, member.bodies);
+        let promoted = plan.is_promoted_enum(&member.class.this_class);
+        let enum_mode = enum_mode(member.class, member.bodies, promoted);
         let referenced = collect_field_references(member.class, member.bodies);
         let mut decl = prepare_input_class(
             member.class,
@@ -314,7 +319,8 @@ pub(crate) fn prepare_unit(
             &mut diags,
         )?;
         apply_stubs_to(&mut decl, member.stubs);
-        let refused = close_references(member.class, &mut decl)?;
+        let mut refused = normalize_enum_values(member.class, member.bodies, promoted, &mut decl)?;
+        refused.extend(close_references(member.class, &mut decl)?);
         if !refused.is_empty() {
             rejected.insert(member.class.this_class.clone(), refused);
         }
@@ -360,7 +366,7 @@ pub(crate) fn prepare_local_decl(
 ) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     let mut diags = Vec::new();
     let static_writes = collect_static_writes(class, bodies);
-    let enum_mode = enum_mode(class, bodies);
+    let enum_mode = enum_mode(class, bodies, false);
     let referenced = collect_field_references(class, bodies);
     let mut decl = prepare_input_class(
         class,
@@ -373,7 +379,8 @@ pub(crate) fn prepare_local_decl(
         &mut diags,
     )?;
     apply_stubs_to(&mut decl, stubs);
-    let rejected = close_references(class, &mut decl)?;
+    let mut rejected = normalize_enum_values(class, bodies, false, &mut decl)?;
+    rejected.extend(close_references(class, &mut decl)?);
     // javac's constructor Signature omits the synthetic capture parameters;
     // leaving it in would make the printed header disagree with the
     // descriptor, so local/anonymous constructors fall back to the descriptor.
@@ -411,6 +418,7 @@ fn prepare_root(
     nest: &NestPlan,
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
+    promoted: bool,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
     if nest.local_or_anonymous {
@@ -432,7 +440,7 @@ fn prepare_root(
         ));
     }
     let static_writes = collect_static_writes(class, bodies);
-    let enum_mode = enum_mode(class, bodies);
+    let enum_mode = enum_mode(class, bodies, promoted);
     let referenced = collect_field_references(class, bodies);
     prepare_input_class(
         class,
@@ -554,7 +562,9 @@ fn prepare_input_class(
     let outer_name = nest.outer_level().map(|level| format!("this${level}"));
     let mut fields = Vec::new();
     for field in &class.fields {
-        if enum_mode == EnumMode::Simple && &*field.name == "$VALUES" {
+        // A simple enum regenerates the whole `$VALUES`; a promoted one gets
+        // the constants from `enum_constants` and regenerates it as well.
+        if matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*field.name == "$VALUES" {
             continue;
         }
         if outer_name
@@ -602,9 +612,18 @@ fn prepare_input_class(
         if enum_mode != EnumMode::NotEnum && is_generated_enum_method(method, class) {
             continue;
         }
-        let simple_ctor = enum_mode == EnumMode::Simple && &*method.name == "<init>";
+        if enum_mode == EnumMode::Promoted
+            && &*method.name == "<init>"
+            && method.flags.contains(AccessFlags::SYNTHETIC)
+        {
+            // The marker shim has no source form: the constant list carries the
+            // arguments and `enum_body` removes the machinery that calls it.
+            continue;
+        }
+        let header_ctor =
+            matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*method.name == "<init>";
         let external_ctor = nest.restored && &*method.name == "<init>";
-        let elided_params = if simple_ctor {
+        let elided_params = if header_ctor {
             2
         } else if external_ctor {
             1
@@ -617,7 +636,7 @@ fn prepare_input_class(
                 info: method.clone(),
                 body: bodies.get(index).cloned().flatten(),
                 elided_params,
-                enum_header: simple_ctor,
+                enum_header: header_ctor,
                 accessor_marker: false,
                 stub: None,
             }),
@@ -647,7 +666,7 @@ fn prepare_input_class(
                     info: method.clone(),
                     body: Some(accessor_ctor_body(&method.desc, elided_params)),
                     elided_params,
-                    enum_header: simple_ctor,
+                    enum_header: header_ctor,
                     accessor_marker: true,
                     stub: None,
                 });
@@ -704,6 +723,7 @@ fn prepare_input_class(
         methods,
         static_init,
         inner: Vec::new(),
+        enum_constants: Vec::new(),
     })
 }
 
@@ -790,6 +810,7 @@ fn shell_class(level: &NestLevel, outermost: bool) -> ClassDecl {
         methods: Vec::new(),
         static_init: None,
         inner: Vec::new(),
+        enum_constants: Vec::new(),
     }
 }
 
@@ -1199,6 +1220,7 @@ fn ensure_member_stub(
         methods: Vec::new(),
         static_init: None,
         inner: Vec::new(),
+        enum_constants: Vec::new(),
     };
     if level.flags.contains(AccessFlags::INTERFACE) {
         stub.inner.clear();
@@ -1378,13 +1400,23 @@ fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut Cla
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnumMode {
     NotEnum,
+    /// Constants without arguments; the whole `<clinit>` is machinery.
     Simple,
+    /// At least one constant body is in the unit, so `enum_body` writes the
+    /// constant list (ADR 0021 §1). The enum prints as `enum` syntax whatever
+    /// its abstractness, constructor arguments or user static initialization.
+    Promoted,
+    /// A complex enum without constant bodies: v0.1's `final class` form, with
+    /// ADR 0025's `$values()` normalization.
     Complex,
 }
 
-fn enum_mode(class: &ClassFile, bodies: &[Option<Body>]) -> EnumMode {
+fn enum_mode(class: &ClassFile, bodies: &[Option<Body>], promoted: bool) -> EnumMode {
     if !class.access.contains(AccessFlags::ENUM) {
         return EnumMode::NotEnum;
+    }
+    if promoted {
+        return EnumMode::Promoted;
     }
     if is_simple_enum(class, bodies) {
         EnumMode::Simple
@@ -1694,8 +1726,216 @@ fn is_generated_enum_method(method: &MethodInfo, class: &ClassFile) -> bool {
                 && method.desc.params[0] == TypeRef::Class(ClassRef::new("java/lang/String"))
                 && method.desc.ret == TypeRef::Class(class.this_class.clone())
         }
+        // JDK 9+ `--release 8`: the private static synthetic `$values()` helper
+        // that fills `$VALUES` (ADR 0025). Never a source member.
+        "$values" => {
+            method.flags.contains(AccessFlags::SYNTHETIC)
+                && method.desc.params.is_empty()
+                && method.desc.ret == array
+        }
         _ => false,
     }
+}
+
+/// A local/anonymous/constant-body declaration for the unit-level passes. A
+/// constant body keeps its constructor for now: `enum_body` turns the residual
+/// statements into the body's `initializer` (ADR 0021 §2).
+pub(crate) fn prepare_enum_body_decl(
+    class: &ClassFile,
+    nest: &NestPlan,
+    synth: &SyntheticPlan,
+    bodies: &[Option<Body>],
+    stubs: &[Option<DiagCode>],
+) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
+    if class
+        .methods
+        .iter()
+        .any(|method| &*method.name == "<clinit>" && method.code.is_some())
+    {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EnumConstantBodyUnsupported,
+            format!(
+                "{} has a static initializer, which an enum constant body cannot carry",
+                class.this_class.source_name()
+            ),
+        ));
+    }
+    let mut diags = Vec::new();
+    let static_writes = collect_static_writes(class, bodies);
+    let referenced = collect_field_references(class, bodies);
+    let mut decl = prepare_input_class(
+        class,
+        nest,
+        bodies,
+        synth,
+        EnumMode::NotEnum,
+        &static_writes,
+        &referenced,
+        &mut diags,
+    )?;
+    decl.kind = ClassKind::EnumConstantBody;
+    decl.inner_name = None;
+    decl.standalone = false;
+    decl.super_ = None;
+    decl.interfaces.clear();
+    apply_stubs_to(&mut decl, stubs);
+    let rejected = close_references(class, &mut decl)?;
+    Ok((decl, rejected))
+}
+
+/// ADR 0025: a degraded (`EnumMode::Complex`) enum written by JDK 9+
+/// `--release 8` stores `$values()` into `$VALUES`. Rewrite that one store to
+/// the array literal javac 8 writes, keep the field and the store, and refuse
+/// any other `$values` reference explicitly (method-level for a method body,
+/// class-level for the static initializer).
+fn normalize_enum_values(
+    class: &ClassFile,
+    bodies: &[Option<Body>],
+    promoted: bool,
+    decl: &mut ClassDecl,
+) -> Result<Vec<(usize, DiagError)>, DiagError> {
+    if enum_mode(class, bodies, promoted) != EnumMode::Complex {
+        return Ok(Vec::new());
+    }
+    let enum_fields: Vec<(Arc<str>, TypeRef)> = decl
+        .fields
+        .iter()
+        .filter(|field| field.info.flags.contains(AccessFlags::ENUM))
+        .map(|field| (field.info.name.clone(), field.info.desc.clone()))
+        .collect();
+    if let Some(static_init) = decl.static_init.as_mut() {
+        rewrite_values_store(class, &enum_fields, static_init);
+        if statements_call_values(&static_init.root, &class.this_class) {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::EmitFailed,
+                format!(
+                    "the static initializer of {} calls $values() outside the $VALUES store",
+                    class.this_class.source_name()
+                ),
+            ));
+        }
+    }
+    let mut rejected = Vec::new();
+    for method in &mut decl.methods {
+        let Some(body) = method.body.as_ref() else {
+            continue;
+        };
+        if !statements_call_values(&body.root, &class.this_class) {
+            continue;
+        }
+        let index = usize::from(method.id.0);
+        method.body = None;
+        method.stub = Some(DiagCode::Unrepresentable);
+        rejected.push((
+            index,
+            DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "{} calls the dropped $values() helper of a degraded enum",
+                    method.info.name
+                ),
+            )
+            .for_method(index),
+        ));
+    }
+    Ok(rejected)
+}
+
+/// Replace `$VALUES = E.$values()` with `$VALUES = new E[] { A, B, … }`.
+fn rewrite_values_store(class: &ClassFile, elements: &[(Arc<str>, TypeRef)], body: &mut Body) {
+    let Stmt::Seq(stmts) = &mut body.root else {
+        return;
+    };
+    let array = TypeRef::Array(Box::new(TypeRef::Class(class.this_class.clone())), 1);
+    for stmt in stmts {
+        let Stmt::Assign {
+            target:
+                LValue::Field {
+                    target: None,
+                    owner,
+                    name,
+                    is_static: true,
+                    ..
+                },
+            value,
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        if owner != &class.this_class
+            || &**name != "$VALUES"
+            || !is_values_helper_call(value, class)
+        {
+            continue;
+        }
+        let ty = body.types.add_resolved(array.clone());
+        let values = elements
+            .iter()
+            .map(|(name, desc)| {
+                let element = body
+                    .types
+                    .add_resolved(TypeRef::Class(class.this_class.clone()));
+                Expr::new(
+                    ExprKind::FieldGet {
+                        target: None,
+                        owner: class.this_class.clone(),
+                        name: name.clone(),
+                        desc: desc.clone(),
+                        is_static: true,
+                    },
+                    element,
+                    0,
+                )
+            })
+            .collect();
+        value.kind = ExprKind::ArrayInit {
+            elem: array.clone(),
+            values,
+        };
+        value.ty = ty;
+    }
+}
+
+fn is_values_helper_call(expr: &Expr, class: &ClassFile) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Invoke {
+            kind: InvokeKind::Static,
+            owner,
+            name,
+            desc,
+            args,
+        } if owner == &class.this_class
+            && &**name == "$values"
+            && desc.params.is_empty()
+            && args.is_empty()
+    )
+}
+
+/// Whether any statement (nested bodies included) still calls `owner.$values()`.
+fn statements_call_values(stmt: &Stmt, owner: &ClassRef) -> bool {
+    let mut found = false;
+    crate::ir::walk::for_each_stmt(stmt, &mut |stmt| {
+        if found {
+            return;
+        }
+        crate::ir::walk::for_each_expr(stmt, &mut |expr| {
+            if matches!(
+                &expr.kind,
+                ExprKind::Invoke { owner: target, name, kind, .. }
+                    if target == owner
+                        && &**name == "$values"
+                        && !matches!(kind, InvokeKind::Dynamic { .. })
+            ) {
+                found = true;
+            }
+        });
+    });
+    found
 }
 
 fn collect_field_references(

@@ -685,6 +685,15 @@ fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
     if let Some(found) = root.inner.iter().find_map(|inner| find_class(inner, name)) {
         return Some(found);
     }
+    // A host may be an enum constant body: its methods are the host methods of
+    // locals declared there (ADR 0021 §7).
+    for constant in &root.enum_constants {
+        if let Some(body) = &constant.body {
+            if let Some(found) = find_class(body, name) {
+                return Some(found);
+            }
+        }
+    }
     for method in &root.methods {
         if let Some(body) = &method.body {
             if let Some(found) = find_class_in_stmt(&body.root, name) {
@@ -735,6 +744,13 @@ fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut Cla
     for inner in &mut root.inner {
         if let Some(found) = find_class_mut(inner, name) {
             return Some(found);
+        }
+    }
+    for constant in &mut root.enum_constants {
+        if let Some(body) = &mut constant.body {
+            if let Some(found) = find_class_mut(body, name) {
+                return Some(found);
+            }
         }
     }
     for method in &mut root.methods {

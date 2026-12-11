@@ -82,15 +82,22 @@ fn collect_shapes(decl: &ClassDecl, shapes: &mut Shapes) {
     for inner in &decl.inner {
         collect_shapes(inner, shapes);
     }
+    for constant in &decl.enum_constants {
+        if let Some(body) = &constant.body {
+            collect_shapes(body, shapes);
+        }
+    }
     for body in decl_bodies(decl) {
         for_each_nested_decl(body, &mut |nested| collect_shapes(nested, shapes));
     }
 }
 
-/// `emit::render` prints `enum Name { … }` exactly when the class is an enum and
-/// one method carries the elided `(String, int)` header (ADR 0012 §8).
+/// `emit::render` prints `enum Name { … }` exactly when the class is an enum that
+/// either carries the elided `(String, int)` header (ADR 0012 §8) or a promoted
+/// constant list (ADR 0021 §7).
 fn prints_as_enum(decl: &ClassDecl) -> bool {
-    decl.flags.contains(AccessFlags::ENUM) && decl.methods.iter().any(|method| method.enum_header)
+    decl.flags.contains(AccessFlags::ENUM)
+        && (!decl.enum_constants.is_empty() || decl.methods.iter().any(|method| method.enum_header))
 }
 
 /// The bodies a declaration owns, without entering nested classes.
@@ -184,6 +191,11 @@ fn check_class(
     }
     for inner in &mut decl.inner {
         check_class(inner, shapes, plan, refused);
+    }
+    for constant in &mut decl.enum_constants {
+        if let Some(body) = &mut constant.body {
+            check_class(body, shapes, plan, refused);
+        }
     }
     for method in &mut decl.methods {
         if let Some(body) = method.body.as_mut() {
@@ -302,6 +314,7 @@ mod tests {
             methods: Vec::new(),
             static_init: None,
             inner: Vec::new(),
+            enum_constants: Vec::new(),
         }
     }
 

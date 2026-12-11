@@ -203,6 +203,9 @@ pub enum DiagCode {
     EnumSwitchKept,
     AccessorUnresolved,
     EnumSwitchUnresolved,
+    // v0.2 enum constant bodies (spec §7.5; ADR 0021 §6).
+    EnumConstantBodyUnsupported,
+    EnumConstantBodyUnhosted,
 }
 
 impl DiagCode {
@@ -257,6 +260,8 @@ impl DiagCode {
             DiagCode::EnumSwitchKept => "EnumSwitchKept",
             DiagCode::AccessorUnresolved => "AccessorUnresolved",
             DiagCode::EnumSwitchUnresolved => "EnumSwitchUnresolved",
+            DiagCode::EnumConstantBodyUnsupported => "EnumConstantBodyUnsupported",
+            DiagCode::EnumConstantBodyUnhosted => "EnumConstantBodyUnhosted",
         }
     }
 
@@ -283,6 +288,8 @@ impl DiagCode {
                 | DiagCode::StandaloneIllegal
                 | DiagCode::AccessorUnresolved
                 | DiagCode::EnumSwitchUnresolved
+                | DiagCode::EnumConstantBodyUnsupported
+                | DiagCode::EnumConstantBodyUnhosted
         )
     }
 
@@ -323,7 +330,9 @@ impl DiagCode {
             | DiagCode::MissingHost
             | DiagCode::InternalPanic
             | DiagCode::LocalClassUnhosted
-            | DiagCode::StandaloneIllegal => 6,
+            | DiagCode::StandaloneIllegal
+            | DiagCode::EnumConstantBodyUnsupported
+            | DiagCode::EnumConstantBodyUnhosted => 6,
             DiagCode::WriteFailed => 7,
             _ => 0,
         }

@@ -690,7 +690,7 @@ pub struct BlockResult {
 `local_class`（单元级 pass，不进 `PassId`/`--dump-after`）在 `passes` 之后、`inits`/`emit` 之前消费并写入下列形状（ADR 0015 §11、ADR 0020 §4）：
 
 ```rust
-pub enum ClassKind { TopLevel, Member, Local, Anonymous }
+pub enum ClassKind { TopLevel, Member, Local, Anonymous, EnumConstantBody }
 
 pub struct ClassDecl {
     // v0.1 字段不变，另加：
@@ -698,6 +698,14 @@ pub struct ClassDecl {
     pub standalone: bool,              // 独立回退：同包顶层、原二进制名
     pub captures: Vec<CaptureBinding>,
     pub initializer: Option<Body>,     // 内联匿名类 super(...) 之后的语句
+    pub enum_constants: Vec<EnumConstantDecl>, // 非空 = 提升形态（ADR 0021）
+}
+
+pub struct EnumConstantDecl {         // 一个 `NAME(args) { ... }`
+    pub field: Arc<FieldInfo>,        // 常量列表的顺序与名字来源
+    pub args: Vec<Expr>,              // 去掉 (String, int) header 的构造实参
+    pub types: Arc<TypeTable>,        // args 的类型空间 = 宿主 <clinit> 的表
+    pub body: Option<ClassDecl>,      // 常量体；`None` = 无 `{ ... }`
 }
 
 pub struct CaptureBinding {            // source 属外层 body 的类型/变量空间
@@ -718,6 +726,13 @@ pub enum ExprKind { /* v0.1 */,
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
 - `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。
+
+**枚举常量体增量（ADR 0021 §7）**。`enum_body`（单元级 pass，不进 `PassId`/`--dump-after`）在 `local_class` 之前跑，把一个已被分类的 body 声明写进宿主的 `enum_constants`：
+
+- `ClassKind::EnumConstantBody`：body 没有源码名、没有 captures、不打印 header；`initializer` 承载其 `<init>` 去掉 `super(...)` 后的残余语句，`super_`/`interfaces` 恒为空，`<init>` 在 `inits` 里被丢弃。
+- `enum_constants` 非空就是**提升形态**：常量列表按 `ACC_ENUM` 字段顺序打印，`args` 来自 `<clinit>` 的构造调用（去掉 `String`/`int`），`body` 是那段 `{ ... }`。`EnumConstantDecl.field` 决定名字与顺序；`args` 的 `TypeVarId` 属 `types`（宿主的 `<clinit>` 表），不是常量体自己的表。
+- 被认领的 body 不再进入 `local_class` 的候选集；body 方法里的局部/匿名类照常由 `local_class` 放进 body 声明的 `methods`/`initializer`。
+- `enum_constants` 为空表示不是提升形态；简单 enum 与降级 enum 都保持这个形态。
 
 ### 5.6 IR-B v0.2 合成成员增量
 
