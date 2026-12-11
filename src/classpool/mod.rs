@@ -343,8 +343,10 @@ impl PoolReport {
 pub(crate) struct PoolView<'a> {
     this: &'a ClassFile,
     pool: &'a ClassPool,
-    cursor: RefCell<PoolCursor>,
-    report: PoolReport,
+    /// Shared across every class of one output unit (ADR 0016 §7): the pool
+    /// budget and the unit-scoped `Unavailable` cache end with the unit.
+    cursor: Rc<RefCell<PoolCursor>>,
+    report: Rc<PoolReport>,
 }
 
 impl<'a> PoolView<'a> {
@@ -352,8 +354,23 @@ impl<'a> PoolView<'a> {
         Self {
             this,
             pool,
-            cursor: RefCell::new(PoolCursor::new(pool.budget())),
-            report: PoolReport::default(),
+            cursor: Rc::new(RefCell::new(PoolCursor::new(pool.budget()))),
+            report: Rc::new(PoolReport::default()),
+        }
+    }
+
+    /// A view over the same unit-scoped cursor and report.
+    pub(crate) fn shared(
+        this: &'a ClassFile,
+        pool: &'a ClassPool,
+        cursor: Rc<RefCell<PoolCursor>>,
+        report: Rc<PoolReport>,
+    ) -> Self {
+        Self {
+            this,
+            pool,
+            cursor,
+            report,
         }
     }
 

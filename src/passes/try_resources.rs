@@ -364,6 +364,7 @@ fn every_path_throws(stmt: &Stmt, param: LocalId) -> bool {
 
 fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 rename_local(stmt, from, to);
@@ -474,6 +475,7 @@ fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
 
 fn rename_local_expr(expr: &mut Expr, from: LocalId, to: LocalId) {
     match &mut expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => {
             if *local == from {
@@ -1103,6 +1105,7 @@ fn no_other_close(stmt: &Stmt, resource: LocalId) -> bool {
 
 fn walk_calls(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 walk_calls(stmt, visit);
@@ -1218,6 +1221,7 @@ fn walk_lvalue_calls(target: &LValue, visit: &mut impl FnMut(&Expr)) {
 fn walk_expr_calls(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(expr);
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
         }
         ExprKind::FieldGet { target, .. } => {

@@ -36,6 +36,7 @@ pub(crate) fn lower(
     ctor_head: &mut Option<CtorHead>,
     plan: &NestPlan,
     accessors: &BTreeMap<(String, String), AccessorShape>,
+    allow_local: bool,
 ) -> Result<(), DiagError> {
     let is_ctor = &*method.name == "<init>";
     if plan.restored {
@@ -77,7 +78,7 @@ pub(crate) fn lower(
         }
     }
     for id in 0..values.values.len() {
-        reject_unresolved_refs(class, values, id, plan)?;
+        reject_unresolved_refs(class, values, id, plan, allow_local)?;
         rewrite_accessor_invoke(class, values, id, plan, accessors)?;
     }
 
@@ -639,6 +640,7 @@ fn reject_unresolved_refs(
     values: &ValueArena,
     id: usize,
     _plan: &NestPlan,
+    allow_local: bool,
 ) -> Result<(), DiagError> {
     let bci = values.values[id].bci;
     let reject = |what: &str| {
@@ -659,13 +661,13 @@ fn reject_unresolved_refs(
             if name.starts_with("$SwitchMap$") && owner != &class.this_class {
                 return Err(reject("an enum switch map"));
             }
-            if crate::model::is_local_like(owner) {
+            if crate::model::is_local_like(owner) && !allow_local {
                 return Err(reject(&format!(
                     "local/anonymous class {}",
                     owner.source_name()
                 )));
             }
-            if crate::model::type_has_local_like(desc) {
+            if crate::model::type_has_local_like(desc) && !allow_local {
                 return Err(reject("a local/anonymous field type"));
             }
         }
@@ -681,20 +683,21 @@ fn reject_unresolved_refs(
             if name.starts_with("access$") {
                 return Ok(());
             }
-            if crate::model::is_local_like(owner) {
+            if crate::model::is_local_like(owner) && !allow_local {
                 return Err(reject(&format!(
                     "local/anonymous class {}",
                     owner.source_name()
                 )));
             }
-            if desc.params.iter().any(crate::model::type_has_local_like)
-                || crate::model::type_has_local_like(&desc.ret)
+            if (desc.params.iter().any(crate::model::type_has_local_like)
+                || crate::model::type_has_local_like(&desc.ret))
+                && !allow_local
             {
                 return Err(reject("a local/anonymous type in an invoked descriptor"));
             }
         }
         ValueOp::New(class) => {
-            if crate::model::is_local_like(class) {
+            if crate::model::is_local_like(class) && !allow_local {
                 return Err(reject(&format!(
                     "local/anonymous class {}",
                     class.source_name()
@@ -702,16 +705,18 @@ fn reject_unresolved_refs(
             }
         }
         ValueOp::NewArray { array } => {
-            if crate::model::type_has_local_like(array) {
+            if crate::model::type_has_local_like(array) && !allow_local {
                 return Err(reject("a local/anonymous array type"));
             }
         }
         ValueOp::Cast(ty) | ValueOp::InstanceOf(ty) => {
-            if crate::model::type_has_local_like(ty) {
+            if crate::model::type_has_local_like(ty) && !allow_local {
                 return Err(reject("a local/anonymous cast type"));
             }
         }
-        ValueOp::Const(Constant::Class(ty)) if crate::model::type_has_local_like(ty) => {
+        ValueOp::Const(Constant::Class(ty))
+            if crate::model::type_has_local_like(ty) && !allow_local =>
+        {
             return Err(reject("a local/anonymous class literal"));
         }
         _ => {}
@@ -1039,13 +1044,13 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            reject_unresolved_refs(&class_file(), &arena, 0, &plan)
+            reject_unresolved_refs(&class_file(), &arena, 0, &plan, false)
                 .expect_err("switch map")
                 .code,
             DiagCode::NestUnresolved
         );
         assert_eq!(
-            reject_unresolved_refs(&class_file(), &arena, 1, &plan)
+            reject_unresolved_refs(&class_file(), &arena, 1, &plan, false)
                 .expect_err("local")
                 .code,
             DiagCode::NestUnresolved

@@ -68,6 +68,47 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         clear_complex_enum_heads(class);
         stub_enum_api_calls(class, diags);
     }
+    fold_local_classes(class, diags)?;
+    Ok(())
+}
+
+/// Local class declarations and inline anonymous classes carry their own
+/// constructors/fields; fold them after their host (ADR 0015 §11).
+fn fold_local_classes(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    for method in &mut class.methods {
+        if let Some(body) = &mut method.body {
+            fold_stmt_local_classes(&mut body.root, diags)?;
+        }
+    }
+    if let Some(initializer) = &mut class.initializer {
+        fold_stmt_local_classes(&mut initializer.root, diags)?;
+    }
+    if let Some(static_init) = &mut class.static_init {
+        fold_stmt_local_classes(&mut static_init.root, diags)?;
+    }
+    Ok(())
+}
+
+fn fold_stmt_local_classes(stmt: &mut Stmt, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    if let Stmt::LocalClass(inner) = stmt {
+        fold_class(inner, diags)?;
+    }
+    for expr in stmt_exprs_mut(stmt) {
+        fold_expr_local_classes(expr, diags)?;
+    }
+    for child in stmt_children_mut(stmt) {
+        fold_stmt_local_classes(child, diags)?;
+    }
+    Ok(())
+}
+
+fn fold_expr_local_classes(expr: &mut Expr, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    if let ExprKind::NewAnon { class, .. } = &mut expr.kind {
+        fold_class(class, diags)?;
+    }
+    for child in expr_children_mut(expr) {
+        fold_expr_local_classes(child, diags)?;
+    }
     Ok(())
 }
 
@@ -633,6 +674,7 @@ fn stub_enum_api_calls(class: &mut ClassDecl, diags: &mut Vec<DiagError>) {
 
 fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(stmts) => stmts.iter().any(|stmt| body_calls_enum_api(stmt, class)),
         Stmt::VarDecl { init, .. } => init
             .as_ref()
@@ -738,6 +780,8 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
         }
     }
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
+        ExprKind::Capture { .. } => false,
         ExprKind::FieldGet { target, .. } => target
             .as_ref()
             .is_some_and(|expr| expr_calls_enum_api(expr, class)),
@@ -872,6 +916,8 @@ fn is_this(expr: &Expr) -> bool {
 /// may not read constructor parameters or locals (only `this`).
 fn param_free(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().all(param_free),
+        ExprKind::Capture { .. } => false,
         ExprKind::Local(local) => local.slot == 0,
         ExprKind::FieldGet { target, .. } => target.as_ref().is_none_or(|expr| param_free(expr)),
         ExprKind::ArrayLoad { array, index } => param_free(array) && param_free(index),
@@ -1116,6 +1162,112 @@ fn constant_equivalent(left: &Constant, right: &Constant) -> bool {
     }
 }
 
+fn stmt_exprs_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
+    let mut exprs = Vec::new();
+    match stmt {
+        Stmt::VarDecl { init, .. } => exprs.extend(init.as_mut()),
+        Stmt::Assign { value, .. } => exprs.push(value),
+        Stmt::CtorCall { args, .. } => exprs.extend(args.iter_mut()),
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => exprs.push(expr),
+        Stmt::If { cond, .. } => exprs.push(cond),
+        Stmt::Switch { selector, .. } => exprs.push(selector),
+        Stmt::While { cond, .. } => exprs.push(cond),
+        Stmt::DoWhile { cond, .. } => exprs.push(cond),
+        Stmt::For { cond, .. } => exprs.extend(cond.as_mut()),
+        Stmt::ForEach { iterable, .. } => exprs.push(iterable),
+        Stmt::Synchronized { lock, .. } => exprs.push(lock),
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => exprs.push(expr),
+        Stmt::Try { resources, .. } => exprs.extend(resources.iter_mut().map(|r| &mut r.init)),
+        _ => {}
+    }
+    exprs
+}
+
+fn stmt_children_mut(stmt: &mut Stmt) -> Vec<&mut Stmt> {
+    let mut children = Vec::new();
+    match stmt {
+        Stmt::Seq(stmts) => children.extend(stmts.iter_mut()),
+        Stmt::If { then_, else_, .. } => {
+            children.push(then_.as_mut());
+            if let Some(else_) = else_ {
+                children.push(else_.as_mut());
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                children.extend(case.body.iter_mut());
+            }
+            if let Some(default) = default {
+                children.push(default.as_mut());
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => children.push(body.as_mut()),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            children.push(body.as_mut());
+            children.extend(catches.iter_mut().map(|clause| clause.body.as_mut()));
+            if let Some(finally_) = finally_ {
+                children.push(finally_.as_mut());
+            }
+        }
+        _ => {}
+    }
+    children
+}
+
+fn expr_children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
+    let mut children = Vec::new();
+    match &mut expr.kind {
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::OuterThis { .. }
+        | ExprKind::New(_)
+        | ExprKind::Capture { .. } => {}
+        ExprKind::FieldGet { target, .. } => {
+            if let Some(target) = target {
+                children.push(target.as_mut());
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            children.push(array.as_mut());
+            children.push(index.as_mut());
+        }
+        ExprKind::Invoke { args, .. } => children.extend(args.iter_mut()),
+        ExprKind::NewArray { dims, .. } => children.extend(dims.iter_mut()),
+        ExprKind::ArrayInit { values, .. } => children.extend(values.iter_mut()),
+        ExprKind::Cast { value, .. }
+        | ExprKind::UnOp { value, .. }
+        | ExprKind::InstanceOf { value, .. }
+        | ExprKind::Length(value) => children.push(value.as_mut()),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            children.push(lhs.as_mut());
+            children.push(rhs.as_mut());
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            children.push(cond.as_mut());
+            children.push(then_.as_mut());
+            children.push(else_.as_mut());
+        }
+        ExprKind::Lambda { captures, .. } => children.extend(captures.iter_mut()),
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                children.push(receiver.as_mut());
+            }
+        }
+        ExprKind::NewAnon { args, .. } => children.extend(args.iter_mut()),
+    }
+    children
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,7 +1314,11 @@ mod tests {
     fn class(fields: Vec<FieldDecl>, methods: Vec<MethodDecl>) -> ClassDecl {
         ClassDecl {
             name: class_ref("demo/T"),
+            kind: crate::ir::unit::ClassKind::TopLevel,
             inner_name: None,
+            standalone: false,
+            captures: Vec::new(),
+            initializer: None,
             flags: AccessFlags::PUBLIC,
             super_: Some(class_ref("demo/Base")),
             interfaces: Vec::new(),

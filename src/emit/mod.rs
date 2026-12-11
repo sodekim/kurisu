@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::TypeTable;
-use crate::ir::unit::{ClassDecl, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
+use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{
     AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDescriptor,
@@ -76,7 +76,7 @@ pub(crate) fn prepare_unit(
                 Stage::Emit,
                 DiagCode::EmitFailed,
                 format!(
-                    "{} is a local or anonymous class; folding it belongs to local_class (M1b)",
+                    "{} is a local or anonymous class; it must go through local_class",
                     member.class.this_class.source_name()
                 ),
             ));
@@ -129,6 +129,60 @@ pub(crate) fn prepare_unit(
         root,
         diags,
     })
+}
+
+/// A local/anonymous class declaration for the unit-level `local_class` pass.
+/// The classfile signature is intentionally not `check_class_signature`-ed:
+/// local types are legal in a local class signature and are handled by the
+/// inline/standalone decision instead.
+pub(crate) fn prepare_local_decl(
+    class: &ClassFile,
+    nest: &NestPlan,
+    bodies: &[Option<Body>],
+    stubs: &[Option<DiagCode>],
+) -> Result<ClassDecl, DiagError> {
+    let mut diags = Vec::new();
+    let static_writes = collect_static_writes(class, bodies);
+    let enum_mode = enum_mode(class, bodies);
+    let referenced = collect_field_references(class, bodies);
+    let mut decl = prepare_input_class(
+        class,
+        nest,
+        bodies,
+        enum_mode,
+        &static_writes,
+        &referenced,
+        &mut diags,
+    )?;
+    apply_stubs_to(&mut decl, stubs);
+    // javac's constructor Signature omits the synthetic capture parameters;
+    // leaving it in would make the printed header disagree with the
+    // descriptor, so local/anonymous constructors fall back to the descriptor.
+    for method in &mut decl.methods {
+        if &*method.info.name == "<init>" && method.info.signature.is_some() {
+            method.info = Arc::new(MethodInfo {
+                flags: method.info.flags,
+                name: method.info.name.clone(),
+                desc: method.info.desc.clone(),
+                signature: None,
+                exceptions: method.info.exceptions.clone(),
+                code: None,
+            });
+        }
+    }
+    let inner_name = class
+        .inner_classes
+        .iter()
+        .find(|entry| entry.inner == class.this_class)
+        .and_then(|entry| entry.inner_name.clone());
+    decl.kind = if inner_name.is_some() {
+        ClassKind::Local
+    } else {
+        ClassKind::Anonymous
+    };
+    decl.inner_name = inner_name;
+    decl.standalone = false;
+    Ok(decl)
 }
 
 /// The guards and member selection shared by both entries; the host-shell and
@@ -338,7 +392,17 @@ fn prepare_input_class(
 
     Ok(ClassDecl {
         name: class.this_class.clone(),
+        kind: if nest.local_or_anonymous {
+            ClassKind::Local
+        } else if nest.is_member() {
+            ClassKind::Member
+        } else {
+            ClassKind::TopLevel
+        },
         inner_name: nest.input().and_then(|level| level.inner_name.clone()),
+        standalone: false,
+        captures: Vec::new(),
+        initializer: None,
         flags: if nest.is_member() {
             nest.input()
                 .map(|level| level.flags)
@@ -415,7 +479,11 @@ fn wire_unit_refs(
 fn shell_class(level: &NestLevel, outermost: bool) -> ClassDecl {
     ClassDecl {
         name: level.class.clone(),
+        kind: ClassKind::Member,
         inner_name: level.inner_name.clone(),
+        standalone: false,
+        captures: Vec::new(),
+        initializer: None,
         // The top host's own class header is unknowable; only its nesting
         // entry (if any) would be, and `outermost` here is a top-level shell.
         flags: if outermost {
@@ -496,6 +564,7 @@ fn collect_type_ref(ty: &TypeRef, refs: &mut UnitRefs) {
 
 fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 collect_stmt_refs(stmt, types, refs);
@@ -656,6 +725,7 @@ fn collect_lvalue_refs(target: &LValue, refs: &mut UnitRefs) {
 
 fn collect_expr_refs(expr: &Expr, refs: &mut UnitRefs) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } | ExprKind::New(_) => {
         }
         ExprKind::FieldGet {
@@ -768,6 +838,8 @@ fn expr_static_type(expr: &Expr, types: &TypeTable) -> TypeRef {
         return resolved;
     }
     match &expr.kind {
+        ExprKind::NewAnon { base, .. } => TypeRef::Class(base.clone()),
+        ExprKind::Capture { .. } => TypeRef::object(),
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } => TypeRef::object(),
         ExprKind::New(class) => TypeRef::Class(class.clone()),
         ExprKind::Invoke { desc, .. } => desc.ret.clone(),
@@ -812,7 +884,11 @@ fn ensure_member_stub(
     }
     let mut stub = ClassDecl {
         name: class.clone(),
+        kind: ClassKind::Member,
         inner_name: level.inner_name.clone(),
+        standalone: false,
+        captures: Vec::new(),
+        initializer: None,
         flags: level.flags,
         super_: None,
         interfaces: Vec::new(),
@@ -1182,6 +1258,7 @@ fn enum_constant_init(value: &Expr, class: &ClassFile, field: &FieldInfo, positi
 
 fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(stmts) => stmts.iter().any(|stmt| stmt_uses_slot(stmt, slot)),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(|expr| expr_uses_slot(expr, slot)),
         Stmt::Assign { target, value, .. } => {
@@ -1268,6 +1345,8 @@ fn lvalue_uses_slot(target: &LValue, slot: u16) -> bool {
 
 fn expr_uses_slot(expr: &Expr, slot: u16) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(|arg| expr_uses_slot(arg, slot)),
+        ExprKind::Capture { .. } => false,
         ExprKind::Local(local) => local.slot == slot,
         ExprKind::FieldGet { target, .. } => target
             .as_ref()
@@ -1329,6 +1408,7 @@ fn collect_field_references(
 
 fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(String, String)>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 collect_field_refs_in(stmt, class, refs);
@@ -1445,6 +1525,7 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
 
 fn collect_expr_field_refs(expr: &Expr, class: &ClassFile, refs: &mut BTreeSet<(String, String)>) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::FieldGet {
             target,
             owner,
@@ -1672,7 +1753,11 @@ fn is_dropped_method(method: &MethodInfo) -> bool {
 }
 
 pub(crate) fn file_name(unit: &Unit) -> String {
-    format!("{}.java", unit.root.name.top_level_simple_name())
+    if unit.root.standalone {
+        format!("{}.java", unit.root.name.binary_simple_name())
+    } else {
+        format!("{}.java", unit.root.name.top_level_simple_name())
+    }
 }
 
 pub(crate) fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {

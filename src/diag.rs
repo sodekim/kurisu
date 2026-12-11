@@ -190,6 +190,14 @@ pub enum DiagCode {
     MissingHost,
     WriteFailed,
     InternalPanic,
+    // v0.2 local/anonymous class codes (spec §7.5; ADR 0015 §9, ADR 0020 §4).
+    LocalClassUnhosted,
+    StandaloneIllegal,
+    CaptureDiverged,
+    LocalClassHostFailed,
+    LocalAnonEscaped,
+    AnonymousShapeDiverged,
+    LocalClassInLambda,
 }
 
 impl DiagCode {
@@ -233,6 +241,13 @@ impl DiagCode {
             DiagCode::MissingHost => "MissingHost",
             DiagCode::WriteFailed => "WriteFailed",
             DiagCode::InternalPanic => "InternalPanic",
+            DiagCode::LocalClassUnhosted => "LocalClassUnhosted",
+            DiagCode::StandaloneIllegal => "StandaloneIllegal",
+            DiagCode::CaptureDiverged => "CaptureDiverged",
+            DiagCode::LocalClassHostFailed => "LocalClassHostFailed",
+            DiagCode::LocalAnonEscaped => "LocalAnonEscaped",
+            DiagCode::AnonymousShapeDiverged => "AnonymousShapeDiverged",
+            DiagCode::LocalClassInLambda => "LocalClassInLambda",
         }
     }
 
@@ -255,16 +270,24 @@ impl DiagCode {
                 | DiagCode::MissingHost
                 | DiagCode::WriteFailed
                 | DiagCode::InternalPanic
+                | DiagCode::LocalClassUnhosted
+                | DiagCode::StandaloneIllegal
         )
     }
 
-    /// Degraded forms (ADR 0015 §9, ADR 0022 §10). M1a produces none of them:
-    /// the member fold either restores `this$k` or keeps it with
-    /// `SugarDiverged`, and the standalone fallback, kept-accessor and
-    /// kept-switch-map codes arrive with `local_class`, `accessors` and
-    /// `enum_switch` (M1b/M1c).
+    /// Degraded forms (ADR 0015 §9, ADR 0022 §10): the class is written, but
+    /// in a form that preserves semantics at the cost of source shape. These
+    /// codes never enter the class-failure rate. `accessors`/`enum_switch`
+    /// add `AccessorKept`/`EnumSwitchKept` in M1c.
     pub(crate) fn is_degraded(self) -> bool {
-        false
+        matches!(
+            self,
+            DiagCode::CaptureDiverged
+                | DiagCode::LocalClassHostFailed
+                | DiagCode::LocalAnonEscaped
+                | DiagCode::AnonymousShapeDiverged
+                | DiagCode::LocalClassInLambda
+        )
     }
 
     /// Exit code this code contributes when it is a method/class verdict.
@@ -283,7 +306,9 @@ impl DiagCode {
             DiagCode::UnsupportedVersion
             | DiagCode::EntryUnreadable
             | DiagCode::MissingHost
-            | DiagCode::InternalPanic => 6,
+            | DiagCode::InternalPanic
+            | DiagCode::LocalClassUnhosted
+            | DiagCode::StandaloneIllegal => 6,
             DiagCode::WriteFailed => 7,
             _ => 0,
         }
@@ -327,7 +352,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DiagError {
     pub stage: Stage,
     pub code: DiagCode,
@@ -1016,6 +1041,7 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
     let indent = "  ".repeat(depth);
     let child_indent = "  ".repeat(depth + 1);
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(children) => {
             let _ = writeln!(out, "{indent}seq");
             for child in children {
@@ -1286,6 +1312,7 @@ fn dump_expr(out: &mut String, body: &Body, expr: &Expr, depth: usize) {
     let child_indent = "  ".repeat(depth + 1);
     let ty = body.types.resolved(expr.ty).source_name();
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(constant) => {
             let _ = writeln!(
                 out,

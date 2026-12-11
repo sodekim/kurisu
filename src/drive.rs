@@ -186,6 +186,7 @@ pub(crate) fn decompile_methods(
     opts: &Options,
     view: &PoolView,
     nest: &NestPlan,
+    allow_local: bool,
 ) -> Result<MethodOutcome, DiagError> {
     let accessors = collect_accessors(class, &opts.budget);
     let count = class.methods.len();
@@ -235,6 +236,7 @@ pub(crate) fn decompile_methods(
                     &mut lifted.ctor_head,
                     nest,
                     &accessors,
+                    allow_local,
                 ) {
                     if error.code == DiagCode::CtorUnrepresentable {
                         return Err(error);
@@ -303,6 +305,7 @@ pub(crate) fn decompile_methods(
                     ctx: view,
                     budget: &opts.budget,
                     depth: 0,
+                    allow_local,
                 };
                 if let Err(error) =
                     lambda::lower(&mut values, class, &opts.budget, 0, &mut decompiler)
@@ -461,7 +464,7 @@ pub(crate) fn decompile_class(
 ) -> Result<Output, DiagError> {
     let view = PoolView::new(class, pool);
     let nest = nest::plan(class);
-    let outcome = decompile_methods(class, opts, &view, &nest)?;
+    let outcome = decompile_methods(class, opts, &view, &nest, false)?;
     let mut unit = emit::prepare(class, &nest, &outcome.bodies)?;
     emit::apply_stubs(&mut unit, class, &outcome.stubs);
     inits::fold(&mut unit)?;
@@ -618,6 +621,7 @@ struct LambdaBodies<'a> {
     ctx: &'a dyn Ctx,
     budget: &'a Budget,
     depth: usize,
+    allow_local: bool,
 }
 
 impl lambda::MethodDecompiler for LambdaBodies<'_> {
@@ -628,6 +632,7 @@ impl lambda::MethodDecompiler for LambdaBodies<'_> {
             self.budget,
             target,
             self.depth.saturating_add(1),
+            self.allow_local,
         )
     }
 }
@@ -638,6 +643,7 @@ fn decompile_lambda_body(
     budget: &Budget,
     target: &MethodHandleRef,
     depth: usize,
+    allow_local: bool,
 ) -> Result<Body, DiagError> {
     let method = class
         .methods
@@ -664,6 +670,7 @@ fn decompile_lambda_body(
         &mut lifted.ctor_head,
         &nest,
         &accessors,
+        allow_local,
     )?;
     let extra_uses: &[crate::ir::value::ValueId] = lifted
         .ctor_head
@@ -679,6 +686,7 @@ fn decompile_lambda_body(
         ctx,
         budget,
         depth,
+        allow_local,
     };
     lambda::lower(&mut values, class, budget, depth, &mut decompiler)?;
     let mut body = convert::convert(

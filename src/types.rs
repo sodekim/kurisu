@@ -134,6 +134,7 @@ fn refine_expr_types(body: &mut Body) {
 
 fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 refine_stmt(stmt, types);
@@ -251,6 +252,7 @@ fn refine_lvalue(target: &mut LValue, types: &mut TypeTable) {
 
 fn refine_expr(expr: &mut Expr, types: &mut TypeTable) {
     match &mut expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
         }
         ExprKind::FieldGet { target, .. } => {
@@ -462,6 +464,7 @@ fn walk_uses_stmt(
     uses: &mut BTreeMap<LocalId, UseFlags>,
 ) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 walk_uses_stmt(stmt, expected, types, vars, uses);
@@ -624,6 +627,7 @@ fn lvalue_context(target: &LValue, types: &TypeTable, vars: &VarTable) -> Contex
 
 fn walk_uses_expr(expr: &Expr, expected: Context, uses: &mut BTreeMap<LocalId, UseFlags>) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => uses.entry(*local).or_default().record(expected),
         ExprKind::FieldGet { target, .. } => {
@@ -723,6 +727,7 @@ struct Walker<'a> {
 impl<'a> Walker<'a> {
     fn stmt(&mut self, stmt: &mut Stmt, ret: &TypeRef) {
         match stmt {
+            Stmt::LocalClass(_) => {}
             Stmt::Seq(stmts) => {
                 for stmt in stmts {
                     self.stmt(stmt, ret);
@@ -879,6 +884,7 @@ impl<'a> Walker<'a> {
 
     fn retype_children(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
+            ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
             ExprKind::Const(_)
             | ExprKind::Local(_)
             | ExprKind::New(_)
@@ -1296,6 +1302,7 @@ pub(crate) fn sanitize(body: &mut Body) -> Vec<DiagError> {
 
 fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 sanitize_stmt(stmt, diags);
@@ -1419,6 +1426,7 @@ fn sanitize_lvalue(target: &mut LValue, diags: &mut Vec<DiagError>) {
 
 fn sanitize_expr(expr: &mut Expr, diags: &mut Vec<DiagError>) {
     match &mut expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
         }
         ExprKind::FieldGet { target, desc, .. } => {
