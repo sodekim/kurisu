@@ -352,16 +352,6 @@ pub(crate) fn prepare_unit(
             ));
         }
         check_class_signature(member.class, synth)?;
-        if member.nest.parent_is_member_inner {
-            return Err(DiagError::new(
-                Stage::Inits,
-                DiagCode::CtorUnrepresentable,
-                format!(
-                    "{} extends a non-static member class; only expr.super(...) is legal",
-                    member.class.this_class.source_name()
-                ),
-            ));
-        }
         let static_writes = collect_static_writes(member.class, member.bodies);
         let promoted = plan.is_promoted_enum(&member.class.this_class);
         let enum_mode = enum_mode(member.class, member.bodies, promoted);
@@ -487,16 +477,6 @@ fn prepare_root(
         ));
     }
     check_class_signature(class, synth)?;
-    if nest.parent_is_member_inner {
-        return Err(DiagError::new(
-            Stage::Inits,
-            DiagCode::CtorUnrepresentable,
-            format!(
-                "{} extends a non-static member class; only expr.super(...) is legal",
-                class.this_class.source_name()
-            ),
-        ));
-    }
     let static_writes = collect_static_writes(class, bodies);
     let enum_mode = enum_mode(class, bodies, promoted);
     let referenced = collect_field_references(class, bodies);

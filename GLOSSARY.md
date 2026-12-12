@@ -157,11 +157,11 @@ _Avoid_: 外部类链、外层类
 _Avoid_: 外层桩、合成外层类
 
 **外部实例字段 (Outer Instance Field)**:
-javac 为成员嵌套类生成、指向外层实例的 `this$k` 字段；`final`、包级、`synthetic`，读取点可折叠为 `X.this`。
+javac 为成员嵌套类生成、指向外层实例的 `this$k` 字段；`final`、包级、`synthetic`，读取点可折叠为 `X.this`。`this$0` 指向**直接**宿主，与嵌套深度无关；类只把外层实例转发给 `super(...)`/`this(...)`、自己从不保留时，javac（以及剥过无用字段的工具链）会把这个字段整个删掉，构造器首参仍在。
 _Avoid_: this$0 字段、外部引用
 
 **访问器构造器 (Accessor Constructor)**:
-javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带 `<Owner>$<数字>` 标记参数；**局部类内联**时丢弃，**独立回退类**按引用点保留并把 marker 类型改写为 `Object`，调用点传 `null`。
+javac 为嵌套类访问私有构造器生成的 `ACC_SYNTHETIC` `<init>`，末尾带标记参数；标记**类**由 javac 命名为 `<最外层类>$<数字>`（不是目标类自己），所以同一个嵌套里的私有构造器共用同一族标记。**局部类内联**时丢弃，**独立回退类**按引用点保留并把 marker 类型改写为 `Object`，调用点传 `null`。
 _Avoid_: 合成构造器、桥接构造器
 
 **访问器内联 (Accessor Inlining)**:

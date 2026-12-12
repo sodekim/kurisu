@@ -83,7 +83,7 @@
 | head 不可得，父类在单元内 | 补无参桩构造器后 `super()` + throw | 原拒绝码 | 4 |
 | head 不可得，父类在单元外 | 类级失败 | `CtorUnrepresentable` | 5 |
 | head 不可打印（实参不可渲染） | 类级失败 | `CtorUnrepresentable` | 5 |
-| 父类是非 static 成员类（`expr.super(...)`） | 类级失败 | `CtorUnrepresentable` | 5 |
+| 父类是非 static 成员类，且 `super(...)` 首参不是**本类自己的外层实例**（`expr.super(...)` 形态） | 类级失败 | `CtorUnrepresentable` | 5 |
 
 - 占位体由 `convert::ctor_stub(&CtorHead)` 生成（仍是唯一 A→B 点），`MethodDecl.stub` 只携带原因码；`inits` 不折叠占位体。
 - **构造器头不可打印**包括：实参引用了被 `prepare` 丢弃的成员、无法渲染的常量、或 `CtorCall` 在 `inits` 之后仍缺失（非 Object/非简单 enum）。emit 打印 `CtorCall` 时遇到不可渲染实参，直接返回类级 `EmitFailed` + `CtorUnrepresentable`，不得退回普通方法的占位体——没有真实 super 实参的构造器没法凭空变合法。
@@ -104,7 +104,12 @@
 **限定形态。** v0.1 不支持 `expr.super(...)` 与 `expr.new Inner(...)`：
 
 - `new` 一个非 static 成员类时，首个外部实例实参若恰好是 `this`，丢掉后正常渲染 `new Inner(rest)`（宿主或宿主子类里 `new I()` 已实测合法）；其余（`Outer.this.new Inner(...)`、`o.new Inner(...)`）→ 方法级 `Unrepresentable`。
-- 输入类的 `InnerClasses` 显示父类是非 static 成员类时，构造器的合法源码形态是 `expr.super(...)` → 类级 `CtorUnrepresentable`。检测只读输入类自己的 `InnerClasses`，不读父类 classfile；非 javac 产物漏条目是已知盲区。
+- 输入类的 `InnerClasses` 显示父类是非 static 成员类时，先看 `super(...)` 的**首参**：
+  - 首参恰是**本类自己的外层实例**（`this$k` 已折叠成 `OuterThis`，且它指向的类就是父类要求的那个外层类）→ 丢掉首参，写 `super(rest)`；javac 重编译时会重新插入外层实例。`Sub extends Base` 与 `Base` 同属一个 `Outer` 时源码就是这么写的。
+  - 其余（限定实例，即真正的 `expr.super(...)`）→ 类级 `CtorUnrepresentable`。
+  检测只读输入类自己的 `InnerClasses`，不读父类 classfile；非 javac 产物漏条目是已知盲区，漏判时按未识别形态保留类级失败。
+- **v0.2 修订（构造器内层父类）**：本条原写「父类是非 static 成员类 → 类级 `CtorUnrepresentable`」。那只对**另一个外层实例**成立；同一外层实例的普通 `super(args)` 合法，因此判定从「类级一刀切」改成「按 `CtorHead` 首参是否为本类外层实例」。#69 的 §7 里 rt/guava 的 162 条 `extends a non-static member class` 就是这批被误拒的正常形态。
+- 判据细化（实现时实测的三支）：① 首参是 `OuterThis` 且**等于**父类要求的外层类 → 丢首参；② 首参是 `OuterThis` 且**是**父类要求外层类的子类型（`class C extends A { class D extends A.B { ... } }`，javac 8 实测 `super(...)` 合法）→ 同样丢首参，判据取 `TypeHierarchy::is_subtype == Yes`，`Unknown` 不收；③ javac 删掉 `this$k` 字段、构造器只把首参转发给 `super`（jar 工具链剥无用字段后的 `final class LocalCache$EntryIterator` 形态）→ 按 ADR 0011 §6 的「零字段」修订处理，参数照常省略。**不做**的：另一个外层实例（真正的 `expr.super`）、以及 `Outer$Mid$Leaf` 这类两层以上嵌套——后者的 `this$k` 命名约定（`this$0` 是直接宿主，与深度无关）还没对齐，仍是类级失败。
 - 已知盲区只影响「按源码重编译」，不会输出非法 Java：不能表达的形态一律落在上面的拒绝档。
 
 ### 8 enum 构造器

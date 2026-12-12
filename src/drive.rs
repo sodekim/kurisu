@@ -239,6 +239,7 @@ pub(crate) fn decompile_methods(
                     &mut lifted.ctor_head,
                     nest,
                     allow_local,
+                    hierarchy,
                     synth,
                 ) {
                     if error.code == DiagCode::CtorUnrepresentable {
@@ -746,6 +747,7 @@ fn decompile_lambda_body(
         &mut lifted.ctor_head,
         &nest,
         allow_local,
+        hierarchy,
         synth,
     )?;
     let extra_uses: &[crate::ir::value::ValueId] = lifted

@@ -656,6 +656,18 @@ diagnostics = []
 exit = 0
 summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# P20: a member class extends another non-static member class of the same
+# enclosing instance. The bytecode passes the enclosing instance explicitly;
+# the source form is the plain `super(rest)` javac re-inserts (ADR 0012 §7).
+[[unit]]
+name = "InnerSuper"
+unit = "units/InnerSuper"
+main = "demo.InnerSuperProbe"
+stdout = "units/InnerSuper/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=11 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
+
 [[unit]]
 name = "NoSuchPath"
 input = "{work}/missing-classes"

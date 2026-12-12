@@ -8,6 +8,10 @@
 //!   and renders the constructor without its leading parameter (slots keep
 //!   their identity);
 //! - `this(...)` delegations drop the external-instance argument;
+//! - a `super(...)` head whose target is a non-static member class drops the
+//!   target's enclosing-instance argument when it is the class's own enclosing
+//!   instance (javac re-inserts it); a foreign instance keeps the class-level
+//!   `CtorUnrepresentable` because it needs `expr.super(...)`;
 //! - accessor-constructor marker parameters (`<Owner>$<n>`) and their `null`
 //!   arguments are trimmed at `super`/`this`/`new` call sites.
 //!
@@ -35,6 +39,7 @@ pub(crate) fn lower(
     ctor_head: &mut Option<CtorHead>,
     plan: &NestPlan,
     allow_local: bool,
+    hierarchy: &crate::hierarchy::TypeHierarchy<'_>,
     synth: &mut crate::model::SyntheticPlan,
 ) -> Result<(), DiagError> {
     let is_ctor = &*method.name == "<init>";
@@ -58,6 +63,7 @@ pub(crate) fn lower(
         }
     }
     if let Some(head) = ctor_head.as_mut() {
+        drop_super_inner_arg(class, values, head, plan, hierarchy)?;
         let target = match head.target {
             CtorTarget::Super => class.super_class.clone(),
             CtorTarget::This => Some(class.this_class.clone()),
@@ -273,9 +279,70 @@ fn drop_delegated_external_arg(
     ))
 }
 
+/// A `super(...)` head whose target is a non-static member class takes that
+/// class's enclosing instance as its first argument. When the argument is this
+/// class's own enclosing instance (`this$k` folded into `OuterThis`), the source
+/// form is the plain `super(rest)` javac re-inserts; the same holds when that
+/// instance is a *subtype* of the one the target requires. Every other instance
+/// needs the qualified `expr.super(...)`, which stays a class-level failure
+/// (ADR 0012 §7). Local/anonymous inputs keep their first argument: `local_class`
+/// decides the inlined `new` shape, never this head.
+fn drop_super_inner_arg(
+    class: &ClassFile,
+    values: &ValueArena,
+    head: &mut CtorHead,
+    plan: &NestPlan,
+    hierarchy: &crate::hierarchy::TypeHierarchy<'_>,
+) -> Result<(), DiagError> {
+    if head.target != CtorTarget::Super || plan.local_or_anonymous {
+        return Ok(());
+    }
+    let Some(super_) = class.super_class.as_ref() else {
+        return Ok(());
+    };
+    let Some(required) = plan.member_outer(super_) else {
+        return Ok(());
+    };
+    let own = head
+        .args
+        .first()
+        .and_then(|arg| match values.get(*arg).map(|value| &value.op) {
+            Some(ValueOp::OuterThis { level }) => {
+                plan.chain.get(*level as usize).map(|level| &level.class)
+            }
+            _ => None,
+        });
+    // The enclosing instance may be a *subtype* of the one the target needs
+    // (`class C extends A { class D extends A.B { ... } }`): javac accepts the
+    // implicit instance because `C.this` is an `A`. An unproven subtype would
+    // be rejected later by javac, so only `Yes` drops the argument.
+    if own.is_some_and(|own| {
+        own == required || hierarchy.is_subtype(own, required) == crate::hierarchy::Verdict::Yes
+    }) {
+        head.args.remove(0);
+        if !head.desc.params.is_empty() {
+            head.desc.params.remove(0);
+        }
+        return Ok(());
+    }
+    Err(DiagError::new(
+        Stage::Nest,
+        DiagCode::CtorUnrepresentable,
+        format!(
+            "{} extends a non-static member class; only expr.super(...) is legal",
+            class.this_class.source_name()
+        ),
+    ))
+}
+
 /// Trim a trailing accessor-constructor marker from a `super(...)`/`this(...)`
 /// head. `Mismatch` means the target lives outside the unit and the trailing
 /// marker does not describe it; `super` then fails class-level.
+///
+/// javac names the marker class `<top-level class>$<n>`, so the marker only
+/// prefix-matches a target that *is* its nest's top-level class. For a nested
+/// target the marker still belongs to the same source nest, where the private
+/// constructor is reachable: `super(rest)` without the marker (ADR 0012 §7).
 fn trim_accessor_head(
     values: &mut ValueArena,
     head: &mut CtorHead,
@@ -286,7 +353,7 @@ fn trim_accessor_head(
     let Some(last) = head.desc.params.last().cloned() else {
         return Ok(Verdict::Untouched);
     };
-    if !marker_matches(&last, target) {
+    if !accessor_marker(&last, target, plan, class) {
         // ADR 0021 §7: a constant body's `super(...)` targets its enclosing
         // enum, which the body's own `NestPlan` cannot see (it has no chain).
         if marker_like(&last) && !in_unit(plan, target) && !is_enclosing(class, target) {
@@ -516,6 +583,37 @@ fn reject_unresolved_refs(
         _ => {}
     }
     Ok(())
+}
+
+/// The marker belongs to `target`'s accessor constructor: either it is named
+/// after `target` itself, or `target` is a non-static member class and both
+/// live in the same top-level class, where a `<top-level>$<n>` marker grants the
+/// private constructor (ADR 0012 §7). The second shape is what a named member
+/// class extending a sibling member class needs; local/anonymous inputs keep
+/// their marker (their `super(...)` is decided by `local_class`, not here) and
+/// every other nest keeps it too, so no existing output changes.
+fn accessor_marker(param: &TypeRef, target: &ClassRef, plan: &NestPlan, class: &ClassFile) -> bool {
+    if marker_matches(param, target) {
+        return true;
+    }
+    let TypeRef::Class(marker) = param else {
+        return false;
+    };
+    marker_like(param)
+        && !plan.local_or_anonymous
+        && plan.member_outer(target).is_some()
+        && top_level(marker) == top_level(target)
+        && top_level(target) == top_level(&class.this_class)
+}
+
+/// The top-level class of a binary name: `demo/Outer$Mid$Inner` → `demo/Outer`.
+fn top_level(class: &ClassRef) -> &str {
+    let name = class.as_str();
+    let start = name.rfind('/').map_or(0, |index| index + 1);
+    match name[start..].find('$') {
+        Some(offset) => &name[..start + offset],
+        None => name,
+    }
 }
 
 /// `<Owner>$<digits>` — javac's synthetic accessor-constructor marker.
@@ -832,5 +930,227 @@ mod tests {
             DiagCode::NestUnresolved
         );
         let _ = &mut arena;
+    }
+
+    /// A recovered member class extending a non-static member class of the same
+    /// outer: the classfile passes its own enclosing instance as the first
+    /// `super(...)` argument, which the source form leaves implicit.
+    fn member_plan() -> NestPlan {
+        let mut plan = NestPlan {
+            chain: vec![
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O"),
+                    inner_name: None,
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: None,
+                },
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O$Sub"),
+                    inner_name: Some(Arc::from("Sub")),
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: Some(ClassRef::new("demo/O")),
+                },
+            ],
+            ..NestPlan::default()
+        };
+        for (class, name) in [("demo/O$Base", "Base"), ("demo/O$Hidden", "Hidden")] {
+            plan.members.push(crate::model::NestLevel {
+                class: ClassRef::new(class),
+                inner_name: Some(Arc::from(name)),
+                flags: crate::model::AccessFlags::empty(),
+                outer: Some(ClassRef::new("demo/O")),
+            });
+        }
+        plan
+    }
+
+    /// `demo/O$Leak` is an `demo/O`; `demo/Other` is unrelated.
+    fn test_hierarchy<'a>(
+        ctx: &'a crate::test_support::MapCtx,
+        report: &'a crate::classpool::PoolReport,
+        cache: &'a crate::hierarchy::AncestorCache,
+    ) -> crate::hierarchy::TypeHierarchy<'a> {
+        crate::hierarchy::TypeHierarchy::new(ctx, report, cache, 64)
+    }
+
+    fn member_class() -> ClassFile {
+        let mut class = class_file();
+        class.this_class = ClassRef::new("demo/O$Sub");
+        class.super_class = Some(ClassRef::new("demo/O$Base"));
+        class
+    }
+
+    #[test]
+    fn super_of_a_member_class_drops_the_own_enclosing_instance() {
+        let values = arena(vec![
+            value(ValueOp::OuterThis { level: 0 }, &[], TypeRef::object(), 0),
+            value(ValueOp::Const(Constant::Int(4)), &[], TypeRef::int(), 1),
+        ]);
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(Ldemo/O;I)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let mut ctx = crate::test_support::MapCtx::new("demo/O$Sub");
+        ctx.see_super("demo/O$Sub", Some("demo/O$Base"));
+        ctx.see_super("demo/O$Base", Some("java/lang/Object"));
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = test_hierarchy(&ctx, &report, &cache);
+        drop_super_inner_arg(
+            &member_class(),
+            &values,
+            &mut head,
+            &member_plan(),
+            &hierarchy,
+        )
+        .expect("drop");
+        assert_eq!(head.args, vec![ValueId(1)]);
+        assert_eq!(head.desc.params, vec![TypeRef::int()]);
+    }
+
+    #[test]
+    fn super_of_a_member_class_keeps_a_foreign_enclosing_instance() {
+        let values = arena(vec![
+            value(ValueOp::Const(Constant::Null), &[], TypeRef::object(), 0),
+            value(ValueOp::Const(Constant::Int(4)), &[], TypeRef::int(), 1),
+        ]);
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(Ldemo/O;I)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let mut ctx = crate::test_support::MapCtx::new("demo/O$Sub");
+        ctx.see_super("demo/O$Sub", Some("demo/O$Base"));
+        ctx.see_super("demo/O$Base", Some("java/lang/Object"));
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = test_hierarchy(&ctx, &report, &cache);
+        let error = drop_super_inner_arg(
+            &member_class(),
+            &values,
+            &mut head,
+            &member_plan(),
+            &hierarchy,
+        )
+        .expect_err("a qualified super is not expressible");
+        assert_eq!(error.code, DiagCode::CtorUnrepresentable);
+        assert_eq!(head.args.len(), 2, "the head is left untouched");
+    }
+
+    /// `class O$Sub extends P$Base` where `O` is a `P`: the implicit enclosing
+    /// instance `O.this` satisfies the target's required `P`, which is exactly
+    /// the `class C extends A { class D extends A.B { ... } }` shape.
+    #[test]
+    fn super_of_a_member_class_accepts_an_enclosing_instance_subtype() {
+        let values = arena(vec![
+            value(ValueOp::OuterThis { level: 0 }, &[], TypeRef::object(), 0),
+            value(ValueOp::Const(Constant::Int(4)), &[], TypeRef::int(), 1),
+        ]);
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(Ldemo/P;I)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let plan = member_plan();
+        let mut class = member_class();
+        class.super_class = Some(ClassRef::new("demo/P$Base"));
+        let mut ctx = crate::test_support::MapCtx::new("demo/O$Sub");
+        ctx.see_super("demo/O$Sub", Some("demo/P$Base"));
+        ctx.see_super("demo/O", Some("demo/P"));
+        ctx.see_super("demo/P", Some("java/lang/Object"));
+        ctx.see_super("demo/P$Base", Some("java/lang/Object"));
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = test_hierarchy(&ctx, &report, &cache);
+        let mut plan = plan;
+        plan.members.push(crate::model::NestLevel {
+            class: ClassRef::new("demo/P$Base"),
+            inner_name: Some(Arc::from("Base")),
+            flags: crate::model::AccessFlags::empty(),
+            outer: Some(ClassRef::new("demo/P")),
+        });
+        drop_super_inner_arg(&class, &values, &mut head, &plan, &hierarchy).expect("drop");
+        assert_eq!(head.args, vec![ValueId(1)]);
+    }
+
+    #[test]
+    fn a_nest_marker_trims_the_accessor_parameter_of_a_nested_target() {
+        // javac names the marker after the *top-level* class, so it only
+        // prefix-matches a target that is its nest's top-level class.
+        let mut values = arena(vec![
+            value(ValueOp::Const(Constant::Int(5)), &[], TypeRef::int(), 0),
+            value(ValueOp::Const(Constant::Null), &[], TypeRef::object(), 1),
+        ]);
+        let mut class = class_file();
+        class.this_class = ClassRef::new("demo/O$Leak");
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(ILdemo/O$1;)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let verdict = trim_accessor_head(
+            &mut values,
+            &mut head,
+            &ClassRef::new("demo/O$Hidden"),
+            &member_plan(),
+            &class,
+        )
+        .expect("trim");
+        assert_eq!(verdict, Verdict::Trimmed);
+        assert_eq!(head.args, vec![ValueId(0)]);
+        assert_eq!(head.desc.params, vec![TypeRef::int()]);
+    }
+
+    #[test]
+    fn a_foreign_nest_marker_is_not_trimmed() {
+        // The marker belongs to `demo/P`, the caller and the target to `demo/O`:
+        // the private constructor is not reachable from the printed source. The
+        // target is in the unit, so this is the kept-accessor shape, not a
+        // refusal — `super(rest, null)` still prints.
+        let mut values = arena(vec![
+            value(ValueOp::Const(Constant::Int(5)), &[], TypeRef::int(), 0),
+            value(ValueOp::Const(Constant::Null), &[], TypeRef::object(), 1),
+        ]);
+        let mut class = class_file();
+        class.this_class = ClassRef::new("demo/O$Leak");
+        let mut plan = NestPlan {
+            chain: vec![
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O"),
+                    inner_name: None,
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: None,
+                },
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O$Leak"),
+                    inner_name: Some(Arc::from("Leak")),
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: Some(ClassRef::new("demo/O")),
+                },
+            ],
+            ..NestPlan::default()
+        };
+        plan.members.push(crate::model::NestLevel {
+            class: ClassRef::new("demo/O$Hidden"),
+            inner_name: Some(Arc::from("Hidden")),
+            flags: crate::model::AccessFlags::empty(),
+            outer: Some(ClassRef::new("demo/O")),
+        });
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(ILdemo/P$1;)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let verdict = trim_accessor_head(
+            &mut values,
+            &mut head,
+            &ClassRef::new("demo/O$Hidden"),
+            &plan,
+            &class,
+        )
+        .expect("untouched");
+        assert_eq!(verdict, Verdict::Untouched);
+        assert_eq!(head.args.len(), 2);
     }
 }
