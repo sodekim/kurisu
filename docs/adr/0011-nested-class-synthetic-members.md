@@ -81,6 +81,8 @@ v0.1 不因为 `access$` 去读同目录的 `Outer.class`：地图 Notes 已把�
 
 例外：任一条件不满足 → 该类**不还原**，保留 `this$k` 字段与构造器参数；此时 `putfield` 从 `super()` 之前**搬到之后**（`final` 字段在构造器内赋值合法），记 `SugarDiverged`。
 
+> **v0.2 修订（成员类内层父类，[ADR 0012 §7](./0012-constructor-initialization.md)）**：字段条件的前提是**存在** `this$<k>` 字段。javac（以及剥过无用字段的 jar 工具链）会在类只把外层实例转发给 `super(...)`/`this(...)`、自身从不保留它时，把字段整个删掉：此时没有任何 `putfield` 可丢，构造器描述符首参仍是**直接宿主**的实例。这种「零字段、只有转发」的形态按**已还原**处理（同样省略参数、同样把读取折叠成 `OuterThis`），招牌是「类里一个 `this$` 开头的字段都没有、且每个 `<init>` 的首参都是直接宿主类型」；否则仍不还原。
+
 落点：新增 IR-A→IR-A 阶段 `nest`（`lift → nest → structure → lambda → convert`），把读取改写成 `ValueOp::OuterThis { level }`；IR-B 加 `ExprKind::OuterThis { level }`，emit 渲染 `Outer.this`（`Stmt::Expr` 位置按 IR-B 不变量 3 物化）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 
 ### 7 synthetic 过滤：引用点规则；`$SwitchMap` 修正

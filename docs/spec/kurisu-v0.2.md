@@ -705,7 +705,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 | 层 | v0.2 范围 | 何时跑 | 门 |
 | --- | --- | --- | --- |
-| **T0** | v0.1 的 47 条单类 case 原样 + 38 条跨 classfile 单元 case（19 正例 / 19 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
+| **T0** | v0.1 的 47 条单类 case 原样 + 39 条跨 classfile 单元 case（20 正例 / 19 负例；P20 `InnerSuper` 在 [ADR 0012 §7](../adr/0012-constructor-initialization.md) 修订后补入） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
 | **T1** | v0.1 单类 golden 原样 + `tests/golden/units/<Unit>/{out,body}` | CI，硬门 | 三形态逐字节一致、库双跑一致、有序写出列表一致、字节一致 |
 | **T2** | 10 个自足输入单元（5 jar + 5 边缘变体） | 本地/发布前 | 单元级恒等式、`failed`/`class_failures` ≤、三条率 ≤、无 panic、单元双跑一致 |
 | **T3** | 抽样对比 CFR/Procyon/Vineflower | 手动/发布前 | 只出报告，不设门 |
@@ -889,12 +889,12 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 ### M4 验证齐套
 
-交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 38 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
+交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 39 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
 
 验收：
 
 - T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；**有序**写出列表一致（集合相等不算）。
-- T0：38 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
+- T0：39 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
 - 平台不变量：目标 `.java` 符号链接/junction 拒绝写入、同 run 大小写/Unicode NFC/NFD 归一冲突 → `WriteFailed` 且保留先写者（单测，不进 T0）；归一逻辑可注入，所以 Linux CI 能跑同一条件。
 - 所有 `summary` 取值由首跑填入并人工评审（评审记录进提交说明）。
 
