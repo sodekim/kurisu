@@ -1,0 +1,17 @@
+B|long 1 2 true true false false false true pick=-1
+B|long 2 2 false true false true true false pick=0
+B|long 3 2 false false true true false true pick=1
+B|long -9223372036854775808 0 true true false false false true pick=-1
+B|long 0 9223372036854775807 true true false false false true pick=-1
+B|float 1.0 2.0 true true false false false true
+B|float 2.0 2.0 false true false true true false
+B|float 3.0 2.0 false false true true false true
+B|float NaN 2.0 false false false false false true
+B|float 2.0 NaN false false false false false true
+B|float NaN NaN false false false false false true
+B|double 1.0 2.0 true true false false false true notle=false
+B|double 2.0 2.0 false true false true true false notle=false
+B|double 3.0 2.0 false false true true false true notle=true
+B|double NaN 2.0 false false false false false true notle=true
+B|double 2.0 NaN false false false false false true notle=true
+B|double NaN NaN false false false false false true notle=true

@@ -799,6 +799,7 @@ fn value_op_text(op: &ValueOp) -> String {
         ValueOp::New(class) => format!("new {}", class.source_name()),
         ValueOp::Cast(ty) => format!("cast {}", ty.source_name()),
         ValueOp::BinOp(op) => format!("binop {}", op.dump_name()),
+        ValueOp::Cmp { kind } => format!("cmp {}", kind.dump_name()),
         ValueOp::UnOp(op) => format!("unop {}", unop_name(*op)),
         ValueOp::InstanceOf(ty) => format!("instanceof {}", ty.source_name()),
         ValueOp::Length => "length".to_string(),

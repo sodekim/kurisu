@@ -1300,6 +1300,12 @@ impl<'a> Converter<'a> {
                 op: *op,
                 value: Box::new(arg_expr(0)?),
             },
+            // `lift` folds every comparison into the branch that reads it; a
+            // `Cmp` reaching convert would print either a nonexistent operator
+            // or a call, so it is an invariant break, never a value.
+            ValueOp::Cmp { .. } => {
+                return Err(internal("comparison result reached the output tree"))
+            }
             ValueOp::InstanceOf(ty) => ExprKind::InstanceOf {
                 value: Box::new(arg_expr(0)?),
                 ty: ty.clone(),
