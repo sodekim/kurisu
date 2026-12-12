@@ -18,14 +18,14 @@ analysis ───► ir
 structure ──► ir + analysis + diag
 lambda ─────► ir + model + diag
 convert ────► ir + diag
-hierarchy ──► classpool + model + diag   # TypeHierarchy 门面：消费 walker，被 types 调用
+hierarchy ──► classpool + model   # TypeHierarchy 门面：消费 walker，被 types 调用
 types ──────► ir + hierarchy + model + diag   # 只经门面，不直接依赖 classpool
 passes ─────► ir + analysis + types + model + diag
 enum_body ──► ir + model + diag   # 单元级 pass，不进 PassId
 local_class ► ir + model + diag   # 单元级 pass，不进 PassId
 inits ──────► ir + model + diag
-emit ───────► ir + model
-emit::enum_guard ──► ir + model   # emit 内的单元级形态复核
+emit ───────► ir + model + diag
+emit::enum_guard ──► ir + model + diag   # emit 内的单元级形态复核
 diag ───────► ir
 main ───────► 全部
 ```
