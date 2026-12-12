@@ -134,7 +134,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **汇总**：T0 断言 stderr 末行是 summary、键名与顺序固定；字段取值由 `summary` 字段声明时精确比较，缺省时只断言形状。原因是计数值取决于尚未存在的 fixture 组成与 v0.2 实现（例如匿名类编号、折叠后 `files` 与 `candidates` 的差），本票不写死猜测值；实现票首跑后填入，属于评审项。
 - 单文件 v0.1 case 的断言完全不变：仍是 `stdout` 文本、`code` 命中、exit 4/5 的旧口径，不引入 `B|`。
 
-### 6 矩阵：18 个正例 + 18 个负例
+### 6 矩阵：21 个正例 + 19 个负例
 
 **正例（exit 0/4）**：
 
@@ -148,7 +148,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P6 | EnumSwitchCross | dir · unit | 0 | 跨类 enum switch 还原成 `switch (e)`；holder 不产出、不计 skipped |
 | P7 | EnumBodySwitch | dir · unit | 0 | 带常量体的枚举提升（`A(args){...}`）与跨类 switch 同现（ADR 0021 + 0022） |
 | P8 | LocalInLambda | dir · unit | 0 | lambda 体里的局部类 → 独立回退；`warn[LocalClassInLambda]`，degraded=1 |
-| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类：保留 `val$a` 合成字段/参数；`warn[CaptureDiverged]`，degraded=1（档 1） |
+| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类：保留 `val$a` 合成字段/参数；实测两条 warn——`CaptureDiverged`（捕获折不了）与 `AnonymousShapeDiverged`（没有调用点可内联，只能独立回退），`degraded=2`（实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：原写 `degraded=1`，实测为 2） |
 | P10 | CpExternal | dir · unit | 0 | `-cp` 外部依赖元数据可见：三元公共上界取外部祖先 |
 | P11 | CpExternal（同 unit） | dir · **none** | 0 | 去掉 `-cp`：缺失类降级仍整树重编译、行为一致 |
 | P12 | JarTree | **jar** · unit | 0 | 多顶层 + 成员/局部/匿名折叠 + 独立回退 + 外部依赖；整树重编译与三条后置断言的主场 |
@@ -158,6 +158,9 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P16 | MultiRelease | dir · unit | 0 | `warn[UnsupportedMultiRelease]`、`META-INF/versions/**` 整片忽略 |
 | P17 | UnsupportedEntry | dir · unit | 0 | `module-info.class` / `package-info.class` 按名跳过，各一条 `warn[UnsupportedEntry]` |
 | P18 | ExtraEntries | dir · unit | 0 | `unit.toml` 的 `extra_entries`（manifest、资源文件）不收、不复制、不诊断；该 unit 为 T0-only，显式声明 `outputs` |
+| P19 | EnumSwitchDegraded | dir · unit | **4** | 降级 enum（`final class` 形态）的两处 `case CONST:` 都拒绝还原：本单元内成员类与跨单元各一条 `error[EnumSwitchUnresolved]`，`placeholders=2`、`degraded=0`；树完整、整树重编译、行为一致 |
+| P20 | InnerSuper | dir · unit | 0 | 成员类继承**同一外层实例**的另一个非静态成员类（ADR 0012 §7 修订）：带实参 / 无参 `super()`、再被兄弟成员类继承、私有父构造器经访问器构造器、父类外层是本类外层的超类型五种形态都写成合法 `super(rest)`；11 候选 → 2 文件、零诊断、零占位、`degraded=0` |
+| P21 | CompareWide | dir · unit | 0 | `lcmp`/`fcmp*`/`dcmp*` 折回源码比较：`long`/`float`/`double` × 六运算符 + `Float.NaN`/`Double.NaN` 实参 + `!(a <= b)` 形态；1 候选 → 1 文件、零诊断（[ADR 0028](./0028-cmp-sign-folded-into-branch.md)） |
 
 **负例 / 异常（exit 2/3/6/7）**：
 
@@ -181,8 +184,9 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | N16 | DirNoOut | `out = false` | 2 | 目录输入缺 `-o` |
 | N17 | DirDump | `-o` + `--dump=body` | 2 | 批次与 dump 互斥 |
 | N18 | CpNoValue | `-cp` 缺值 | 2 | 用法错误 |
+| N19 | EnumBodyUnhosted | `omit` 宿主 enum，只留常量体 | 6 | 每个 body 一条 `error[EnumConstantBodyUnhosted]`；`constant_body_host` 仍然认出它是 body，不是 `LocalClassUnhosted`（ADR 0021 §6） |
 
-刻意不做的构造型负例：`EnumSwitchUnresolved`（要摘掉 holder 才触发、与 P13 的占位门重复且构造脆弱）、`AccessorUnresolved`（要非 javac 的访问器形状）、`StandaloneIllegal`（要非法基类）、`EnumConstantHostUnsupported`（ADR 0021 已取代该形态）。
+刻意不做的构造型负例：`AccessorUnresolved`（要非 javac 的访问器形状）、`StandaloneIllegal`（要非法基类）、`EnumConstantHostUnsupported`（ADR 0021 已取代该形态）。`EnumSwitchUnresolved` 原先在此列，M4 收口补成 P19：它不需要摘 holder，只要 enum 本身走降级形态（用户静态初始化器即可），所以构造并不脆弱。
 
 ### 7 与 ADR 0015/0022 码表在批次里的对齐
 
@@ -212,9 +216,11 @@ ADR 0017 §7 的码表只收了它自己引入的批次码；ADR 0015 §9 / ADR 
 
 ## 后果
 
-- 新增 `tests/fixtures/units/<Unit>/{src,lib,unit.toml}` 的跨 classfile 单元（P1–P18、N2/N7/N9–N14 所需的最小 unit；P5/P8/P12 的 `src` 可复用同一批宿主形状）、`tests/fixtures/probes/<Unit>.java`、`tests/support/units.rs`、`tests/t0_units.rs`。
-- `tests/fixtures/manifest.toml` 升 `schema = 2` 并落下 36 条 `[[unit]]` 声明（结构、退出码、`outputs`、诊断多重集、变更全部就位）；`tests/t0.rs` 的 schema 断言同步为 2。**`summary` 字段与 fixture 源码/期望文件暂缺**：前者依赖真实计数，后者依赖实现票按本文矩阵编写；缺 `summary` 时只断言 summary 行的形状。
-- 这 36 条声明在实现票落地前是「声明先行」的：`unit`/`stdout`/`identity` 指向的路径尚不存在，旧 harness 不读它们，所以不会误跑；实现票的第一件事是让全部路径可物化并把 `summary` 填齐。
+- 新增 `tests/fixtures/units/<Unit>/{src,lib,unit.toml}` 的跨 classfile 单元（P1–P19、N2/N7/N9–N14/N19 所需的最小 unit；P5/P8/P12 的 `src` 可复用同一批宿主形状）、`tests/fixtures/probes/<Unit>.java`、`tests/support/units.rs`、`tests/t0_units.rs`。
+- `tests/fixtures/manifest.toml` 升 `schema = 2` 并落下 38 条 `[[unit]]` 声明（结构、退出码、`outputs`、诊断多重集、变更全部就位）；`tests/t0.rs` 的 schema 断言同步为 2。**`summary` 字段与 fixture 源码/期望文件暂缺**：前者依赖真实计数，后者依赖实现票按本文矩阵编写；缺 `summary` 时只断言 summary 行的形状。
+- 这 38 条声明在实现票落地前是「声明先行」的：`unit`/`stdout`/`identity` 指向的路径尚不存在，旧 harness 不读它们，所以不会误跑；实现票的第一件事是让全部路径可物化并把 `summary` 填齐。
+- **补充（2025-12，P20 `InnerSuper`）**：ADR 0012 §7 修订后，矩阵多一条正例——成员类继承**同一外层实例**的另一个非 static 成员类（带实参/无参/兄弟再继承/私有父构造器经访问器构造器/父类外层是本类外层的超类型），整树重编译 + `B|` 行为 diff；矩阵因此是 **39 条（20 正例 / 19 负例）**。`tests/t0_units.rs` 的 `MATRIX` 与本文 §6 的 P20 行同步为唯一事实。
+- **补充（2025-12，P21 `CompareWide`）**：`lcmp`/`fcmp*`/`dcmp*` 折回源码比较（[ADR 0028](./0028-cmp-sign-folded-into-branch.md)）后，矩阵再添一条正例——`long`/`float`/`double` × 六个运算符 + `Float.NaN`/`Double.NaN` 实参 + `!(a <= b)` 形态，整树重编译 + `B|` 行为 diff 锁住 NaN 语义；矩阵因此是 **40 条（21 正例 / 19 负例）**。
 - [#54](https://github.com/sodekim/kurisu/issues/54) 把本文的矩阵、声明面与语义门并进 v0.2 规格 §9.2 的替换文本；v0.1 的 §9.2 只描述单类 T0，不再改。
 - 产品代码不变；T0 的门失败一律归验证层，不新增产品退出码或诊断。
 - 实现票需要两个可测面：批次入口能返回逐类结果（供结构化诊断单测），以及写出计划（供 §8 的平台不变量）。两者 ADR 0017/0024 已要求，本文不重复定形状。

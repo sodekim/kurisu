@@ -168,6 +168,7 @@ fn merge(
 
 fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 rename_stmt(stmt, keep, members);
@@ -292,6 +293,7 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
 /// assignments and the caller adds one bare declaration at the method root).
 fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 fold_decls(stmt, keep, plan, seen);
@@ -391,6 +393,7 @@ fn rename_lvalue(target: &mut LValue, keep: LocalId, members: &BTreeSet<LocalId>
 
 fn rename_expr(expr: &mut Expr, keep: LocalId, members: &BTreeSet<LocalId>) {
     match &mut expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => {
             if members.contains(local) {
@@ -481,6 +484,7 @@ fn read_before_definition(body: &Body, versions: &[VarInfo]) -> Option<(LocalId,
 
 fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 visit_reads(stmt, visit);
@@ -600,6 +604,7 @@ fn visit_lvalue_reads(target: &LValue, visit: &mut impl FnMut(LocalId, u32)) {
 
 fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId, u32)) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => visit(*local, expr.bci),
         ExprKind::FieldGet { target, .. } => {

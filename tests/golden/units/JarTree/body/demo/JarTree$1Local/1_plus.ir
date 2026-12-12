@@ -1,0 +1,7 @@
+body plus (int) -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=5
+        local x1.0  ty=int  bci=0
+        fieldget virtual demo.JarTree.1Local.val$seed : int  ty=int  bci=2
+          local x0.0  ty=demo.JarTree.1Local  bci=1

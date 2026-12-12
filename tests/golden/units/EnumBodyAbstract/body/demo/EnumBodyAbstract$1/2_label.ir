@@ -1,0 +1,4 @@
+body label () -> java.lang.String access=-
+  seq
+    return
+      const "plus"  ty=java.lang.String  bci=0

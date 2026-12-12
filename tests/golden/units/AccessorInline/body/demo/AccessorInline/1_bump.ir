@@ -1,0 +1,11 @@
+body bump () -> int access=private
+  seq
+    assign field virtual demo.AccessorInline.count : int
+      local x0.0  ty=demo.AccessorInline  bci=0
+      binop add  ty=int  bci=6
+        fieldget virtual demo.AccessorInline.count : int  ty=int  bci=2
+          local x0.0  ty=demo.AccessorInline  bci=1
+        const 1  ty=int  bci=5
+    return
+      fieldget virtual demo.AccessorInline.count : int  ty=int  bci=11
+        local x0.0  ty=demo.AccessorInline  bci=10

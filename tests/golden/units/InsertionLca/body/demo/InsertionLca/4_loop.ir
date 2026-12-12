@@ -1,0 +1,25 @@
+body loop (int) -> int access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    for
+      init
+        decl x2.0 : int
+          const 0  ty=int  bci=2
+      cond
+        unop not  ty=boolean  bci=6
+          binop ge  ty=boolean  bci=6
+            local x2.0  ty=int  bci=4
+            local x0.0  ty=int  bci=5
+      step
+        assign x2.0 op=add
+          const 1  ty=int  bci=23
+      body
+        seq
+          assign x1.0 op=add
+            invoke virtual demo.InsertionLca.1InLoop.value() -> int  ty=int  bci=18
+              invoke special demo.InsertionLca.1InLoop.<init>(int) -> void  ty=demo.InsertionLca.1InLoop  bci=15
+                new demo.InsertionLca.1InLoop  ty=demo.InsertionLca.1InLoop  bci=10
+                local x0.0  ty=int  bci=14
+    return
+      local x1.0  ty=int  bci=29

@@ -1,0 +1,4 @@
+body text () -> java.lang.String access=-
+  seq
+    return
+      const "local:"  ty=java.lang.String  bci=0

@@ -1,0 +1,9 @@
+body mixed (boolean) -> java.lang.Object access=public static
+  seq
+    return
+      ternary  ty=java.lang.Object  bci=1
+        unop not  ty=boolean  bci=1
+          local x0.0  ty=boolean  bci=0
+        invoke static java.lang.Integer.valueOf(int) -> java.lang.Integer  ty=java.lang.Integer  bci=10
+          const 1  ty=int  bci=9
+        const "s"  ty=java.lang.String  bci=4

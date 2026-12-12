@@ -1,0 +1,6 @@
+# P10/P11: the only fixture that declares its `-cp` entry explicitly. Both keys
+# are optional extensions of the schema (ADR 0024 §6); this fixture keeps them
+# live, so `build_classpath`'s explicit branch (an entry that must exist) runs
+# on every T0 run instead of only in theory.
+classpath = ["lib"]
+variants = ["dir", "jar", "jar-reverse"]

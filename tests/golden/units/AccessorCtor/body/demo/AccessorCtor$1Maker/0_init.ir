@@ -1,0 +1,7 @@
+body <init> (demo.AccessorCtor) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.AccessorCtor.1Maker.this$0 : demo.AccessorCtor
+      local x0.0  ty=demo.AccessorCtor.1Maker  bci=0
+      local x1.0  ty=demo.AccessorCtor  bci=1
+    return

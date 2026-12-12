@@ -1,0 +1,4 @@
+body helper () -> java.lang.String access=static
+  seq
+    return
+      const "h"  ty=java.lang.String  bci=0

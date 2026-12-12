@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::TypeTable;
-use crate::ir::unit::{ClassDecl, FieldInit, MethodDecl, Unit};
+use crate::ir::unit::{ClassDecl, ClassKind, FieldInit, MethodDecl, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::model::{AccessFlags, ClassRef, Constant, Primitive, TypeRef};
 
@@ -21,6 +21,18 @@ pub(crate) fn fold(unit: &mut Unit) -> Result<(), DiagError> {
 }
 
 fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    // `inits` walks the whole declaration tree; every diagnostic and every
+    // class-level refusal names the declaration it came from so the batch
+    // layer can route it to that candidate (spec §7.2).
+    let start = diags.len();
+    let result = fold_class_inner(class, diags);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn fold_class_inner(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
     for inner in &mut class.inner {
         fold_class(inner, diags)?;
     }
@@ -31,8 +43,17 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
         promote_interface_static_init(class)?;
     }
 
-    let enum_class = class.flags.contains(AccessFlags::ENUM);
-    let simple_enum = enum_class && class.methods.iter().any(|method| method.enum_header);
+    // A constant body's classfile carries `ACC_ENUM`, but it is not an enum
+    // declaration: it is the `{ ... }` of one constant and inherits `Enum` from
+    // its host (ADR 0021 §2).
+    let enum_class =
+        class.flags.contains(AccessFlags::ENUM) && class.kind != ClassKind::EnumConstantBody;
+    // The declaration decides, exactly as `emit::render` prints it and
+    // `enum_guard` checks it: a promoted constant list or an elided
+    // `(String, int)` header (ADR 0021 §7). `enum_body` normalizes a promoted
+    // enum's constructors to `enum_header`, so the header treatment below is
+    // the simple-enum one.
+    let simple_enum = enum_class && class.prints_as_enum();
     let complex_enum = enum_class && !simple_enum;
 
     // ADR 0012 §6: a constructor of a class with a superclass must carry its
@@ -61,12 +82,64 @@ fn fold_class(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), D
 
     hoist_constructor_dispatchers(class);
     recover_instance_inits(class);
+    if class.kind == ClassKind::EnumConstantBody {
+        // ADR 0021 §2: a constant body prints no constructor. After the leading
+        // field stores are hoisted, the residual `<init>` statements become the
+        // body's instance initializer block.
+        demote_constant_body_ctor(class)?;
+    }
     repair_final_fields(class, diags);
     if simple_enum {
         strip_simple_enum_heads(class);
     } else if complex_enum {
         clear_complex_enum_heads(class);
         stub_enum_api_calls(class, diags);
+    }
+    fold_local_classes(class, diags)?;
+    Ok(())
+}
+
+/// Local class declarations and inline anonymous classes carry their own
+/// constructors/fields; fold them after their host (ADR 0015 §11).
+fn fold_local_classes(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    for constant in &mut class.enum_constants {
+        if let Some(body) = &mut constant.body {
+            fold_class(body, diags)?;
+        }
+    }
+    for method in &mut class.methods {
+        if let Some(body) = &mut method.body {
+            fold_stmt_local_classes(&mut body.root, diags)?;
+        }
+    }
+    if let Some(initializer) = &mut class.initializer {
+        fold_stmt_local_classes(&mut initializer.root, diags)?;
+    }
+    if let Some(static_init) = &mut class.static_init {
+        fold_stmt_local_classes(&mut static_init.root, diags)?;
+    }
+    Ok(())
+}
+
+fn fold_stmt_local_classes(stmt: &mut Stmt, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    if let Stmt::LocalClass(inner) = stmt {
+        fold_class(inner, diags)?;
+    }
+    for expr in stmt_exprs_mut(stmt) {
+        fold_expr_local_classes(expr, diags)?;
+    }
+    for child in stmt_children_mut(stmt) {
+        fold_stmt_local_classes(child, diags)?;
+    }
+    Ok(())
+}
+
+fn fold_expr_local_classes(expr: &mut Expr, diags: &mut Vec<DiagError>) -> Result<(), DiagError> {
+    if let ExprKind::NewAnon { class, .. } = &mut expr.kind {
+        fold_class(class, diags)?;
+    }
+    for child in expr_children_mut(expr) {
+        fold_expr_local_classes(child, diags)?;
     }
     Ok(())
 }
@@ -223,7 +296,10 @@ fn hoist_constructor_dispatcher(body: &mut crate::ir::body::Body) {
         }) {
             return;
         }
-        let Some(case) = cases.iter_mut().find(|case| case.keys.contains(&initial)) else {
+        let Some(case) = cases
+            .iter_mut()
+            .find(|case| case.keys.contains(&crate::ir::SwitchKey::Int(initial)))
+        else {
             return;
         };
         let split = case
@@ -308,6 +384,50 @@ fn assigns_state(stmt: &Stmt, state: LocalId, initial: i32) -> bool {
         }
         _ => false,
     }
+}
+
+/// ADR 0021 §2: drop the constant body's constructor. The `super(...)` head is
+/// not printed (the enum's constant list owns construction) and the rest of the
+/// body becomes `initializer`.
+///
+/// `initializer` is filled only here; `enum_body` attaches the declaration and
+/// `local_class` skips a claimed body, so an existing `initializer` means the
+/// residual statements would be dropped silently. Fail loudly instead.
+fn demote_constant_body_ctor(class: &mut ClassDecl) -> Result<(), DiagError> {
+    let Some(index) = class
+        .methods
+        .iter()
+        .position(|method| &*method.info.name == "<init>")
+    else {
+        return Ok(());
+    };
+    let method = class.methods.remove(index);
+    let Some(mut body) = method.body else {
+        return Ok(());
+    };
+    let Stmt::Seq(mut stmts) = body.root else {
+        return Ok(());
+    };
+    if matches!(stmts.first(), Some(Stmt::CtorCall { .. })) {
+        stmts.remove(0);
+    }
+    stmts.retain(|stmt| !matches!(stmt, Stmt::Return(None) | Stmt::Empty));
+    if stmts.is_empty() {
+        return Ok(());
+    }
+    body.root = Stmt::Seq(stmts);
+    if class.initializer.is_some() {
+        return Err(DiagError::new(
+            Stage::Inits,
+            DiagCode::EmitFailed,
+            format!(
+                "the instance initializer of enum constant body {} was already set before `inits`",
+                class.name.source_name()
+            ),
+        ));
+    }
+    class.initializer = Some(body);
+    Ok(())
 }
 
 /// Longest leading `this.field = expr` prefix per directly-super-calling
@@ -633,6 +753,7 @@ fn stub_enum_api_calls(class: &mut ClassDecl, diags: &mut Vec<DiagError>) {
 
 fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(stmts) => stmts.iter().any(|stmt| body_calls_enum_api(stmt, class)),
         Stmt::VarDecl { init, .. } => init
             .as_ref()
@@ -738,6 +859,8 @@ fn expr_calls_enum_api(expr: &Expr, class: &ClassRef) -> bool {
         }
     }
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(|arg| expr_calls_enum_api(arg, class)),
+        ExprKind::Capture { .. } => false,
         ExprKind::FieldGet { target, .. } => target
             .as_ref()
             .is_some_and(|expr| expr_calls_enum_api(expr, class)),
@@ -872,6 +995,8 @@ fn is_this(expr: &Expr) -> bool {
 /// may not read constructor parameters or locals (only `this`).
 fn param_free(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().all(param_free),
+        ExprKind::Capture { .. } => false,
         ExprKind::Local(local) => local.slot == 0,
         ExprKind::FieldGet { target, .. } => target.as_ref().is_none_or(|expr| param_free(expr)),
         ExprKind::ArrayLoad { array, index } => param_free(array) && param_free(index),
@@ -1116,6 +1241,112 @@ fn constant_equivalent(left: &Constant, right: &Constant) -> bool {
     }
 }
 
+fn stmt_exprs_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
+    let mut exprs = Vec::new();
+    match stmt {
+        Stmt::VarDecl { init, .. } => exprs.extend(init.as_mut()),
+        Stmt::Assign { value, .. } => exprs.push(value),
+        Stmt::CtorCall { args, .. } => exprs.extend(args.iter_mut()),
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => exprs.push(expr),
+        Stmt::If { cond, .. } => exprs.push(cond),
+        Stmt::Switch { selector, .. } => exprs.push(selector),
+        Stmt::While { cond, .. } => exprs.push(cond),
+        Stmt::DoWhile { cond, .. } => exprs.push(cond),
+        Stmt::For { cond, .. } => exprs.extend(cond.as_mut()),
+        Stmt::ForEach { iterable, .. } => exprs.push(iterable),
+        Stmt::Synchronized { lock, .. } => exprs.push(lock),
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => exprs.push(expr),
+        Stmt::Try { resources, .. } => exprs.extend(resources.iter_mut().map(|r| &mut r.init)),
+        _ => {}
+    }
+    exprs
+}
+
+fn stmt_children_mut(stmt: &mut Stmt) -> Vec<&mut Stmt> {
+    let mut children = Vec::new();
+    match stmt {
+        Stmt::Seq(stmts) => children.extend(stmts.iter_mut()),
+        Stmt::If { then_, else_, .. } => {
+            children.push(then_.as_mut());
+            if let Some(else_) = else_ {
+                children.push(else_.as_mut());
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                children.extend(case.body.iter_mut());
+            }
+            if let Some(default) = default {
+                children.push(default.as_mut());
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => children.push(body.as_mut()),
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            children.push(body.as_mut());
+            children.extend(catches.iter_mut().map(|clause| clause.body.as_mut()));
+            if let Some(finally_) = finally_ {
+                children.push(finally_.as_mut());
+            }
+        }
+        _ => {}
+    }
+    children
+}
+
+fn expr_children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
+    let mut children = Vec::new();
+    match &mut expr.kind {
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::OuterThis { .. }
+        | ExprKind::New(_)
+        | ExprKind::Capture { .. } => {}
+        ExprKind::FieldGet { target, .. } => {
+            if let Some(target) = target {
+                children.push(target.as_mut());
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            children.push(array.as_mut());
+            children.push(index.as_mut());
+        }
+        ExprKind::Invoke { args, .. } => children.extend(args.iter_mut()),
+        ExprKind::NewArray { dims, .. } => children.extend(dims.iter_mut()),
+        ExprKind::ArrayInit { values, .. } => children.extend(values.iter_mut()),
+        ExprKind::Cast { value, .. }
+        | ExprKind::UnOp { value, .. }
+        | ExprKind::InstanceOf { value, .. }
+        | ExprKind::Length(value) => children.push(value.as_mut()),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            children.push(lhs.as_mut());
+            children.push(rhs.as_mut());
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            children.push(cond.as_mut());
+            children.push(then_.as_mut());
+            children.push(else_.as_mut());
+        }
+        ExprKind::Lambda { captures, .. } => children.extend(captures.iter_mut()),
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                children.push(receiver.as_mut());
+            }
+        }
+        ExprKind::NewAnon { args, .. } => children.extend(args.iter_mut()),
+    }
+    children
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,6 +1386,7 @@ mod tests {
             body: Some(body),
             elided_params: 0,
             enum_header: false,
+            accessor_marker: false,
             stub,
         }
     }
@@ -1162,7 +1394,11 @@ mod tests {
     fn class(fields: Vec<FieldDecl>, methods: Vec<MethodDecl>) -> ClassDecl {
         ClassDecl {
             name: class_ref("demo/T"),
+            kind: crate::ir::unit::ClassKind::TopLevel,
             inner_name: None,
+            standalone: false,
+            captures: Vec::new(),
+            initializer: None,
             flags: AccessFlags::PUBLIC,
             super_: Some(class_ref("demo/Base")),
             interfaces: Vec::new(),
@@ -1171,6 +1407,7 @@ mod tests {
             methods,
             static_init: None,
             inner: Vec::new(),
+            enum_constants: Vec::new(),
         }
     }
 
@@ -1246,6 +1483,41 @@ mod tests {
 
     fn field_of(name: &str, flags: AccessFlags) -> FieldDecl {
         field(name, flags)
+    }
+
+    /// A constant body prints no constructor: its residual `<init>` becomes the
+    /// instance initializer block. The declaration has exactly one initializer
+    /// slot, so a second one is an internal error, not a silent overwrite
+    /// (ADR 0021 §2).
+    #[test]
+    fn a_constant_body_that_already_has_an_initializer_fails() {
+        let residual = || {
+            body(vec![
+                super_call(Vec::new()),
+                Stmt::Expr(int_const(7)),
+                ret(),
+            ])
+        };
+        let mut decl = class(vec![], vec![method_of(0, "<init>", "()V", residual())]);
+        decl.kind = crate::ir::unit::ClassKind::EnumConstantBody;
+        decl.initializer = Some(body(vec![Stmt::Expr(int_const(0))]));
+        let error = demote_constant_body_ctor(&mut decl).expect_err("two initializers");
+        assert_eq!(error.code, DiagCode::EmitFailed);
+        assert!(
+            error.message.contains("was already set"),
+            "{}",
+            error.message
+        );
+
+        // The healthy shape: the residual statements replace the empty slot.
+        let mut decl = class(vec![], vec![method_of(0, "<init>", "()V", residual())]);
+        decl.kind = crate::ir::unit::ClassKind::EnumConstantBody;
+        demote_constant_body_ctor(&mut decl).expect("demote");
+        assert!(decl.methods.is_empty(), "a constant body prints no ctor");
+        assert!(
+            decl.initializer.is_some(),
+            "the residual becomes the initializer"
+        );
     }
 
     #[test]
@@ -1545,5 +1817,62 @@ mod tests {
         decl.super_ = None;
         let mut unit = unit(decl);
         fold(&mut unit).expect("Object has no head");
+    }
+
+    /// ADR 0012 §8 with §6: a refused enum constructor keeps its head as the
+    /// placeholder body, and `inits` still normalizes it. A degraded enum
+    /// reduces `super(Enum)` to `super()`; a simple enum drops it.
+    #[test]
+    fn a_refused_enum_constructor_still_normalizes_its_head() {
+        let mut degraded = class(
+            vec![],
+            vec![ctor(
+                "<init>",
+                "(Ljava/lang/String;II)V",
+                body(vec![super_call(vec![local(1), local(2)])]),
+                Some(DiagCode::Unrepresentable),
+            )],
+        );
+        degraded.flags = AccessFlags::PUBLIC | AccessFlags::FINAL | AccessFlags::ENUM;
+        degraded.super_ = Some(class_ref("java/lang/Enum"));
+        let mut degraded_unit = unit(degraded);
+        fold(&mut degraded_unit).expect("fold");
+        let Stmt::Seq(stmts) = &degraded_unit.root.methods[0]
+            .body
+            .as_ref()
+            .expect("body")
+            .root
+        else {
+            panic!("seq")
+        };
+        assert!(
+            matches!(&stmts[0], Stmt::CtorCall { target: CtorTarget::Super, args } if args.is_empty()),
+            "the degraded enum prints `super()`: {stmts:?}"
+        );
+
+        let mut simple = ctor(
+            "<init>",
+            "(Ljava/lang/String;II)V",
+            body(vec![super_call(vec![local(1), local(2)])]),
+            Some(DiagCode::Unrepresentable),
+        );
+        simple.enum_header = true;
+        let mut simple_decl = class(vec![], vec![simple]);
+        simple_decl.flags = AccessFlags::PUBLIC | AccessFlags::ENUM;
+        simple_decl.super_ = Some(class_ref("java/lang/Enum"));
+        let mut simple_unit = unit(simple_decl);
+        fold(&mut simple_unit).expect("fold");
+        let Stmt::Seq(stmts) = &simple_unit.root.methods[0]
+            .body
+            .as_ref()
+            .expect("body")
+            .root
+        else {
+            panic!("seq")
+        };
+        assert!(
+            stmts.is_empty(),
+            "a simple enum has no explicit head: {stmts:?}"
+        );
     }
 }

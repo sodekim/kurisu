@@ -1,0 +1,5 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.FoldMember.total : int
+      const 1  ty=int  bci=0
+    return

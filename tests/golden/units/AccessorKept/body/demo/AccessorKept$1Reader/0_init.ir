@@ -1,0 +1,7 @@
+body <init> (demo.AccessorKept) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.AccessorKept.1Reader.this$0 : demo.AccessorKept
+      local x0.0  ty=demo.AccessorKept.1Reader  bci=0
+      local x1.0  ty=demo.AccessorKept  bci=1
+    return

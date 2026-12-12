@@ -1,0 +1,13 @@
+body reader () -> java.util.function.Supplier access=-
+  seq
+    return
+      lambda params=[]  ty=java.util.function.Supplier  bci=1
+        capture
+          local x0.0  ty=demo.AccessorKept  bci=0
+        body
+          seq
+            return
+              invoke virtual demo.AccessorKept.1Reader.read() -> int  ty=java.lang.Integer  bci=8
+                invoke special demo.AccessorKept.1Reader.<init>(demo.AccessorKept) -> void  ty=demo.AccessorKept.1Reader  bci=5
+                  new demo.AccessorKept.1Reader  ty=demo.AccessorKept.1Reader  bci=0
+                  local x0.0  ty=demo.AccessorKept  bci=4

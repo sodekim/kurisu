@@ -42,6 +42,8 @@ fn help_and_version_short_circuit() {
     assert_exit(&help_wins, 0);
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("Usage: kurisu"));
+    assert!(help_text.contains("-cp, --classpath <PATH>"), "{help_text}");
+    assert!(help_text.contains("directory, or jar/zip"), "{help_text}");
     assert!(!help_text.contains("--struct-limit"));
     assert!(!help_text.contains("--bless"));
 
@@ -67,6 +69,9 @@ fn usage_errors_exit_2() {
         vec!["--struct-limit=x", "x.class"],
         vec!["--struct-limit=-1", "x.class"],
         vec!["-o"],
+        vec!["-cp"],
+        vec!["-cp", "", "x.class"],
+        vec!["--classpath=", "x.class"],
     ] {
         let output = run(&arguments);
         assert_exit(&output, 2);

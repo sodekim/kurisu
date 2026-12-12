@@ -6,7 +6,7 @@ use bitflags::bitflags;
 use smallvec::SmallVec;
 
 pub(crate) use crate::model::{
-    BinOpKind, ClassRef, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
+    BinOpKind, ClassRef, CmpKind, Constant, InvokeKind, MethodDescriptor, TypeRef, UnOpKind,
 };
 
 use crate::ir::body::Body;
@@ -145,6 +145,14 @@ pub(crate) enum ValueOp {
     Cast(TypeRef),
     BinOp(BinOpKind),
     UnOp(UnOpKind),
+    /// `lcmp`/`fcmp*`/`dcmp*`: `args = [lhs, rhs]`, `ty = int`, `PURE`. The
+    /// node exists only inside the lift of one `cmp`+`if<cond>` pair; `lift`
+    /// rewrites the branch condition into a `BinOp` over the same operands, so
+    /// a `Cmp` that still has a use at the end of `lift` is an escape and the
+    /// method is refused (a comparison result is not a Java expression).
+    Cmp {
+        kind: CmpKind,
+    },
     InstanceOf(TypeRef),
     Length,
     MonitorEnter,

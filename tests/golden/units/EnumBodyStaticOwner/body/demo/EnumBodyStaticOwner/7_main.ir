@@ -1,0 +1,24 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=9
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual demo.EnumBodyStaticOwner.describe() -> java.lang.String  ty=java.lang.String  bci=6
+          fieldget static demo.EnumBodyStaticOwner.A : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=3
+    expr
+      invoke virtual demo.EnumBodyStaticOwner.bump() -> void  ty=void  bci=15
+        fieldget static demo.EnumBodyStaticOwner.A : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=24
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=18
+        fieldget static demo.EnumBodyStaticOwner.counter : int  ty=int  bci=21
+    expr
+      invoke virtual demo.EnumBodyStaticOwner.bump() -> void  ty=void  bci=30
+        fieldget static demo.EnumBodyStaticOwner.B : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=27
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=39
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=33
+        fieldget static demo.EnumBodyStaticOwner.counter : int  ty=int  bci=36
+    return

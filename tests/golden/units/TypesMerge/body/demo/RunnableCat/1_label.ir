@@ -1,0 +1,4 @@
+body label () -> java.lang.String access=public
+  seq
+    return
+      const "runnable-cat"  ty=java.lang.String  bci=0

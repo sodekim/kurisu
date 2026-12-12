@@ -1,0 +1,16 @@
+body <init> (java.lang.String, int) -> void access=-
+  seq
+    ctor-call super
+      local x1.0  ty=java.lang.String  bci=1
+      local x2.0  ty=int  bci=2
+    assign field virtual demo.EnumBodyMembers.1.helper : demo.EnumBodyMembers.1.Helper
+      local x0.0  ty=demo.EnumBodyMembers.1  bci=7
+      invoke special demo.EnumBodyMembers.1.Helper.<init>(int) -> void  ty=demo.EnumBodyMembers.1.Helper  bci=14
+        new demo.EnumBodyMembers.1.Helper  ty=demo.EnumBodyMembers.1.Helper  bci=8
+        const 1  ty=int  bci=13
+    assign field virtual demo.EnumBodyMembers.1.task : java.lang.Runnable
+      local x0.0  ty=demo.EnumBodyMembers.1  bci=20
+      invoke special demo.EnumBodyMembers.1.1.<init>(demo.EnumBodyMembers.1) -> void  ty=demo.EnumBodyMembers.1.1  bci=26
+        new demo.EnumBodyMembers.1.1  ty=demo.EnumBodyMembers.1.1  bci=21
+        local x0.0  ty=demo.EnumBodyMembers.1  bci=25
+    return

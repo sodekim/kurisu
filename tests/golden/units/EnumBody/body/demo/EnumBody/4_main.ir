@@ -1,0 +1,48 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=9
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual demo.EnumBody.rank() -> int  ty=int  bci=6
+          fieldget static demo.EnumBody.RED : demo.EnumBody  ty=demo.EnumBody  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=12
+        invoke virtual demo.EnumBody.rank() -> int  ty=int  bci=18
+          fieldget static demo.EnumBody.GREEN : demo.EnumBody  ty=demo.EnumBody  bci=15
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=33
+        local x3.0  ty=java.io.PrintStream  bci=24
+        invoke virtual demo.EnumBody.rank() -> int  ty=int  bci=30
+          fieldget static demo.EnumBody.BLUE : demo.EnumBody  ty=demo.EnumBody  bci=27
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=45
+        local x4.0  ty=java.io.PrintStream  bci=36
+        invoke virtual demo.EnumBody.name() -> java.lang.String  ty=java.lang.String  bci=42
+          fieldget static demo.EnumBody.RED : demo.EnumBody  ty=demo.EnumBody  bci=39
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=48
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=55
+        local x5.0  ty=java.io.PrintStream  bci=48
+        length  ty=int  bci=54
+          invoke static demo.EnumBody.values() -> demo.EnumBody[]  ty=demo.EnumBody[]  bci=51
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=58
+    expr
+      invoke virtual java.io.PrintStream.println(boolean) -> void  ty=void  bci=75
+        local x6.0  ty=java.io.PrintStream  bci=58
+        invoke virtual java.lang.String.startsWith(java.lang.String) -> boolean  ty=boolean  bci=72
+          invoke virtual java.lang.Class.getName() -> java.lang.String  ty=java.lang.String  bci=67
+            invoke virtual java.lang.Object.getClass() -> java.lang.Class  ty=java.lang.Class  bci=64
+              fieldget static demo.EnumBody.RED : demo.EnumBody  ty=demo.EnumBody  bci=61
+          const "demo.EnumBody"  ty=java.lang.String  bci=70
+    return

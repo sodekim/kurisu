@@ -17,8 +17,8 @@ use cafebabe::{
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
     parse_field_descriptor, AccessFlags, BinOpKind, BootstrapArg, BootstrapRef, ClassFile,
-    ClassRef, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType, HandlerView,
-    InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
+    ClassRef, CmpKind, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType,
+    HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
     MethodDescriptor, MethodHandleRef, MethodInfo, RefKind, SignatureRef, StackMapFrame,
     SwitchTable, TypeRef, UnOpKind,
 };
@@ -41,6 +41,117 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
 
 fn invalid(message: impl Into<String>) -> DiagError {
     DiagError::new(Stage::Classfile, DiagCode::InvalidClassfile, message)
+}
+
+/// Parse a classfile and strip every method body: pool entries are metadata
+/// only, and `MethodInfo.code` is filled for `this` alone (ADR 0016 §2/§5).
+pub(crate) fn parse_metadata(bytes: &[u8]) -> Result<ClassFile, DiagError> {
+    let mut class = parse(bytes)?;
+    for method in &mut class.methods {
+        if method.code.is_some() {
+            let mut stripped = (**method).clone();
+            stripped.code = None;
+            *method = Arc::new(stripped);
+        }
+    }
+    Ok(class)
+}
+
+/// The two fields the input layer needs before it reads a whole class file: the
+/// version gate and the identity claim (spec §3.5, ADR 0014 §2).
+#[derive(Clone, Debug)]
+pub(crate) struct ClassHeader {
+    pub major: u16,
+    pub this_class: ClassRef,
+}
+
+/// Parse only up to `this_class` (magic, constant pool, access flags). Input
+/// enumeration must not lift or build IR just to learn an entry's name.
+pub(crate) fn header(bytes: &[u8]) -> Result<ClassHeader, DiagError> {
+    let input_invalid =
+        |message: &str| DiagError::new(Stage::Input, DiagCode::InvalidClassfile, message);
+    if bytes.len() < 10 {
+        return Err(input_invalid("truncated class file header"));
+    }
+    if bytes.get(0..4) != Some(&[0xca, 0xfe, 0xba, 0xbe]) {
+        return Err(input_invalid("unexpected magic header"));
+    }
+    let major = u16::from_be_bytes([bytes[6], bytes[7]]);
+    let count = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    if count == 0 {
+        return Err(input_invalid("empty constant pool"));
+    }
+    let mut utf8: Vec<Option<&[u8]>> = vec![None; count];
+    let mut class_names: Vec<Option<usize>> = vec![None; count];
+    let mut position = 10usize;
+    let mut index = 1usize;
+    while index < count {
+        let tag = *bytes
+            .get(position)
+            .ok_or_else(|| input_invalid("truncated constant pool"))?;
+        position += 1;
+        match tag {
+            1 => {
+                let length = usize::from(header_u2(bytes, position)?);
+                position += 2;
+                let end = position
+                    .checked_add(length)
+                    .ok_or_else(|| input_invalid("constant pool length overflow"))?;
+                let value = bytes
+                    .get(position..end)
+                    .ok_or_else(|| input_invalid("truncated constant pool entry"))?;
+                utf8[index] = Some(value);
+                position = end;
+            }
+            7 => {
+                class_names[index] = Some(usize::from(header_u2(bytes, position)?));
+                position += 2;
+            }
+            8 | 16 | 19 | 20 => position += 2,
+            15 => position += 3,
+            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => position += 4,
+            5 | 6 => {
+                // Eight-byte constants take two constant-pool slots.
+                position += 8;
+                index += 1;
+            }
+            other => {
+                return Err(input_invalid(&format!("unknown constant pool tag {other}")));
+            }
+        }
+        if position > bytes.len() {
+            return Err(input_invalid("truncated constant pool"));
+        }
+        index += 1;
+    }
+    let this_index = usize::from(header_u2(bytes, position + 2)?);
+    let name_index = class_names
+        .get(this_index)
+        .copied()
+        .flatten()
+        .ok_or_else(|| input_invalid("this_class is not a class constant"))?;
+    let raw = utf8
+        .get(name_index)
+        .copied()
+        .flatten()
+        .ok_or_else(|| input_invalid("this_class name is not a UTF-8 constant"))?;
+    let name = cesu8::from_java_cesu8(raw)
+        .map_err(|_| input_invalid("this_class name is not valid modified UTF-8"))?;
+    Ok(ClassHeader {
+        major,
+        this_class: ClassRef::new(name.into_owned()),
+    })
+}
+
+fn header_u2(bytes: &[u8], position: usize) -> Result<u16, DiagError> {
+    let slice = bytes.get(position..position + 2).ok_or_else(|| {
+        DiagError::new(
+            Stage::Input,
+            DiagCode::InvalidClassfile,
+            "truncated class file header",
+        )
+    })?;
+    Ok(u16::from_be_bytes([slice[0], slice[1]]))
 }
 
 fn convert_class(class: &CafeClassFile<'_>) -> Result<ClassFile, DiagError> {
@@ -484,9 +595,11 @@ fn convert_opcode(opcode: &Opcode<'_>, bootstraps: &[BootstrapRef]) -> Result<In
         Opcode::I2s => Instr::Narrow {
             to: crate::model::Primitive::Short,
         },
-        Opcode::Lcmp | Opcode::Fcmpl | Opcode::Fcmpg | Opcode::Dcmpl | Opcode::Dcmpg => {
-            Instr::Unsupported("comparison")
-        }
+        Opcode::Lcmp => Instr::Cmp(CmpKind::Long),
+        Opcode::Fcmpl => Instr::Cmp(CmpKind::FloatL),
+        Opcode::Fcmpg => Instr::Cmp(CmpKind::FloatG),
+        Opcode::Dcmpl => Instr::Cmp(CmpKind::DoubleL),
+        Opcode::Dcmpg => Instr::Cmp(CmpKind::DoubleG),
         Opcode::Getstatic(reference) => field(reference, true, false)?,
         Opcode::Putstatic(reference) => field(reference, true, true)?,
         Opcode::Getfield(reference) => field(reference, false, false)?,

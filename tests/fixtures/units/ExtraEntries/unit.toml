@@ -1,0 +1,6 @@
+# T0-only fixture (P18): non-class entries are copied into the unit and must be
+# neither collected nor diagnosed (ADR 0027 §6).
+extra_entries = ["META-INF/MANIFEST.MF", "resources/data.txt"]
+# A narrowed `variants` list: the harness must materialize exactly these forms,
+# which is what exercises `resolve_variants`' non-default branch.
+variants = ["dir", "jar"]

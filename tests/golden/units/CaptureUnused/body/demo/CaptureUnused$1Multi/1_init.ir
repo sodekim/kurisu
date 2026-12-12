@@ -1,0 +1,25 @@
+body <init> (demo.CaptureUnused, int, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.CaptureUnused.1Multi.this$0 : demo.CaptureUnused
+      local x0.0  ty=demo.CaptureUnused.1Multi  bci=0
+      local x1.0  ty=demo.CaptureUnused  bci=1
+    assign field virtual demo.CaptureUnused.1Multi.val$a : int
+      local x0.0  ty=demo.CaptureUnused.1Multi  bci=5
+      local x3.0  ty=int  bci=6
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=14
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=41
+        local x4.0  ty=java.io.PrintStream  bci=14
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=38
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=35
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=26
+              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=21
+                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=17
+              const "C"  ty=java.lang.String  bci=24
+            binop add  ty=int  bci=34
+              fieldget virtual demo.CaptureUnused.1Multi.val$a : int  ty=int  bci=30
+                local x0.0  ty=demo.CaptureUnused.1Multi  bci=29
+              local x2.0  ty=int  bci=33
+    return

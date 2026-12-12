@@ -288,6 +288,7 @@ fn local_uses_items(items: &[Stmt], local: LocalId) -> u32 {
 
 fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
     match stmt {
+        Stmt::LocalClass(_) => 0,
         Stmt::Seq(items) => local_uses_items(items, local),
         Stmt::VarDecl { init, .. } => init.as_ref().map_or(0, |expr| expr_uses(expr, local)),
         Stmt::Assign {
@@ -382,6 +383,8 @@ fn lvalue_uses(target: &LValue, local: LocalId) -> u32 {
 fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
     let own = u32::from(matches!(expr.kind, ExprKind::Local(used) if used == local));
     let children = match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
+        ExprKind::Capture { .. } => 0,
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
             0
         }
@@ -440,6 +443,7 @@ fn find_tostring(stmt: &Stmt, current: LocalId) -> Option<(TypeVarId, Vec<Expr>)
 
 fn visit_stmt_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(items) => {
             for item in items {
                 visit_stmt_exprs(item, visit);
@@ -553,6 +557,7 @@ fn visit_lvalue_exprs(target: &LValue, visit: &mut impl FnMut(&Expr)) {
 fn visit_exprs(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(expr);
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
         }
         ExprKind::FieldGet { target, .. } => {
@@ -607,6 +612,7 @@ fn visit_exprs(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
 
 fn replace_tostring(stmt: &mut Stmt, current: LocalId, replacement: &Expr) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(items) => items
             .iter_mut()
             .any(|item| replace_tostring(item, current, replacement)),
@@ -733,6 +739,10 @@ fn replace_tostring_expr(expr: &mut Expr, current: LocalId, replacement: &Expr) 
         }
     }
     match &mut expr.kind {
+        ExprKind::NewAnon { args, .. } => args
+            .iter_mut()
+            .any(|arg| replace_tostring_expr(arg, current, replacement)),
+        ExprKind::Capture { .. } => false,
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {
             false
         }

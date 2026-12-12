@@ -1,0 +1,6 @@
+body addStatic (int) -> int access=private static
+  seq
+    assign field static demo.AccessorInline.total : int op=add
+      local x0.0  ty=int  bci=3
+    return
+      fieldget static demo.AccessorInline.total : int  ty=int  bci=8

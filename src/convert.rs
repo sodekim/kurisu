@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{DiagCode, DiagError, Stage};
-use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt, SwitchCase};
+use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt, SwitchCase, SwitchKey};
 use crate::ir::cfg::{BlockId, Cfg, Term};
 use crate::ir::region::{CatchClause, LoopKind, Region, RegionArena, RegionId};
 use crate::ir::table::{TypeTable, VarInfo, VarTable};
@@ -399,6 +399,7 @@ fn collect_try_reads(
 
 fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 collect_reads(stmt, out);
@@ -506,6 +507,7 @@ fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
 
 fn collect_expr_reads(expr: &Expr, out: &mut std::collections::BTreeSet<LocalId>) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => {
             out.insert(*local);
@@ -1298,6 +1300,12 @@ impl<'a> Converter<'a> {
                 op: *op,
                 value: Box::new(arg_expr(0)?),
             },
+            // `lift` folds every comparison into the branch that reads it; a
+            // `Cmp` reaching convert would print either a nonexistent operator
+            // or a call, so it is an invariant break, never a value.
+            ValueOp::Cmp { .. } => {
+                return Err(internal("comparison result reached the output tree"))
+            }
             ValueOp::InstanceOf(ty) => ExprKind::InstanceOf {
                 value: Box::new(arg_expr(0)?),
                 ty: ty.clone(),
@@ -1641,7 +1649,7 @@ impl<'a> Converter<'a> {
                     for (_, (target, keys)) in grouped {
                         let body = self.dispatch_transition(target, &states, state, int_ty)?;
                         rendered.push(SwitchCase {
-                            keys,
+                            keys: keys.iter().copied().map(SwitchKey::Int).collect(),
                             body,
                             falls_through: true,
                             is_default: false,
@@ -1666,7 +1674,7 @@ impl<'a> Converter<'a> {
                 Term::Throw(value) => body.push(Stmt::Throw(self.expr(value)?)),
             }
             cases.push(SwitchCase {
-                keys: vec![index as i32],
+                keys: vec![SwitchKey::Int(index as i32)],
                 body,
                 falls_through: true,
                 is_default: false,
@@ -2048,7 +2056,7 @@ impl<'a> Converter<'a> {
                 continue;
             }
             switch_cases.push(SwitchCase {
-                keys: group.keys.clone(),
+                keys: group.keys.iter().copied().map(SwitchKey::Int).collect(),
                 body,
                 falls_through,
                 is_default: group.is_default,

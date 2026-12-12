@@ -40,6 +40,7 @@ pub(crate) fn run(body: &mut Body) -> PassStats {
 
 fn fold_stmt(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 fold_stmt(stmt, vars, stats);
@@ -288,6 +289,7 @@ fn writes_any_local(stmts: &[Stmt]) -> bool {
 
 fn writes_local(stmt: &Stmt) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(stmts) => stmts.iter().any(writes_local),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(writes_local_expr),
         Stmt::Assign { target, value, .. } => {
@@ -354,6 +356,8 @@ fn writes_local_lvalue(target: &LValue) -> bool {
 
 fn writes_local_expr(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(writes_local_expr),
+        ExprKind::Capture { .. } => false,
         ExprKind::FieldGet { target, .. } => target.as_deref().is_some_and(writes_local_expr),
         ExprKind::ArrayLoad { array, index } => {
             writes_local_expr(array) || writes_local_expr(index)
@@ -1070,6 +1074,7 @@ impl Matcher<'_> {
 
 fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId)) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 visit_reads(stmt, visit);
@@ -1185,6 +1190,7 @@ fn visit_lvalue_reads(target: &LValue, visit: &mut impl FnMut(LocalId)) {
 
 fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::Local(local) => visit(*local),
         ExprKind::FieldGet { target, .. } => {

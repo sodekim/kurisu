@@ -1,0 +1,5 @@
+body read () -> int access=-
+  seq
+    return
+      fieldget virtual demo.AccessorCtor.Box.value : int  ty=int  bci=1
+        local x0.0  ty=demo.AccessorCtor.Box  bci=0

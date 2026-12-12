@@ -1,0 +1,19 @@
+body run () -> void access=public
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x2.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=12
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
+        const "A"  ty=java.lang.String  bci=10
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=30
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=27
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=24
+            local x2.0  ty=java.lang.StringBuilder  bci=12
+            invoke interface demo.FoldAnon.Val.value() -> int  ty=int  bci=19
+              fieldget virtual demo.FoldAnon.2.val$v : demo.FoldAnon.Val  ty=demo.FoldAnon.Val  bci=16
+                local x0.0  ty=demo.FoldAnon.2  bci=15
+    return
