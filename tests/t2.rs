@@ -52,7 +52,7 @@ const SCHEMA: u64 = 2;
 const DEFAULT_WATCHDOG_SECS: u64 = 1800;
 /// Explicit stack for the whole unit: see the module comment.
 const UNIT_STACK: usize = 64 * 1024 * 1024;
-/// `[diag_codes]` and the corpus invariants are asserted against this.
+/// Multi-release entries never enter a unit inventory (ADR 0014 §3).
 const MULTI_RELEASE_PREFIX: &str = "META-INF/versions/";
 
 const BASELINE_HEADER: &str = "\
@@ -158,10 +158,13 @@ fn t2_full() {
 }
 
 /// One unit, one child process: real peak RSS and per-unit isolation.
+///
+/// Triggered by `KURISU_T2_UNIT` (set only by `run_child`); `KURISU_T2_CORPUS`
+/// belongs to the parent's subset selector and must never wake this test.
 #[test]
 #[ignore = "T2 corpus child; invoked by t2_full"]
 fn t2_corpus_child() {
-    let Some(id) = env::var_os("KURISU_T2_CORPUS") else {
+    let Some(id) = env::var_os("KURISU_T2_UNIT") else {
         return;
     };
     let id = id.to_string_lossy().into_owned();
@@ -400,7 +403,7 @@ fn run_child(exe: &Path, root: &Path, entry: &CorpusEntry, fragment: &Path, watc
         .arg("t2_corpus_child")
         .arg("--ignored")
         .arg("--nocapture")
-        .env("KURISU_T2_CORPUS", &entry.id)
+        .env("KURISU_T2_UNIT", &entry.id)
         .env("KURISU_T2_FRAGMENT", fragment)
         .env("KURISU_T2_ROOT", root)
         .stdin(Stdio::null())
@@ -409,7 +412,7 @@ fn run_child(exe: &Path, root: &Path, entry: &CorpusEntry, fragment: &Path, watc
     let status = wait_with_watchdog(&mut child, watchdog, &format!("corpus {}", entry.id));
     assert!(
         status.success(),
-        "T2 child failed for corpus {} (status {status}); rerun with \
+        "T2 child failed for corpus {} (status {status}); rerun the gate with \
          KURISU_T2_CORPUS={} for the child's own output",
         entry.id,
         entry.id
