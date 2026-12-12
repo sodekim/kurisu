@@ -668,6 +668,18 @@ diagnostics = []
 exit = 0
 summary = "candidates=11 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# `lcmp`/`fcmp*`/`dcmp*` fold back into source comparisons. The NaN rows are the
+# contract: `cmpg` reports NaN as `1` and `cmpl` as `-1`, so the predicate the
+# branch is rewritten to must reproduce that sign, not the "natural" operator.
+[[unit]]
+name = "CompareWide"
+unit = "units/CompareWide"
+main = "demo.CompareWideProbe"
+stdout = "units/CompareWide/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
 [[unit]]
 name = "NoSuchPath"
 input = "{work}/missing-classes"

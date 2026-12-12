@@ -9,7 +9,7 @@ use crate::ir::value::{
     CtorHead, CtorTarget, EffectMask, InvokeKind, LocalId, Value, ValueArena, ValueId, ValueOp,
 };
 use crate::model::{
-    AccessFlags, BinOpKind, ClassFile, ClassRef, CodeView, Constant, Instr, Instruction,
+    AccessFlags, BinOpKind, ClassFile, ClassRef, CmpKind, CodeView, Constant, Instr, Instruction,
     MethodInfo, Primitive, TypeRef,
 };
 
@@ -202,6 +202,24 @@ pub(crate) fn lift(
         BlockId(block_count as u32 - 1),
     );
     lifter.recompute_uses(&cfg, ctor_head.as_ref());
+    // No `cmp` result may survive: `condition_value` folds each one into the
+    // branch that reads it, so a remaining use means the int sign is stored,
+    // returned or passed on. Source has no expression for it (and `a < b`
+    // is a boolean, not the `-1/0/1` the bytecode produces), so the method is
+    // refused instead of printing an illegal comparison.
+    let escaping = (0..lifter.values.values.len()).find(|index| {
+        matches!(lifter.values.values[*index].op, ValueOp::Cmp { .. })
+            && lifter.values.uses.get(*index).copied().unwrap_or(0) > 0
+    });
+    if let Some(index) = escaping {
+        let bci = lifter.values.values[index].bci;
+        return Err(LiftError::new(
+            DiagCode::UnsupportedBytecode,
+            Some(bci),
+            "comparison result escapes a branch",
+        )
+        .with_head(&ctor_head));
+    }
     Ok(LiftOutput {
         cfg,
         values: lifter.values,
@@ -1053,6 +1071,21 @@ impl<'a> Lifter<'a> {
                     EffectMask::PURE,
                 );
             }
+            Instr::Cmp(kind) => {
+                let rhs = self.pop(Some(bci))?;
+                let lhs = self.pop(Some(bci))?;
+                // The sign is an `int` that only a following `if<cond>` may
+                // read; `condition_value` folds the pair into one source
+                // comparison, and a surviving use is refused in `lift`.
+                let ty = self.types.add_resolved(TypeRef::int());
+                self.push(
+                    ValueOp::Cmp { kind: *kind },
+                    SmallVec::from_slice(&[lhs, rhs]),
+                    ty,
+                    bci,
+                    EffectMask::PURE,
+                );
+            }
             Instr::FieldGet {
                 owner,
                 name,
@@ -1815,6 +1848,16 @@ impl<'a> Lifter<'a> {
                 effects: EffectMask::PURE,
             })
         };
+        let negate = |this: &mut Self, value: ValueId| {
+            this.values.push(Value {
+                op: ValueOp::UnOp(crate::model::UnOpKind::Not),
+                args: SmallVec::from_slice(&[value]),
+                ty: bool_ty,
+                bci,
+                def_block: this.current_block,
+                effects: EffectMask::PURE,
+            })
+        };
         match kind {
             CondKind::Eq
             | CondKind::Ne
@@ -1823,6 +1866,32 @@ impl<'a> Lifter<'a> {
             | CondKind::Gt
             | CondKind::Le => {
                 let value = self.pop(Some(bci))?;
+                // `cmp` + `if<cond>` is one source comparison: the sign on the
+                // stack exists only for this branch. Rewrite the branch over
+                // the `cmp` operands and leave the node behind with no use
+                // (a dead `PURE` value, dropped by `convert`).
+                let folded = match self.values.get(value) {
+                    Some(Value {
+                        op: ValueOp::Cmp { kind: cmp },
+                        args,
+                        ..
+                    }) => Some((*cmp, args.first().copied(), args.get(1).copied())),
+                    _ => None,
+                };
+                if let Some((cmp, lhs, rhs)) = folded {
+                    let (lhs, rhs) = match (lhs, rhs) {
+                        (Some(lhs), Some(rhs)) => (lhs, rhs),
+                        _ => return Err(self.unsupported(bci, "comparison without two operands")),
+                    };
+                    let (op, negated) = cmp_predicate(cmp, kind)
+                        .ok_or_else(|| self.unsupported(bci, "comparison on a non-int branch"))?;
+                    let predicate = comparison(self, op, lhs, rhs);
+                    return Ok(if negated {
+                        negate(self, predicate)
+                    } else {
+                        predicate
+                    });
+                }
                 if matches!(
                     self.value_type(value),
                     TypeRef::Primitive(Primitive::Boolean)
@@ -2246,6 +2315,43 @@ fn lvtt_for(code: &CodeView, slot: u16, bci: u32) -> Option<&crate::model::Local
     })
 }
 
+/// The source predicate that is true exactly when `cmp(lhs, rhs) <cond> 0` is
+/// true, as an ordered operator plus an optional negation.
+///
+/// The predicate must reproduce the **int sign**, NaN included: `cmpg` puts
+/// NaN on the greater side (`NaN → 1`) and `cmpl` on the less side (`NaN → -1`),
+/// so a test that NaN satisfies has to become the negated strict-less (resp.
+/// strict-greater) form. `!(a <= b)` is not the same as `a > b` when either
+/// operand is NaN, and the bytecode says which one it meant.
+fn cmp_predicate(kind: CmpKind, cond: crate::model::CondKind) -> Option<(BinOpKind, bool)> {
+    use crate::model::CondKind as C;
+    use CmpKind::*;
+    Some(match (kind, cond) {
+        // `NaN == x` is false and `NaN != x` is true for every `cmp` kind, so
+        // equality needs no special case.
+        (_, C::Eq) => (BinOpKind::Eq, false),
+        (_, C::Ne) => (BinOpKind::Ne, false),
+        // `lcmp` never yields NaN.
+        (Long, C::Lt) => (BinOpKind::Lt, false),
+        (Long, C::Le) => (BinOpKind::Le, false),
+        (Long, C::Gt) => (BinOpKind::Gt, false),
+        (Long, C::Ge) => (BinOpKind::Ge, false),
+        // NaN compares as `1`: `cmp >= 0` and `cmp > 0` hold for NaN.
+        (FloatG | DoubleG, C::Lt) => (BinOpKind::Lt, false),
+        (FloatG | DoubleG, C::Le) => (BinOpKind::Le, false),
+        (FloatG | DoubleG, C::Ge) => (BinOpKind::Lt, true),
+        (FloatG | DoubleG, C::Gt) => (BinOpKind::Le, true),
+        // NaN compares as `-1`: `cmp < 0` and `cmp <= 0` hold for NaN.
+        (FloatL | DoubleL, C::Lt) => (BinOpKind::Ge, true),
+        (FloatL | DoubleL, C::Le) => (BinOpKind::Gt, true),
+        (FloatL | DoubleL, C::Gt) => (BinOpKind::Gt, false),
+        (FloatL | DoubleL, C::Ge) => (BinOpKind::Ge, false),
+        // Only the six `if<cond>`-on-int forms reach here; the reference and
+        // integer compare opcodes keep their own `CondKind`s.
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2318,6 +2424,263 @@ mod tests {
         );
         crate::types::fine(&mut body, &method.desc, &hierarchy);
         (lifted, structured, body)
+    }
+
+    /// A `cmp` immediately followed by its `if<cond>` is one source
+    /// comparison; the `Cmp` node must end up with no use so the dead-value
+    /// rule drops it instead of printing a sign.
+    fn cmp_method(
+        kind: CmpKind,
+        cond: crate::model::CondKind,
+        operands: TypeRef,
+    ) -> (ClassFile, MethodInfo) {
+        let code = CodeView {
+            max_stack: 4,
+            max_locals: 4,
+            code_len: 8,
+            instrs: vec![
+                instruction(
+                    0,
+                    Instr::Load {
+                        slot: 0,
+                        ty: operands.clone(),
+                    },
+                ),
+                instruction(
+                    1,
+                    Instr::Load {
+                        slot: 2,
+                        ty: operands.clone(),
+                    },
+                ),
+                instruction(2, Instr::Cmp(kind)),
+                instruction(
+                    3,
+                    Instr::Branch {
+                        kind: cond,
+                        target: 6,
+                    },
+                ),
+                instruction(4, Instr::Iconst(1)),
+                instruction(5, Instr::Return),
+                instruction(6, Instr::Iconst(0)),
+                instruction(7, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+            frames: Vec::new(),
+        };
+        let desc = match &operands {
+            TypeRef::Primitive(Primitive::Long) => "(JJ)Z",
+            TypeRef::Primitive(Primitive::Float) => "(FF)Z",
+            _ => "(DD)Z",
+        };
+        let method = method("lt", desc, AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        (class, method)
+    }
+
+    fn branch_cond(lifted: &LiftOutput) -> (ValueOp, Vec<ValueId>) {
+        for block in &lifted.cfg.blocks {
+            if let Term::Branch { cond, .. } = &block.term {
+                let value = lifted.values.get(*cond).expect("branch condition");
+                return (value.op.clone(), value.args.to_vec());
+            }
+        }
+        panic!("no branch in the lifted method");
+    }
+
+    #[test]
+    fn a_cmp_and_its_branch_become_one_source_comparison() {
+        use crate::model::CondKind;
+        // `a < b` on doubles is `dcmpg; ifge` (javac 8): the branch is the
+        // *skip* edge, so the source predicate is `!(a < b)`.
+        let (class, method) = cmp_method(
+            CmpKind::DoubleG,
+            CondKind::Ge,
+            TypeRef::Primitive(Primitive::Double),
+        );
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        let (op, args) = branch_cond(&lifted);
+        assert!(
+            matches!(op, ValueOp::UnOp(crate::model::UnOpKind::Not)),
+            "{op:?}"
+        );
+        let inner = lifted.values.get(args[0]).expect("negated predicate");
+        assert!(
+            matches!(inner.op, ValueOp::BinOp(BinOpKind::Lt)),
+            "{:?}",
+            inner.op
+        );
+        assert_eq!(inner.args.len(), 2);
+        // The operands are the two loads, not the `cmp` node.
+        for arg in &inner.args {
+            let operand = lifted.values.get(*arg).expect("operand");
+            assert!(matches!(operand.op, ValueOp::LocalGet(_)), "{operand:?}");
+        }
+        let cmp = lifted
+            .values
+            .values
+            .iter()
+            .position(|value| matches!(value.op, ValueOp::Cmp { .. }))
+            .expect("the lift still allocates the cmp node");
+        assert_eq!(lifted.values.uses[cmp], 0, "the cmp node must have no use");
+    }
+
+    #[test]
+    fn a_long_cmp_branch_keeps_the_plain_operator() {
+        use crate::model::CondKind;
+        // `lcmp` has no NaN, so `ifge` maps to plain `>=`.
+        let (class, method) = cmp_method(
+            CmpKind::Long,
+            CondKind::Ge,
+            TypeRef::Primitive(Primitive::Long),
+        );
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        let (op, args) = branch_cond(&lifted);
+        assert!(matches!(op, ValueOp::BinOp(BinOpKind::Ge)), "{op:?}");
+        assert_eq!(args.len(), 2);
+    }
+
+    #[test]
+    fn a_comparison_result_that_escapes_a_branch_is_refused() {
+        // No javac lowering stores the sign, but handcrafted/vendor bytecode
+        // can: the result must be a method-level refusal, never an expression.
+        let int = TypeRef::int();
+        let code = CodeView {
+            max_stack: 4,
+            max_locals: 5,
+            code_len: 5,
+            instrs: vec![
+                instruction(
+                    0,
+                    Instr::Load {
+                        slot: 0,
+                        ty: TypeRef::Primitive(Primitive::Long),
+                    },
+                ),
+                instruction(
+                    1,
+                    Instr::Load {
+                        slot: 2,
+                        ty: TypeRef::Primitive(Primitive::Long),
+                    },
+                ),
+                instruction(2, Instr::Cmp(CmpKind::Long)),
+                instruction(3, Instr::Store { slot: 4, ty: int }),
+                instruction(4, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+            frames: Vec::new(),
+        };
+        let method = method("sign", "(JJ)V", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let error = lift(&class, &method, &Budget::default()).expect_err("an escaping cmp");
+        assert_eq!(error.code, DiagCode::UnsupportedBytecode);
+        assert!(
+            error.message.contains("escapes a branch"),
+            "{}",
+            error.message
+        );
+    }
+
+    /// The table is the NaN contract: for every operand pair, the predicate the
+    /// branch is rewritten to must have the same truth value as the bytecode's
+    /// sign test. A "natural" mapping (`fcmpl; ifle` -> `a <= b`) fails here on
+    /// the NaN rows, which is exactly the bug this locks down.
+    #[test]
+    fn cmp_predicate_reproduces_the_nan_sign() {
+        use crate::model::CondKind as C;
+        let conds = [C::Lt, C::Le, C::Gt, C::Ge, C::Eq, C::Ne];
+        let values = [f64::NAN, -1.0, 0.0, 1.0];
+        for kind in [
+            CmpKind::FloatL,
+            CmpKind::FloatG,
+            CmpKind::DoubleL,
+            CmpKind::DoubleG,
+        ] {
+            for cond in conds {
+                let (op, negated) = cmp_predicate(kind, cond).expect("ordered on int");
+                for lhs in values {
+                    for rhs in values {
+                        let sign = match kind {
+                            CmpKind::FloatG | CmpKind::DoubleG => {
+                                if lhs < rhs {
+                                    -1
+                                } else if lhs == rhs {
+                                    0
+                                } else {
+                                    1
+                                }
+                            }
+                            _ => {
+                                if lhs < rhs {
+                                    -1
+                                } else if lhs == rhs {
+                                    0
+                                } else if lhs > rhs {
+                                    1
+                                } else {
+                                    -1
+                                }
+                            }
+                        };
+                        let expected = match cond {
+                            C::Lt => sign < 0,
+                            C::Le => sign <= 0,
+                            C::Gt => sign > 0,
+                            C::Ge => sign >= 0,
+                            C::Eq => sign == 0,
+                            _ => sign != 0,
+                        };
+                        let base = match op {
+                            BinOpKind::Lt => lhs < rhs,
+                            BinOpKind::Le => lhs <= rhs,
+                            BinOpKind::Gt => lhs > rhs,
+                            BinOpKind::Ge => lhs >= rhs,
+                            BinOpKind::Eq => lhs == rhs,
+                            _ => lhs != rhs,
+                        };
+                        assert_eq!(
+                            base != negated,
+                            expected,
+                            "{kind:?} {cond:?} lhs={lhs} rhs={rhs}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_cmp_table_matches_integer_order() {
+        use crate::model::CondKind as C;
+        for (cond, check) in [
+            (C::Lt, (|a: i64, b: i64| a < b) as fn(i64, i64) -> bool),
+            (C::Le, |a, b| a <= b),
+            (C::Gt, |a, b| a > b),
+            (C::Ge, |a, b| a >= b),
+            (C::Eq, |a, b| a == b),
+            (C::Ne, |a, b| a != b),
+        ] {
+            let (op, negated) = cmp_predicate(CmpKind::Long, cond).expect("ordered on int");
+            for lhs in [-2i64, -1, 0, 1, 2] {
+                for rhs in [-2i64, -1, 0, 1, 2] {
+                    let base = match op {
+                        BinOpKind::Lt => lhs < rhs,
+                        BinOpKind::Le => lhs <= rhs,
+                        BinOpKind::Gt => lhs > rhs,
+                        BinOpKind::Ge => lhs >= rhs,
+                        BinOpKind::Eq => lhs == rhs,
+                        _ => lhs != rhs,
+                    };
+                    assert_eq!(base != negated, check(lhs, rhs), "{cond:?} {lhs} {rhs}");
+                }
+            }
+        }
     }
 
     #[test]

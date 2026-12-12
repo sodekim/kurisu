@@ -52,6 +52,9 @@ const UNITS: &[(&str, u32)] = &[
     ("EnumBodyStaticOwner", 0),
     // M3: merge-point evidence and the type hierarchy (ADR 0023).
     ("TypesMerge", 0),
+    // `lcmp`/`fcmp*`/`dcmp*`: the `cmp` + `if<cond>` pair folds back into one
+    // source comparison, NaN included.
+    ("CompareWide", 0),
 ];
 
 fn work_dir(name: &str) -> PathBuf {

@@ -1,0 +1,71 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke static demo.CompareWide.longRow(long, long) -> void  ty=void  bci=4
+        const 1L  ty=long  bci=0
+        const 2L  ty=long  bci=1
+    expr
+      invoke static demo.CompareWide.longRow(long, long) -> void  ty=void  bci=13
+        const 2L  ty=long  bci=7
+        const 2L  ty=long  bci=10
+    expr
+      invoke static demo.CompareWide.longRow(long, long) -> void  ty=void  bci=22
+        const 3L  ty=long  bci=16
+        const 2L  ty=long  bci=19
+    expr
+      invoke static demo.CompareWide.longRow(long, long) -> void  ty=void  bci=29
+        const -9223372036854775808L  ty=long  bci=25
+        const 0L  ty=long  bci=28
+    expr
+      invoke static demo.CompareWide.longRow(long, long) -> void  ty=void  bci=36
+        const 0L  ty=long  bci=32
+        const 9223372036854775807L  ty=long  bci=33
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=41
+        const 1.0f  ty=float  bci=39
+        const 2.0f  ty=float  bci=40
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=46
+        const 2.0f  ty=float  bci=44
+        const 2.0f  ty=float  bci=45
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=52
+        const 3.0f  ty=float  bci=49
+        const 2.0f  ty=float  bci=51
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=58
+        const NaNf  ty=float  bci=55
+        const 2.0f  ty=float  bci=57
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=64
+        const 2.0f  ty=float  bci=61
+        const NaNf  ty=float  bci=62
+    expr
+      invoke static demo.CompareWide.floatRow(float, float) -> void  ty=void  bci=71
+        const NaNf  ty=float  bci=67
+        const NaNf  ty=float  bci=69
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=78
+        const 1.0  ty=double  bci=74
+        const 2.0  ty=double  bci=75
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=87
+        const 2.0  ty=double  bci=81
+        const 2.0  ty=double  bci=84
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=96
+        const 3.0  ty=double  bci=90
+        const 2.0  ty=double  bci=93
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=105
+        const NaN  ty=double  bci=99
+        const 2.0  ty=double  bci=102
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=114
+        const 2.0  ty=double  bci=108
+        const NaN  ty=double  bci=111
+    expr
+      invoke static demo.CompareWide.doubleRow(double, double) -> void  ty=void  bci=123
+        const NaN  ty=double  bci=117
+        const NaN  ty=double  bci=120
+    return

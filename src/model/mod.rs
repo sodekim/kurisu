@@ -139,6 +139,34 @@ pub(crate) enum UnOpKind {
     Not,
 }
 
+/// The five `long`/`float`/`double` comparison opcodes. The result is an `int`
+/// sign (`-1`/`0`/`1`) that only a following `if<cond>` reads; the `L`/`G`
+/// suffix is the NaN result, which is why the kind is part of the fact and not
+/// just the operand type. `CmpKind::Long` has no NaN case.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CmpKind {
+    /// `lcmp`: sign of `lhs - rhs`, never NaN.
+    Long,
+    /// `fcmpl` / `dcmpl`: NaN compares as `-1` (`less`).
+    FloatL,
+    /// `fcmpg` / `dcmpg`: NaN compares as `1` (`greater`).
+    FloatG,
+    DoubleL,
+    DoubleG,
+}
+
+impl CmpKind {
+    pub(crate) fn dump_name(self) -> &'static str {
+        match self {
+            CmpKind::Long => "cmp-long",
+            CmpKind::FloatL => "cmp-float-l",
+            CmpKind::FloatG => "cmp-float-g",
+            CmpKind::DoubleL => "cmp-double-l",
+            CmpKind::DoubleG => "cmp-double-g",
+        }
+    }
+}
+
 /// JVM conditional branch predicates. `target` is the branch-taken edge.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CondKind {
@@ -422,6 +450,10 @@ pub(crate) enum Instr {
     Narrow {
         to: Primitive,
     },
+    /// `lcmp` / `fcmpl` / `fcmpg` / `dcmpl` / `dcmpg`. Pushes an `int` sign that
+    /// javac only ever feeds to a following `if<cond>`; `lift` folds the pair
+    /// back into one source comparison (see `lift::cmp_predicate`).
+    Cmp(CmpKind),
     FieldGet {
         owner: ClassRef,
         name: Arc<str>,

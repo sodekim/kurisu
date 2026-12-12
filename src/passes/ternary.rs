@@ -80,7 +80,7 @@ fn fold_if(
     if then_local != else_local {
         return None;
     }
-    if let Some(folded) = boolean_shortcut(cond, &then_value, &else_value) {
+    if let Some(folded) = boolean_shortcut(cond, &then_value, &else_value, types) {
         return Some(Stmt::Assign {
             target: LValue::Local(then_local),
             op: None,
@@ -110,7 +110,12 @@ fn ternary_type(types: &mut TypeTable, vars: &VarTable, local: LocalId) -> TypeV
     }
 }
 
-fn boolean_shortcut(cond: &Expr, then_value: &Expr, else_value: &Expr) -> Option<Expr> {
+fn boolean_shortcut(
+    cond: &Expr,
+    then_value: &Expr,
+    else_value: &Expr,
+    types: &TypeTable,
+) -> Option<Expr> {
     let then_true = is_bool(then_value, true);
     let then_false = is_bool(then_value, false);
     let else_true = is_bool(else_value, true);
@@ -119,7 +124,7 @@ fn boolean_shortcut(cond: &Expr, then_value: &Expr, else_value: &Expr) -> Option
         return Some(cond.clone());
     }
     if then_false && else_true {
-        return Some(negate(cond.clone()));
+        return Some(negate(cond.clone(), types));
     }
     None
 }

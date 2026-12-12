@@ -17,8 +17,8 @@ use cafebabe::{
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
     parse_field_descriptor, AccessFlags, BinOpKind, BootstrapArg, BootstrapRef, ClassFile,
-    ClassRef, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType, HandlerView,
-    InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
+    ClassRef, CmpKind, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType,
+    HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
     MethodDescriptor, MethodHandleRef, MethodInfo, RefKind, SignatureRef, StackMapFrame,
     SwitchTable, TypeRef, UnOpKind,
 };
@@ -595,9 +595,11 @@ fn convert_opcode(opcode: &Opcode<'_>, bootstraps: &[BootstrapRef]) -> Result<In
         Opcode::I2s => Instr::Narrow {
             to: crate::model::Primitive::Short,
         },
-        Opcode::Lcmp | Opcode::Fcmpl | Opcode::Fcmpg | Opcode::Dcmpl | Opcode::Dcmpg => {
-            Instr::Unsupported("comparison")
-        }
+        Opcode::Lcmp => Instr::Cmp(CmpKind::Long),
+        Opcode::Fcmpl => Instr::Cmp(CmpKind::FloatL),
+        Opcode::Fcmpg => Instr::Cmp(CmpKind::FloatG),
+        Opcode::Dcmpl => Instr::Cmp(CmpKind::DoubleL),
+        Opcode::Dcmpg => Instr::Cmp(CmpKind::DoubleG),
         Opcode::Getstatic(reference) => field(reference, true, false)?,
         Opcode::Putstatic(reference) => field(reference, true, true)?,
         Opcode::Getfield(reference) => field(reference, false, false)?,

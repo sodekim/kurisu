@@ -170,6 +170,7 @@ pub enum ValueOp {
     Cast(TypeRef),
     BinOp(BinOpKind),
     UnOp(UnOpKind),
+    Cmp { kind: CmpKind },          // lcmp/fcmpl/fcmpg/dcmpl/dcmpg：只允许被紧随的 if<cond> 折叠
     InstanceOf(TypeRef),
     Length,
     MonitorEnter,
@@ -267,6 +268,7 @@ impl EffectMask {
 | `Cast` | `[value]` |
 | `BinOp` | `[lhs, rhs]` |
 | `UnOp` | `[value]` |
+| `Cmp` | `[lhs, rhs]` |
 | `InstanceOf` | `[value]` |
 | `Length` | `[array]` |
 | `Lambda` | 捕获值，按 indy 描述符顺序；实例 impl 的 `args[0]` 是接收者 |
@@ -293,6 +295,8 @@ impl EffectMask {
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
 - `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
+
+`ValueOp::Cmp { kind }` 是 `lcmp`/`fcmpl`/`fcmpg`/`dcmpl`/`dcmpg` 的符号结果：`args = [lhs, rhs]`、`ty` 解析为 `int`、`PURE`。它**只**服务于紧随其后的 `if<cond>`：`lift` 在 `condition_value` 里把 `cmp` + `if<cond>` 折回一个源码比较（`BinOp`，必要时包一层 `UnOp(Not)`），谓词按 `CmpKind` 的 NaN 语义选（`cmpg` 的 NaN 是 `1`、`cmpl` 是 `-1`）。折完之后 `Cmp` 节点 `uses == 0`，按 §3.4 不变量 7 作为死 `PURE` 值丢弃；**任何仍有 use 的 `Cmp` 都是方法级 `UnsupportedBytecode`（"comparison result escapes a branch"）**，绝不进 IR-B——源码里没有 `-1/0/1` 这个表达式的对应物。
 
 `ValueOp::Phi` 同时承载两类汇合：局部变量版本与操作数栈槽。栈 `Phi` 的 `def_block` 是汇合块，`args` 的每条 `(pred, value)` 是沿该前驱边进入汇合点的值；`convert` 把它物化成合成临时变量，并在每条前驱边上发一次 `Assign`。局部变量汇合另在汇合块落一条 `LocalPut(phi_local)`，后续 `LocalGet` 读该版本。
 
@@ -1162,7 +1166,7 @@ values sumTo (int) -> int access=static  count=14
 - 一行一个 value，按 id 升序；列序固定为 `v<id>  op  ty=<type>  uses=<n>  bci=<n>  blk=b<k>  args=[..]  eff=<mask>`。`blk=` 是 `Value.def_block`，§3.5 的唯一归属依据：克隆块与被克隆块同 `bci`，只有它能把两者分开。
 - `eff=` 只在非 `PURE` 时出现，位按 `may_throw, reads, writes, calls, sync` 顺序用 `|` 连接。
 - `args` 在该 `ValueOp` 形状上没有参数时省略（`Const`/`LocalGet`/`New`）——这是 8.1「结构性缺失不打印」，不是空集。
-- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`localput x1.0`、`outer-this <level>`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
+- `ValueOp` 渲染：`const <literal>`、`local x1.0`、`localput x1.0`、`outer-this <level>`、`fieldget <static|virtual> <owner>.<name> : <type>`、`fieldput <static|virtual> <owner>.<name> : <type>`、`arrayload`、`arraystore`、`newarray <array-type>`（给了几维由 `args=` 的长度表达）、`invoke <static|virtual|special|interface> <owner>.<name>(<params>) -> <ret>`、`new <class>`、`cast <type>`、`binop <op>`、`unop <op>`、`cmp <cmp-long|cmp-float-l|cmp-float-g|cmp-double-l|cmp-double-g>`、`instanceof <type>`、`length`、`monitor-enter`、`monitor-exit`、`lambda params=[x0.0,x1.0]`、`methodref <type|ctor|bound|super> <owner>.<name>(<params>) -> <ret>`、`phi`。
 - `invoke dynamic` 的调用点文本是 `invoke dynamic <bootstrap>`，bootstrap 按下面的形态渲染：
 
 ```text
@@ -1263,6 +1267,7 @@ body sumTo (int) -> int access=static
 - `ValueOp::LocalPut` 与 `VarInfo.synthetic` 是 v0.1 施工时补上的局部写形状：没有 `LocalPut` 时，栈 SSA 的 `LocalGet` 版本变化无法落成语句。它是契约缺口填充（不是重开既有决策）：`convert` 负责落成 `VarDecl`/`Assign`，`names` 用 `synthetic` 区分 `t<k>` 与 `v<n>`。
 - `Value.def_block`、§3.5 的归属规则与 `analysis::split` 的复制语义记录在 [`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)；它取代 ADR 0003 与 ADR 0007 里关于「克隆值 / 不新增值」的两句旧描述。
 - `ValueOp::Lambda` / `MethodRef`、`ExprKind::Lambda` / `MethodRef`、`TypeRef::Intersection`、`Budget::max_lambda_depth` 与 `Ctx::sam` 的删除记录在 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)。
+- `ValueOp::Cmp`、`lift::cmp_predicate` 的 NaN 折叠表、`cmp` 符号逃逸的方法级拒绝与 `short_circuit::negate` 的按类型否定记录在 [`docs/adr/0028-cmp-sign-folded-into-branch.md`](../../docs/adr/0028-cmp-sign-folded-into-branch.md)。
 - `ValueOp::OuterThis` / `ExprKind::OuterThis`、`nest` 阶段与 `DiagCode::NestUnresolved` 记录在 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `CtorHead`/`CtorTarget`/`Stmt::CtorCall`、`FieldDecl.init`、`inits` 阶段与 `DiagCode::CtorUnrepresentable` 记录在 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)。
 - `Stmt::ForEach` 是 [#28](https://github.com/sodekim/kurisu/issues/28) 的加法形状：`structure` 只产 `LoopKind::While`，`loop_form` 从规范数组/`Iterator` 形状提升，emit 与 body dump 同步渲染；`Region` 仍不出现 `LoopKind::For`。

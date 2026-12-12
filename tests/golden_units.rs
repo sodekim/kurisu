@@ -57,6 +57,8 @@ const UNITS: &[&str] = &[
     "EnumBodyStaticOwner",
     // M3: merge-point evidence and the type hierarchy (ADR 0023).
     "TypesMerge",
+    // `lcmp`/`fcmp*`/`dcmp*` folded back into source comparisons (ADR 0028).
+    "CompareWide",
 ];
 
 fn repository_root() -> PathBuf {
