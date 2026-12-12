@@ -11,207 +11,203 @@ schema = 2
 
 [jdk8_rt]
 candidates = 19124
-class_failures = 721
+class_failures = 309
 classes = 19502
-decompiled = 18390
-degraded = 1159
-failed = 734
-fallback_dispatcher = 1759
-fallback_duplication = 270
-fallback_none = 145703
-files = 12890
-folded = 5500
+decompiled = 18802
+degraded = 1176
+failed = 322
+fallback_dispatcher = 2016
+fallback_duplication = 286
+fallback_none = 149427
+files = 12980
+folded = 5822
 holders = 355
 in_scope = 19111
-methods = 147732
+methods = 151729
 out_of_scope = 13
 panics = 0
 parse_failures = 0
 parsed = 19502
-placeholders = 6214
+placeholders = 4750
 rev = "temurin-8.0.504+1 (jdk8u504-b01)"
 skipped = 23
 
 [jdk8_rt.degraded_codes]
-AccessorKept = 553
-AnonymousShapeDiverged = 537
-CaptureDiverged = 11
-LocalAnonEscaped = 120
-LocalClassHostFailed = 107
+AccessorKept = 581
+AnonymousShapeDiverged = 549
+CaptureDiverged = 12
+LocalAnonEscaped = 124
+LocalClassHostFailed = 92
 LocalClassInLambda = 1
 
 [jdk8_rt.diag_codes]
-AccessorKept = 683
-AccessorUnresolved = 23
-AnonymousShapeDiverged = 537
-CaptureDiverged = 11
-CoalesceFailed = 333
-CopyBudgetExceeded = 1765
-CopyRejected = 238
-CtorUnrepresentable = 106
-DropFrame = 12662
-EmitFailed = 88
-EnumSwitchUnresolved = 117
-LocalAnonEscaped = 120
-LocalClassHostFailed = 107
+AccessorKept = 716
+AccessorUnresolved = 26
+AnonymousShapeDiverged = 549
+CaptureDiverged = 12
+CoalesceFailed = 339
+CopyBudgetExceeded = 2040
+CopyRejected = 267
+CtorUnrepresentable = 80
+DropFrame = 14526
+EmitFailed = 21
+EnumSwitchUnresolved = 132
+LocalAnonEscaped = 124
+LocalClassHostFailed = 92
 LocalClassInLambda = 1
 StandaloneIllegal = 1
-StructDepthExceeded = 34
-StructDispatchUnsound = 682
-StructVisitExceeded = 131
-SugarDiverged = 23
-SyncUnpaired = 107
-TryOverlap = 1
-TypeWidened = 1325
-Unrepresentable = 3477
-UnsupportedBytecode = 2236
+StructDepthExceeded = 41
+StructDispatchUnsound = 772
+StructVisitExceeded = 155
+SugarDiverged = 26
+SyncUnpaired = 119
+TryOverlap = 2
+TypeWidened = 1412
+Unrepresentable = 3983
+UnsupportedBytecode = 190
 UnsupportedEntry = 23
 UnsupportedVersion = 13
 
 [jdk8_rt.failure_codes]
-CtorUnrepresentable = 311
-EmitFailed = 409
+CtorUnrepresentable = 193
+EmitFailed = 115
 StandaloneIllegal = 1
 UnsupportedVersion = 13
 
 [jdk8_rt.reasons]
-CopyBudgetExceeded = 1403
-CopyRejected = 210
-StructDepthExceeded = 31
-StructVisitExceeded = 115
+CopyBudgetExceeded = 1612
+CopyRejected = 231
+StructDepthExceeded = 35
+StructVisitExceeded = 138
 
 [jdk8_rt.timing]
-peak_rss_kb = 1624004
-total_ms = 74070
+peak_rss_kb = 1625192
+total_ms = 83341
 
 [commons_lang3]
 candidates = 369
-class_failures = 7
+class_failures = 1
 classes = 403
-decompiled = 362
-degraded = 11
-failed = 7
-fallback_dispatcher = 37
+decompiled = 368
+degraded = 9
+failed = 1
+fallback_dispatcher = 39
 fallback_duplication = 4
-fallback_none = 4281
-files = 237
-folded = 125
+fallback_none = 4319
+files = 236
+folded = 132
 holders = 16
 in_scope = 369
-methods = 4322
+methods = 4362
 out_of_scope = 0
 panics = 0
 parse_failures = 0
 parsed = 403
-placeholders = 149
+placeholders = 96
 rev = "3.14.0"
 skipped = 18
 
 [commons_lang3.degraded_codes]
 AccessorKept = 1
 AnonymousShapeDiverged = 9
-LocalClassHostFailed = 2
 
 [commons_lang3.diag_codes]
 AccessorKept = 1
 AnonymousShapeDiverged = 9
-CoalesceFailed = 17
-CopyBudgetExceeded = 38
-CopyRejected = 4
-DropFrame = 802
-EmitFailed = 2
+CoalesceFailed = 18
+CopyBudgetExceeded = 39
+CopyRejected = 5
+DropFrame = 958
+EmitFailed = 1
 EnumSwitchUnresolved = 1
-LocalClassHostFailed = 2
-StructDispatchUnsound = 7
+StructDispatchUnsound = 8
 StructVisitExceeded = 4
 TypeWidened = 44
-Unrepresentable = 95
-UnsupportedBytecode = 59
+Unrepresentable = 101
 UnsupportedEntry = 18
 UnsupportedMultiRelease = 1
 
 [commons_lang3.failure_codes]
-EmitFailed = 7
+EmitFailed = 1
 
 [commons_lang3.reasons]
-CopyBudgetExceeded = 30
-CopyRejected = 4
+CopyBudgetExceeded = 31
+CopyRejected = 5
 StructVisitExceeded = 3
 
 [commons_lang3.timing]
-peak_rss_kb = 46480
-total_ms = 1030
+peak_rss_kb = 46524
+total_ms = 1074
 
 [guava]
 candidates = 1936
-class_failures = 171
+class_failures = 90
 classes = 2018
-decompiled = 1765
-degraded = 181
-failed = 171
-fallback_dispatcher = 64
-fallback_duplication = 11
-fallback_none = 14105
-files = 710
-folded = 1055
+decompiled = 1846
+degraded = 183
+failed = 90
+fallback_dispatcher = 91
+fallback_duplication = 12
+fallback_none = 14793
+files = 718
+folded = 1128
 holders = 67
 in_scope = 1936
-methods = 14180
+methods = 14896
 out_of_scope = 0
 panics = 0
 parse_failures = 0
 parsed = 2018
-placeholders = 466
+placeholders = 272
 rev = "33.0.0-jre"
 skipped = 15
 
 [guava.degraded_codes]
 AccessorKept = 93
-AnonymousShapeDiverged = 78
+AnonymousShapeDiverged = 81
 LocalAnonEscaped = 26
-LocalClassHostFailed = 5
+LocalClassHostFailed = 4
 LocalClassInLambda = 3
 
 [guava.diag_codes]
 AccessorKept = 127
 AccessorUnresolved = 23
-AnonymousShapeDiverged = 78
-CoalesceFailed = 36
-CopyBudgetExceeded = 51
-CopyRejected = 17
-CtorUnrepresentable = 22
-DropFrame = 647
-EmitFailed = 9
-EnumSwitchUnresolved = 28
+AnonymousShapeDiverged = 81
+CoalesceFailed = 39
+CopyBudgetExceeded = 74
+CopyRejected = 19
+CtorUnrepresentable = 21
+DropFrame = 740
+EmitFailed = 4
+EnumSwitchUnresolved = 35
 LocalAnonEscaped = 26
-LocalClassHostFailed = 5
+LocalClassHostFailed = 4
 LocalClassInLambda = 3
 LocalClassUnhosted = 2
 StandaloneIllegal = 2
-StructDispatchUnsound = 26
-StructVisitExceeded = 1
+StructDispatchUnsound = 40
+StructVisitExceeded = 3
 SugarDiverged = 4
-SyncUnpaired = 2
+SyncUnpaired = 4
 TryOverlap = 1
-TypeWidened = 28
-Unrepresentable = 222
-UnsupportedBytecode = 238
+TypeWidened = 33
+Unrepresentable = 235
+UnsupportedBytecode = 12
 UnsupportedEntry = 15
 
 [guava.failure_codes]
-CtorUnrepresentable = 82
-EmitFailed = 76
+CtorUnrepresentable = 77
 LocalClassUnhosted = 11
 StandaloneIllegal = 2
 
 [guava.reasons]
-CopyBudgetExceeded = 46
-CopyRejected = 17
-StructVisitExceeded = 1
+CopyBudgetExceeded = 69
+CopyRejected = 19
+StructVisitExceeded = 3
 
 [guava.timing]
-peak_rss_kb = 124080
-total_ms = 2588
+peak_rss_kb = 124676
+total_ms = 2730
 
 [jackson_databind]
 candidates = 736
@@ -232,7 +228,7 @@ out_of_scope = 0
 panics = 0
 parse_failures = 0
 parsed = 784
-placeholders = 241
+placeholders = 216
 rev = "2.17.0"
 skipped = 20
 
@@ -241,19 +237,19 @@ AnonymousShapeDiverged = 2
 
 [jackson_databind.diag_codes]
 AnonymousShapeDiverged = 2
-CoalesceFailed = 112
+CoalesceFailed = 113
 CopyBudgetExceeded = 79
 CopyRejected = 1
 CtorUnrepresentable = 2
-DropFrame = 950
+DropFrame = 956
 EnumSwitchUnresolved = 27
 StructDepthExceeded = 1
 StructDispatchUnsound = 31
 StructVisitExceeded = 8
 SyncUnpaired = 2
 TypeWidened = 13
-Unrepresentable = 175
-UnsupportedBytecode = 31
+Unrepresentable = 177
+UnsupportedBytecode = 4
 UnsupportedEntry = 20
 UnsupportedMultiRelease = 1
 
@@ -266,8 +262,8 @@ CopyRejected = 1
 StructVisitExceeded = 8
 
 [jackson_databind.timing]
-peak_rss_kb = 92568
-total_ms = 2399
+peak_rss_kb = 92744
+total_ms = 2371
 
 [asm]
 candidates = 38
@@ -300,7 +296,7 @@ UnsupportedVersion = 38
 UnsupportedVersion = 38
 
 [asm.timing]
-peak_rss_kb = 8044
+peak_rss_kb = 8052
 total_ms = 2
 
 [edge_javac8]
@@ -334,8 +330,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8.timing]
-peak_rss_kb = 14028
-total_ms = 43
+peak_rss_kb = 13948
+total_ms = 47
 
 [edge_javac25]
 candidates = 25
@@ -368,8 +364,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac25.timing]
-peak_rss_kb = 13940
-total_ms = 42
+peak_rss_kb = 13884
+total_ms = 44
 
 [edge_javac8_nodebug]
 candidates = 25
@@ -401,8 +397,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8_nodebug.timing]
-peak_rss_kb = 14124
-total_ms = 40
+peak_rss_kb = 14064
+total_ms = 39
 
 [edge_javac8_extra]
 candidates = 5
@@ -431,8 +427,8 @@ skipped = 0
 DropFrame = 2
 
 [edge_javac8_extra.timing]
-peak_rss_kb = 50216
-total_ms = 411
+peak_rss_kb = 50104
+total_ms = 421
 
 [edge_javac7]
 candidates = 8
@@ -464,6 +460,6 @@ UnsupportedVersion = 8
 UnsupportedVersion = 8
 
 [edge_javac7.timing]
-peak_rss_kb = 7252
+peak_rss_kb = 7240
 total_ms = 1
 
