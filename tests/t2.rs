@@ -25,10 +25,11 @@
 //! hard failure, never a skip.
 //!
 //! Stack budget: the decompiler needs more than Windows' 1 MiB main-thread
-//! stack for `edge.Wide` (300 locals). The v0.2 binary aborts there; the
-//! harness runs the library and the CLI entry point on an explicitly sized
-//! thread so the corpus is measurable. `docs/release/v0.2-acceptance.md`
-//! records the binary's stack limit as a known deviation.
+//! stack for `edge.Wide` (300 locals). `src/main.rs` now runs the CLI on a
+//! 64 MiB worker, so the real binary covers this shape (`tests/cli_units.rs`);
+//! the harness still runs the library and the `run_cli` entry point on an
+//! explicitly sized thread because libtest's worker stack is small.
+//! `docs/release/v0.2-acceptance.md` §6.5 records the fixed deviation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
