@@ -180,7 +180,7 @@ fn t2_corpus_child() {
         .unwrap_or_else(|| panic!("corpus {id} is not in corpus/MANIFEST.toml"));
     let exe = env::current_exe().unwrap_or_else(|error| panic!("cannot find test binary: {error}"));
 
-    let unit = run_unit(&root, entry, &exe);
+    let unit = run_unit(&root, entry, &exe, watchdog());
     println!(
         "T2 {}: {} classes, {} candidates, {} decompiled, {} files, {} class_failures, \
          {} placeholders, elapsed {}ms, rss {}KB",
@@ -406,24 +406,7 @@ fn run_child(exe: &Path, root: &Path, entry: &CorpusEntry, fragment: &Path, watc
         .stdin(Stdio::null())
         .spawn()
         .unwrap_or_else(|error| panic!("cannot run the T2 child for {}: {error}", entry.id));
-    let deadline = Instant::now() + watchdog;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!(
-                    "T2 watchdog: corpus {} exceeded {}s; the unit is not skipped \
-                     (KURISU_T2_WATCHDOG_SECS, ADR 0026 §7)",
-                    entry.id,
-                    watchdog.as_secs()
-                );
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(error) => panic!("cannot wait for the T2 child for {}: {error}", entry.id),
-        }
-    };
+    let status = wait_with_watchdog(&mut child, watchdog, &format!("corpus {}", entry.id));
     assert!(
         status.success(),
         "T2 child failed for corpus {} (status {status}); rerun with \
@@ -431,6 +414,31 @@ fn run_child(exe: &Path, root: &Path, entry: &CorpusEntry, fragment: &Path, watc
         entry.id,
         entry.id
     );
+}
+
+/// Wait for a child under the unit watchdog; a timeout is a hard failure.
+fn wait_with_watchdog(
+    child: &mut std::process::Child,
+    watchdog: Duration,
+    what: &str,
+) -> std::process::ExitStatus {
+    let deadline = Instant::now() + watchdog;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "T2 watchdog: {what} exceeded {}s; the unit is not skipped \
+                     (KURISU_T2_WATCHDOG_SECS, ADR 0026 §7)",
+                    watchdog.as_secs()
+                );
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(error) => panic!("cannot wait for {what}: {error}"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -632,7 +640,7 @@ fn verify_source_archive(entry: &CorpusEntry, input: &Path) {
     );
 }
 
-fn run_unit(root: &Path, entry: &CorpusEntry, exe: &Path) -> UnitBaseline {
+fn run_unit(root: &Path, entry: &CorpusEntry, exe: &Path, watchdog: Duration) -> UnitBaseline {
     let input = entry.input(root);
     let scan = scan_unit(entry, &input);
     let work = root.join("target/t2").join(&entry.id);
@@ -668,7 +676,7 @@ fn run_unit(root: &Path, entry: &CorpusEntry, exe: &Path) -> UnitBaseline {
     );
     check_write_plan(entry, &first, &out1);
 
-    let census = run_census(exe, entry, &input, &out_cli);
+    let census = run_census(exe, entry, &input, &out_cli, watchdog);
     assert_eq!(
         census.summary,
         first.summary.to_string(),
@@ -790,9 +798,24 @@ struct Census {
     diag_codes: BTreeMap<String, u64>,
 }
 
-fn run_census(exe: &Path, entry: &CorpusEntry, input: &Path, out: &Path) -> Census {
+fn run_census(
+    exe: &Path,
+    entry: &CorpusEntry,
+    input: &Path,
+    out: &Path,
+    watchdog: Duration,
+) -> Census {
     let _ = fs::remove_dir_all(out);
-    let output = Command::new(exe)
+    let work = out
+        .parent()
+        .unwrap_or_else(|| panic!("corpus {}: the census root has no parent", entry.id));
+    let stdout_path = work.join("cli.stdout.log");
+    let stderr_path = work.join("cli.stderr.log");
+    let stdout_file = fs::File::create(&stdout_path)
+        .unwrap_or_else(|error| panic!("cannot create {}: {error}", stdout_path.display()));
+    let stderr_file = fs::File::create(&stderr_path)
+        .unwrap_or_else(|error| panic!("cannot create {}: {error}", stderr_path.display()));
+    let mut child = Command::new(exe)
         .arg("--exact")
         .arg("t2_cli_child")
         .arg("--ignored")
@@ -800,15 +823,26 @@ fn run_census(exe: &Path, entry: &CorpusEntry, input: &Path, out: &Path) -> Cens
         .env("KURISU_T2_CLI_INPUT", input)
         .env("KURISU_T2_CLI_OUT", out)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
         .unwrap_or_else(|error| panic!("cannot run the CLI census for {}: {error}", entry.id));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The streams go to files: a large unit's census prints megabytes of
+    // diagnostics, and a piped child would block on a full pipe while we watch
+    // the clock.
+    let status = wait_with_watchdog(
+        &mut child,
+        watchdog,
+        &format!("the CLI census for corpus {}", entry.id),
+    );
+    let stdout = fs::read_to_string(&stdout_path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", stdout_path.display()));
+    let stderr = fs::read_to_string(&stderr_path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", stderr_path.display()));
     assert!(
-        output.status.success(),
-        "corpus {}: the CLI census failed ({}):\n{stderr}",
-        entry.id,
-        output.status
+        status.success(),
+        "corpus {}: the CLI census failed ({status}):\n{stderr}",
+        entry.id
     );
     let exit = stdout
         .lines()
