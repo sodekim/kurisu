@@ -100,8 +100,7 @@ fn fold_if(
 /// evidence (not a fallback `int`) decides later.
 fn ternary_type(types: &mut TypeTable, vars: &VarTable, local: LocalId) -> TypeVarId {
     let seed = vars
-        .index_of(local)
-        .and_then(|index| vars.vars.get(index))
+        .get(local)
         .and_then(|info| types.get(info.ty))
         .and_then(|var| var.resolved.clone())
         .filter(|ty| !ty.is_unknown());

@@ -14,6 +14,7 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
+use crate::ir::walk::find_class_mut;
 use crate::model::{
     AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
     MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef, UnitPlan,
@@ -652,7 +653,7 @@ fn prepare_input_class_inner(
     for field in &class.fields {
         // A simple enum regenerates the whole `$VALUES`; a promoted one gets
         // the constants from `enum_constants` and regenerates it as well.
-        if matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*field.name == "$VALUES" {
+        if enum_mode.is_printed_enum() && &*field.name == "$VALUES" {
             continue;
         }
         if outer_name
@@ -708,8 +709,7 @@ fn prepare_input_class_inner(
             // arguments and `enum_body` removes the machinery that calls it.
             continue;
         }
-        let header_ctor =
-            matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*method.name == "<init>";
+        let header_ctor = enum_mode.is_printed_enum() && &*method.name == "<init>";
         let external_ctor = nest.restored && &*method.name == "<init>";
         let elided_params = if header_ctor {
             2
@@ -1473,18 +1473,6 @@ fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
     root.inner.iter().find_map(|inner| find_class(inner, name))
 }
 
-fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut ClassDecl> {
-    if root.name.as_str() == name {
-        return Some(root);
-    }
-    for inner in &mut root.inner {
-        if let Some(found) = find_class_mut(inner, name) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnumMode {
     NotEnum,
@@ -1497,6 +1485,15 @@ enum EnumMode {
     /// A complex enum without constant bodies: v0.1's `final class` form, with
     /// ADR 0025's `$values()` normalization.
     Complex,
+}
+
+impl EnumMode {
+    /// Whether `emit::render` writes this enum with `enum` syntax: simple enums
+    /// (no constant bodies) and promoted enums (constant list) do; complex ones
+    /// stay a degraded `final class`.
+    fn is_printed_enum(self) -> bool {
+        matches!(self, Self::Simple | Self::Promoted)
+    }
 }
 
 fn enum_mode(class: &ClassFile, bodies: &[Option<Body>], promoted: bool) -> EnumMode {

@@ -76,7 +76,7 @@ pub(crate) fn refuse_degraded_enum_switches(
 
 fn collect_shapes(decl: &ClassDecl, shapes: &mut Shapes) {
     shapes.declared.insert(decl.name.clone());
-    if prints_as_enum(decl) {
+    if decl.prints_as_enum() {
         shapes.enums.insert(decl.name.clone());
     }
     for inner in &decl.inner {
@@ -90,14 +90,6 @@ fn collect_shapes(decl: &ClassDecl, shapes: &mut Shapes) {
     for body in decl_bodies(decl) {
         for_each_nested_decl(body, &mut |nested| collect_shapes(nested, shapes));
     }
-}
-
-/// `emit::render` prints `enum Name { … }` exactly when `ClassDecl::prints_as_enum`
-/// holds: the class is an enum that either carries the elided `(String, int)`
-/// header (ADR 0012 §8) or a promoted constant list (ADR 0021 §7). Reading the
-/// declaration directly keeps this guard and the renderer on one fact.
-fn prints_as_enum(decl: &ClassDecl) -> bool {
-    decl.prints_as_enum()
 }
 
 /// The bodies a declaration owns, without entering nested classes.

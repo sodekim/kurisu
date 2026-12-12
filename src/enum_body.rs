@@ -28,7 +28,7 @@ use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::unit::{ClassDecl, EnumConstantDecl, Unit};
 use crate::ir::value::LocalId;
-use crate::ir::walk::{expr_children_mut, for_each_expr, for_each_stmt};
+use crate::ir::walk::{expr_children_mut, find_class_mut, for_each_expr, for_each_stmt};
 use crate::model::{
     is_local_like, AccessFlags, ClassFile, ClassRef, Constant, FieldInfo, Instr, InvokeKind,
     MethodDescriptor, TypeRef,
@@ -332,6 +332,18 @@ fn promote(host: &mut ClassDecl, inputs: Vec<BodyInput>) -> Result<(), DiagError
     host.enum_constants = constants;
     host.static_init = rest;
     Ok(())
+}
+
+/// The sentence both the batch and the single-class entry use when an enum
+/// constructs a constant body whose classfile is not in the input unit
+/// (ADR 0021 §5/§6). Keep the wording in one place so the two paths cannot
+/// drift.
+pub(crate) fn unsupported_constructed_body(host: &str, body: &str) -> DiagError {
+    DiagError::new(
+        Stage::Emit,
+        DiagCode::EnumConstantBodyUnsupported,
+        format!("{host} constructs the constant body {body}, which is not in the input unit"),
+    )
 }
 
 fn unsupported(host: &ClassRef, why: &str) -> DiagError {
@@ -816,23 +828,4 @@ fn normalize_constructors(host: &mut ClassDecl) -> Result<(), DiagError> {
         method.enum_header = true;
     }
     Ok(())
-}
-
-fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut ClassDecl> {
-    if root.name.as_str() == name {
-        return Some(root);
-    }
-    for inner in &mut root.inner {
-        if let Some(found) = find_class_mut(inner, name) {
-            return Some(found);
-        }
-    }
-    for constant in &mut root.enum_constants {
-        if let Some(body) = &mut constant.body {
-            if let Some(found) = find_class_mut(body, name) {
-                return Some(found);
-            }
-        }
-    }
-    None
 }
