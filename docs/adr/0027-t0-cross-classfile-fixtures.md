@@ -159,7 +159,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P17 | UnsupportedEntry | dir · unit | 0 | `module-info.class` / `package-info.class` 按名跳过，各一条 `warn[UnsupportedEntry]` |
 | P18 | ExtraEntries | dir · unit | 0 | `unit.toml` 的 `extra_entries`（manifest、资源文件）不收、不复制、不诊断；该 unit 为 T0-only，显式声明 `outputs` |
 | P19 | EnumSwitchDegraded | dir · unit | **4** | 降级 enum（`final class` 形态）的两处 `case CONST:` 都拒绝还原：本单元内成员类与跨单元各一条 `error[EnumSwitchUnresolved]`，`placeholders=2`、`degraded=0`；树完整、整树重编译、行为一致 |
-| P20 | InnerSuper | dir · unit | 0 | 成员类继承**同一外层实例**的另一个非静态成员类（ADR 0012 §7 修订）：带实参 / 无参 `super()`、再被兄弟成员类继承、私有父构造器经访问器构造器四种形态都写成合法 `super(rest)`；8 候选 → 1 文件、零诊断、`degraded=0` |
+| P20 | InnerSuper | dir · unit | 0 | 成员类继承**同一外层实例**的另一个非静态成员类（ADR 0012 §7 修订）：带实参 / 无参 `super()`、再被兄弟成员类继承、私有父构造器经访问器构造器、父类外层是本类外层的超类型五种形态都写成合法 `super(rest)`；11 候选 → 2 文件、零诊断、零占位、`degraded=0` |
 
 **负例 / 异常（exit 2/3/6/7）**：
 
