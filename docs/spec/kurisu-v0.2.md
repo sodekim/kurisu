@@ -194,6 +194,15 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
 // 批量：一次运行一个输入单元，负责写盘并返回有序写出列表
 pub fn decompile_unit(input: &Path, opts: &Options) -> Result<BatchOutput, DiagError>;
 
+// bin 的唯一入口：argv（不含程序名）→ 进程退出码；不泄漏 crate 内类型。
+// `main` 只额外负责大栈 worker 与 panic 兜底（§7.2）。
+pub fn run_cli(arguments: Vec<String>) -> u8;
+
+impl BatchOutput {
+    /// 批次退出码 `7 > 6 > 4 > 0`；与 CLI 同源，库消费者不必复刻。
+    pub fn exit_code(&self) -> u8;
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub budget: Budget,
@@ -231,6 +240,7 @@ pub struct Summary {
 语义：
 
 - `Err(DiagError)` 只表示**单元级/输出根预检/类级**失败：单元构建失败、`-cp` 无效、输出根不可写、单类的类级失败。方法级占位仍在 `Ok` 的 `diags` 里。
+- `run_cli(Vec<String>) -> u8` 是 bin 的唯一入口：argv 不含程序名，返回进程退出码，不泄漏 crate 内类型；`main` 只额外加 panic 兜底与大栈 worker。`BatchOutput::exit_code()` 与 CLI 使用同一条 `7 > 6 > 4 > 0` 规则，避免库消费者复刻。
 - `decompile_unit` **必须**给 `Options.out`；缺失是调用方违约（库层返回 `Err`，不是 CLI 的退出 2）。单类入口忽略 `out`。
 - `Options.classpath` 是 §3.3 的勘误补漏：`decompile_unit(input, opts)` 没有第二个参数，`-cp` 只能挂在 `Options` 上；单类入口同样读它（未给 `-cp` 时输出与 v0.1 逐字节相同）。
 - `decompile_unit` 与 CLI 共用同一条「临时文件 + rename」写盘路径与同一份写出计划（ADR 0024 §5）；`writes` 只含**成功写出**的文件，写失败不进列表（失败由 `CandidateReport.failure = Some(WriteFailed)` 与 `failed` 计数表达）。
@@ -661,7 +671,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 - CLI `--dump=cfg|values|region|body` 只服务**单类输入**（目录/jar + `--dump` = 2）；格式以契约 §8 为准，`--dump-after` 只与 body 同用。
 - 批次的逐类 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
-- enum case 的 dump 词法按实测口径：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）；一个 switch 只用一种 key。
+- enum case 的 dump 词法按实测口径：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）；一个 switch 只用一种 key。实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：早期 ADR 0022 §11 的 `i:<n>` 写法未采用，改为本条实测词法，不是静默改口。
 - dump 不带诊断文案；stderr 仍输出诊断；dump 以单个 LF 结尾；T1 只比 `--dump=body` 与 `.java`。
 
 ## 8. 预算与回退
@@ -865,7 +875,7 @@ M0 ──► M1 ──┬──► M2 ──┐
 - 三个负例：`EnumBodyUnhosted`（5 + `EnumConstantBodyUnhosted`）、`EnumBodyMissingBody`（5 + `EnumConstantBodyUnsupported`）、`EnumBodyNotPromotable`（余下语句依赖机器码临时量，单元级）。
 - `enum_body_release8` soft axis：JDK 9+ `--release 8` 的 `$values()` lowering 同样提升，输出与 javac 8 fixture 等价。
 - 降级 enum 的 `--release 8` soft axis：输出不含 `$values` 调用、`$VALUES` 仍在、javac 8 重编译 + 运行 diff 一致。
-- 带常量体的 enum 在 T2 pilot 上从「类级失败」转为成功；被吸收的 body 计为已写出、degraded 不增加。
+- T2 pilot 的实测口径（详见 `docs/release/v0.2-acceptance.md` §5.2）：13 个宿主从降级的 `final class` 变为 `enum` 语法，66 个常量体被吸收，50 个 `E$N.java` 垃圾文件消失。这些宿主在 M2 之前就已经写出（属**假成功**，不是类级失败），所以 M2 的收益是形态正确与垃圾文件消失，不是「从失败转成功」；被吸收的 body 计为已写出、degraded 不增加。
 
 ### M3 类型
 

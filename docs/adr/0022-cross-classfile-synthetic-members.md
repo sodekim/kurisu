@@ -139,6 +139,8 @@ pass 先扫一遍整棵 body，收集所有对 `$SwitchMap$...` 字段的 `Field
 - 否则（holder 不可读、`<clinit>` 不可读、映射不全/冲突、声明类只在 `-cp` 或是桩）→ 方法级 `EnumSwitchUnresolved`（error，占位体，退出 4）。判定只看「声明类是不是本 run 写出的真实声明」：字段用在非 switch 位置、当作普通数组读或传给别的方法，只要声明类是真实声明就走 kept，不单独拒绝。**绝不**输出 `1.$SwitchMap$...` 这类数组访问，**绝不**输出 holder 类。
 - 还原失败时不做半套，也不走 `ordinal()` 近路（那需要枚举类的字段顺序，是另一套事实源）。
 
+> **实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)**：kept 口径在 v0.2 落地时由早期「非 switch 位置一律 `EnumSwitchUnresolved`」收窄为「只看声明类是否本 run 写出的真实声明」；本节的第二行是实际口径，属显式勘误，不是静默改口。
+
 ### 7 合成方法保留：引用闭包与 `SyntheticPlan`
 
 `prepare` 不再按名字丢弃合成方法。规则改成：
@@ -192,7 +194,7 @@ pass 先扫一遍整棵 body，收集所有对 `$SwitchMap$...` 字段的 `Field
 **IR-B**（`src/ir/body.rs` / `src/ir/CONTRACT.md`）：
 
 - `SwitchCase.keys: Vec<SwitchKey>`，`SwitchKey = Int(i32) | EnumConst(Arc<str>)`；不新增 `Stmt::EnumSwitch`。`convert` 只产出 `Int`；`enum_switch` 把整组换成 `EnumConst`（同一组内混用两种 key 非法）。不变量从「key 唯一且升序」改成「key 唯一；int 组升序；enum 组按原 key 顺序；一个 switch 只用一种 key」。
-- `emit`：enum case 打**简单名**（JLS 只允许 `case RED:`，不能限定）；`dump` 按实测词法：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）。
+- `emit`：enum case 打**简单名**（JLS 只允许 `case RED:`，不能限定）；`dump` 按实测词法：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）。实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：早期本文写的 `i:<n>` 词法未采用，以本条实测词法为准。
 
 **passes**：
 

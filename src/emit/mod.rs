@@ -75,13 +75,14 @@ pub(crate) fn prepare(
 /// `static {}` initializer has no placeholder form, so it is a class-level
 /// `EmitFailed` instead.
 ///
-/// The walk covers every method body and `decl.static_init`. It does **not** yet
-/// cover `decl.initializer` (an inlined anonymous class's post-`super(...)`
-/// statements) or local/anonymous declarations held inside a body: those are
-/// built by `local_class`, which runs after `prepare`, so checking them here
-/// would look at an incomplete tree. The unit-level guard takes that over in
-/// [#68](https://github.com/sodekim/kurisu/issues/68) (see
-/// `src/emit/CONTRACT.md` §6).
+/// The walk covers every method body and `decl.static_init`. It does **not**
+/// walk `decl.initializer` a second time: those statements are the demoted
+/// `<init>` body (or an anonymous class's post-`super(...)` statements), and
+/// this closure already walked them while they were a method body; demotion
+/// moves statements and introduces no new reference (emit contract §6, M4c).
+/// Local/anonymous declarations held inside a body are separate classfiles,
+/// each with its own `close_references`; `local_class` only decides where they
+/// hang, so there is no unit-level gap to guard.
 pub(crate) fn close_references(
     class: &ClassFile,
     decl: &mut ClassDecl,
