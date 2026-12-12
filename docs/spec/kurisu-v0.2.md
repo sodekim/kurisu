@@ -790,7 +790,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 ### 9.4 T2
 
 - **语料 = 10 个自足输入单元**：5 个 jar（rt、commons-lang3、guava、jackson-databind、asm）+ 5 个边缘变体（javac8/javac25/javac8-nodebug/javac8-extra/javac7）；`corpus/MANIFEST.toml` 升 `schema = 2`，`kind=file` 跑真 jar、`kind=generated` 跑目录，完整性从单元内 `.class` 条目重算（`file_count` + `tree_sha256` + `sha256(source)`）。
-- **`-cp` 恒空**；缺失依赖走池的 `Missing` 负缓存。语料不变式每次断言：全语料 `DuplicateClass`/`MissingHost`/`MisplacedClass` 必须 0；`UnsupportedEntry` 只允许 asm 的 1 条；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败。
+- **`-cp` 恒空**；缺失依赖走池的 `Missing` 负缓存。语料不变式每次断言：全语料 `DuplicateClass`/`MissingHost`/`MisplacedClass` 必须 0；`UnsupportedEntry` 按 §9.2 P17 每个按名跳过的条目一条（M5 实测 77 = 76 个 `package-info` + asm 的 1 个 `module-info`；`DuplicateClass == 0` 时即等于 `skipped`，期望值由单元清单现场算出，见 `docs/release/v0.2-acceptance.md` §1.1）；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败。
 - **baseline `schema = 2`**，每个 corpus 只一张单元级表；字段表、恒等式与分层 ratchet 以 ADR [0026](../adr/0026-t2-unit-baseline-ratchet.md) §3–§4 为唯一来源。摘要：
   - **等式**（输入形状）：`rev`/`classes`/`skipped`/`holders`/`candidates`/`out_of_scope`/`in_scope`/`parsed`/`parse_failures`/`panics == 0`；
   - **≤**（分母被锁死）：`failed`、`class_failures`；
@@ -896,7 +896,7 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 - 全量 T2（`cargo test --release --test t2 -- --ignored`）：9 条恒等式全成立、`panics == 0`、`parse_failures == 0`、单元双跑一致、`failed`/`class_failures` 与三条率 ≤ baseline、 `degraded/decompiled` ≤ baseline。
 - **四条成功线**（§1.2）达标。
-- 语料不变式：`DuplicateClass`/`MissingHost`/`MisplacedClass` 全 0；`UnsupportedEntry` 只有 asm 1 条；`UnsupportedMultiRelease` 只有 2 条。
+- 语料不变式：`DuplicateClass`/`MissingHost`/`MisplacedClass` 全 0；`UnsupportedEntry` 等于单元内按名跳过的条目数（M5 实测 77 = 76 个 `package-info` + asm 的 1 个 `module-info`，见 `docs/release/v0.2-acceptance.md` §1.1）；`UnsupportedMultiRelease` 只有 2 条。
 - 验收文档按 v0.1 先例记录：数字、语料、口径、已知偏差（独立回退的身份偏差、局部类编号漂移）、未达标项与收窄计划。
 - 规格 §14 的落点逐条有实现/测试；§11 风险有观测结果；§12 清单无遗漏。
 
