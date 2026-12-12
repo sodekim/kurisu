@@ -514,14 +514,9 @@ pub(crate) fn decompile_class(
     }
     if class.access.contains(crate::model::AccessFlags::ENUM) {
         if let Some(body) = crate::enum_body::constructed_constant_bodies(class).first() {
-            return Err(DiagError::new(
-                Stage::Emit,
-                DiagCode::EnumConstantBodyUnsupported,
-                format!(
-                    "{} constructs the constant body {}, which is not in the input unit",
-                    class.this_class.source_name(),
-                    body.source_name()
-                ),
+            return Err(crate::enum_body::unsupported_constructed_body(
+                &class.this_class.source_name(),
+                &body.source_name(),
             ));
         }
     }

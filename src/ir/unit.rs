@@ -132,6 +132,7 @@ impl PartialEq for EnumConstantDecl {
         self.field.name == other.field.name
             && self.field.desc == other.field.desc
             && self.args == other.args
+            && self.types == other.types
             && self.body == other.body
     }
 }
@@ -156,5 +157,55 @@ impl PartialEq for MethodDecl {
             && self.enum_header == other.enum_header
             && self.accessor_marker == other.accessor_marker
             && self.stub == other.stub
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::body::{Expr, ExprKind};
+    use crate::ir::table::TypeTable;
+    use crate::ir::table::TypeVarId;
+    use crate::model::{AccessFlags, Constant, FieldInfo, TypeRef};
+
+    fn constant(types: Arc<TypeTable>) -> EnumConstantDecl {
+        EnumConstantDecl {
+            field: Arc::new(FieldInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("A"),
+                desc: TypeRef::int(),
+                signature: None,
+                constant: None,
+            }),
+            args: vec![Expr::new(
+                ExprKind::Const(Constant::Int(1)),
+                TypeVarId(0),
+                0,
+            )],
+            types,
+            body: None,
+        }
+    }
+
+    /// The arguments' `TypeVarId`s only mean something inside `types`; two
+    /// constants with the same syntax but different type spaces are not equal.
+    #[test]
+    fn enum_constant_equality_includes_the_type_table() {
+        let mut one = TypeTable::default();
+        one.add(TypeRef::int(), TypeRef::int());
+        let mut two = TypeTable::default();
+        two.add(TypeRef::int(), TypeRef::int());
+        two.add(TypeRef::int(), TypeRef::int());
+
+        assert_ne!(
+            constant(Arc::new(one.clone())),
+            constant(Arc::new(two)),
+            "the type table is part of the constant's fact"
+        );
+        assert_eq!(
+            constant(Arc::new(one.clone())),
+            constant(Arc::new(one)),
+            "same field, args and types are equal"
+        );
     }
 }

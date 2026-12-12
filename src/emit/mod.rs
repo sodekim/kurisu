@@ -14,6 +14,7 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, MethodId, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
+use crate::ir::walk::find_class_mut;
 use crate::model::{
     AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
     MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef, UnitPlan,
@@ -75,13 +76,14 @@ pub(crate) fn prepare(
 /// `static {}` initializer has no placeholder form, so it is a class-level
 /// `EmitFailed` instead.
 ///
-/// The walk covers every method body and `decl.static_init`. It does **not** yet
-/// cover `decl.initializer` (an inlined anonymous class's post-`super(...)`
-/// statements) or local/anonymous declarations held inside a body: those are
-/// built by `local_class`, which runs after `prepare`, so checking them here
-/// would look at an incomplete tree. The unit-level guard takes that over in
-/// [#68](https://github.com/sodekim/kurisu/issues/68) (see
-/// `src/emit/CONTRACT.md` §6).
+/// The walk covers every method body and `decl.static_init`. It does **not**
+/// walk `decl.initializer` a second time: those statements are the demoted
+/// `<init>` body (or an anonymous class's post-`super(...)` statements), and
+/// this closure already walked them while they were a method body; demotion
+/// moves statements and introduces no new reference (emit contract §6, M4c).
+/// Local/anonymous declarations held inside a body are separate classfiles,
+/// each with its own `close_references`; `local_class` only decides where they
+/// hang, so there is no unit-level gap to guard.
 pub(crate) fn close_references(
     class: &ClassFile,
     decl: &mut ClassDecl,
@@ -651,7 +653,7 @@ fn prepare_input_class_inner(
     for field in &class.fields {
         // A simple enum regenerates the whole `$VALUES`; a promoted one gets
         // the constants from `enum_constants` and regenerates it as well.
-        if matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*field.name == "$VALUES" {
+        if enum_mode.is_printed_enum() && &*field.name == "$VALUES" {
             continue;
         }
         if outer_name
@@ -707,8 +709,7 @@ fn prepare_input_class_inner(
             // arguments and `enum_body` removes the machinery that calls it.
             continue;
         }
-        let header_ctor =
-            matches!(enum_mode, EnumMode::Simple | EnumMode::Promoted) && &*method.name == "<init>";
+        let header_ctor = enum_mode.is_printed_enum() && &*method.name == "<init>";
         let external_ctor = nest.restored && &*method.name == "<init>";
         let elided_params = if header_ctor {
             2
@@ -1472,18 +1473,6 @@ fn find_class<'a>(root: &'a ClassDecl, name: &str) -> Option<&'a ClassDecl> {
     root.inner.iter().find_map(|inner| find_class(inner, name))
 }
 
-fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut ClassDecl> {
-    if root.name.as_str() == name {
-        return Some(root);
-    }
-    for inner in &mut root.inner {
-        if let Some(found) = find_class_mut(inner, name) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnumMode {
     NotEnum,
@@ -1496,6 +1485,15 @@ enum EnumMode {
     /// A complex enum without constant bodies: v0.1's `final class` form, with
     /// ADR 0025's `$values()` normalization.
     Complex,
+}
+
+impl EnumMode {
+    /// Whether `emit::render` writes this enum with `enum` syntax: simple enums
+    /// (no constant bodies) and promoted enums (constant list) do; complex ones
+    /// stay a degraded `final class`.
+    fn is_printed_enum(self) -> bool {
+        matches!(self, Self::Simple | Self::Promoted)
+    }
 }
 
 fn enum_mode(class: &ClassFile, bodies: &[Option<Body>], promoted: bool) -> EnumMode {

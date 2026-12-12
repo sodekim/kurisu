@@ -8,11 +8,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::classpool::walk::HierarchyWalker;
+use crate::classpool::walk::{HierarchyWalker, OBJECT};
 use crate::classpool::PoolReport;
 use crate::model::{AccessFlags, ClassRef, Ctx};
-
-const OBJECT: &str = "java/lang/Object";
 
 /// A three-valued subtype verdict (ADR 0023 §3). Only `Yes` may drop a cast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

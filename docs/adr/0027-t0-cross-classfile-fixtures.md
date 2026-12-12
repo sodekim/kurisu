@@ -148,7 +148,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P6 | EnumSwitchCross | dir · unit | 0 | 跨类 enum switch 还原成 `switch (e)`；holder 不产出、不计 skipped |
 | P7 | EnumBodySwitch | dir · unit | 0 | 带常量体的枚举提升（`A(args){...}`）与跨类 switch 同现（ADR 0021 + 0022） |
 | P8 | LocalInLambda | dir · unit | 0 | lambda 体里的局部类 → 独立回退；`warn[LocalClassInLambda]`，degraded=1 |
-| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类：保留 `val$a` 合成字段/参数；实测两条 warn——`CaptureDiverged`（捕获折不了）与 `AnonymousShapeDiverged`（没有调用点可内联，只能独立回退），`degraded=2` |
+| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类：保留 `val$a` 合成字段/参数；实测两条 warn——`CaptureDiverged`（捕获折不了）与 `AnonymousShapeDiverged`（没有调用点可内联，只能独立回退），`degraded=2`（实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：原写 `degraded=1`，实测为 2） |
 | P10 | CpExternal | dir · unit | 0 | `-cp` 外部依赖元数据可见：三元公共上界取外部祖先 |
 | P11 | CpExternal（同 unit） | dir · **none** | 0 | 去掉 `-cp`：缺失类降级仍整树重编译、行为一致 |
 | P12 | JarTree | **jar** · unit | 0 | 多顶层 + 成员/局部/匿名折叠 + 独立回退 + 外部依赖；整树重编译与三条后置断言的主场 |

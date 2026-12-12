@@ -18,10 +18,14 @@ analysis ───► ir
 structure ──► ir + analysis + diag
 lambda ─────► ir + model + diag
 convert ────► ir + diag
-types ──────► ir + model + diag
+hierarchy ──► classpool + model + diag   # TypeHierarchy 门面：消费 walker，被 types 调用
+types ──────► ir + hierarchy + model + diag   # 只经门面，不直接依赖 classpool
 passes ─────► ir + analysis + types + model + diag
+enum_body ──► ir + model + diag   # 单元级 pass，不进 PassId
+local_class ► ir + model + diag   # 单元级 pass，不进 PassId
 inits ──────► ir + model + diag
 emit ───────► ir + model
+emit::enum_guard ──► ir + model   # emit 内的单元级形态复核
 diag ───────► ir
 main ───────► 全部
 ```
@@ -37,10 +41,13 @@ main ───────► 全部
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
 - `convert`：`RegionArena` + `ValueArena` + `Cfg` → `Body`；唯一的 A→B 转换点。`Cfg` 只用来取 `Value.def_block` 与每块的 `start_pc`（语句落位、`Switch` case 排序，§3.5），不读 `Block.instrs`；见 [`docs/adr/0007-ir-a-write-array-monitor-nodes.md`](../../docs/adr/0007-ir-a-write-array-monitor-nodes.md)、[`docs/adr/0010-bounded-copy-value-ownership.md`](../../docs/adr/0010-bounded-copy-value-ownership.md)。
-- `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`。
+- `hierarchy`：`TypeHierarchy` 门面（`is_subtype`/`common_supertype`/`printable`）；消费 `classpool::walk::HierarchyWalker` 与 `model` 的类元数据，按输出单元缓存祖先集合，被 `types` 调用；不反向依赖 `types`/`passes`/`emit`。
+- `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`；继承判定只经 `hierarchy` 门面，不直接摸池。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件，按方法跑。
+- `enum_body`：单元级 pass（`prepare` 之后、`local_class` 之前），把枚举常量体提升进宿主的 `enum_constants`；不进 `PassId`，不进 `--dump-after`。
+- `local_class`：单元级 pass（`enum_body` 之后、`inits` 之前），把局部/匿名类内联或回退成独立类；不进 `PassId`，不进 `--dump-after`。
 - `inits`：class-level IR-B 折叠，`emit::prepare` 之后、`emit::emit` 之前跑一次：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header（见 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)）。
-- `emit`：`Body` + `&dyn Ctx` → Java 源码；唯一的语法输出点。
+- `emit`：`Body` + `&dyn Ctx` → Java 源码；唯一的语法输出点。`emit::enum_guard` 是 emit 内部的单元级复核：在 `local_class` 之后、`inits`/`emit` 之前，按最终声明形态拒绝不可编译的 `case CONST:`（见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §6）。
 - `diag`：`Budget`、`DiagError`、确定性 dump、原因码。
 
 `ir` 的构造器收在 `lift`/`structure`/`convert` 内（`pub(crate)`），外部只读。未来拆 `kurisu-core` 时依赖图不变。

@@ -358,15 +358,7 @@ fn drive_output_unit(
     // promoted: the enum is the failure, the whole unit follows (ADR 0021 §5/§6).
     for candidate in std::iter::once(&planned.root).chain(planned.members.iter()) {
         if let Some(body) = plan.missing_bodies.get(candidate) {
-            let error = DiagError::new(
-                Stage::Emit,
-                DiagCode::EnumConstantBodyUnsupported,
-                format!(
-                    "{} constructs the constant body {}, which is not in the input unit",
-                    candidate.as_str(),
-                    body.as_str()
-                ),
-            );
+            let error = enum_body::unsupported_constructed_body(candidate.as_str(), body.as_str());
             unit_failure(&mut outcomes, planned, candidate, &error);
             writer.fail_root(&planned.root);
             return outcomes;

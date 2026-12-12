@@ -95,6 +95,76 @@ fn pack_jar(work: &Path, classes: &Path) -> PathBuf {
     path
 }
 
+/// A left-deep expression over 300 locals is the `edge.Wide` shape that needs
+/// more than Windows' 1 MiB main-thread stack. Compile it here so the test does
+/// not depend on the local-only edge corpus.
+fn compile_wide(work: &Path) -> PathBuf {
+    let javac = support::javac8();
+    support::verify_jdk8(&javac);
+    let source_dir = work.join("src/demo");
+    fs::create_dir_all(&source_dir)
+        .unwrap_or_else(|error| panic!("cannot create source dir: {error}"));
+    let mut source = String::from(
+        "package demo;\n\npublic class Wide {\n    public static int wide(int seed) {\n        int v0 = seed;\n",
+    );
+    for index in 1..300 {
+        source.push_str(&format!("        int v{index} = 0;\n"));
+    }
+    for index in 0..300 {
+        source.push_str(&format!("        v{index} += 1;\n"));
+    }
+    let sum = (0..300)
+        .map(|index| format!("v{index}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    source.push_str(&format!("        return {sum};\n    }}\n}}\n"));
+    let source_path = source_dir.join("Wide.java");
+    fs::write(&source_path, source)
+        .unwrap_or_else(|error| panic!("cannot write Wide.java: {error}"));
+
+    let classes = work.join("classes");
+    fs::create_dir_all(&classes).unwrap_or_else(|error| panic!("cannot create classes: {error}"));
+    let output = Command::new(&javac)
+        .args(["-g", "-source", "8", "-target", "8", "-d"])
+        .arg(&classes)
+        .arg(&source_path)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run {}: {error}", javac.display()));
+    assert!(
+        output.status.success(),
+        "javac failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    classes
+}
+
+#[test]
+fn a_deep_expression_does_not_overflow_the_main_thread_stack() {
+    let work = work_dir("deep-stack");
+    let classes = compile_wide(&work);
+    let out = work.join("out");
+    let classes_arg = classes.to_string_lossy();
+    let out_arg = out.to_string_lossy();
+    let output = run(&[&classes_arg, "-o", &out_arg]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("kurisu: summary: ")),
+        "the batch must always print its summary; stderr:\n{stderr}"
+    );
+    assert!(out.join("demo/Wide.java").is_file());
+}
+
 #[test]
 fn directory_input_writes_a_tree_and_keeps_stdout_empty() {
     let work = work_dir("dir-ok");

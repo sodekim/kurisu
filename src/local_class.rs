@@ -16,6 +16,7 @@ use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::{TypeTable, VarTable};
 use crate::ir::unit::{CaptureBinding, ClassDecl, ClassKind, Unit};
 use crate::ir::value::LocalId;
+use crate::ir::walk::find_class_mut;
 use crate::model::{
     is_local_like, AccessFlags, ClassFile, ClassRef, FieldInfo, ImplMethod, MethodDescriptor,
     MethodInfo, TypeRef,
@@ -741,48 +742,6 @@ fn find_class_in_expr<'a>(expr: &'a Expr, name: &str) -> Option<&'a ClassDecl> {
     None
 }
 
-fn find_class_mut<'a>(root: &'a mut ClassDecl, name: &str) -> Option<&'a mut ClassDecl> {
-    if root.name.as_str() == name {
-        return Some(root);
-    }
-    if root.inner.iter().any(|inner| inner.name.as_str() == name) {
-        return root
-            .inner
-            .iter_mut()
-            .find(|inner| inner.name.as_str() == name);
-    }
-    for inner in &mut root.inner {
-        if let Some(found) = find_class_mut(inner, name) {
-            return Some(found);
-        }
-    }
-    for constant in &mut root.enum_constants {
-        if let Some(body) = &mut constant.body {
-            if let Some(found) = find_class_mut(body, name) {
-                return Some(found);
-            }
-        }
-    }
-    for method in &mut root.methods {
-        if let Some(body) = &mut method.body {
-            if let Some(found) = find_class_mut_in_stmt(&mut body.root, name) {
-                return Some(found);
-            }
-        }
-    }
-    if let Some(init) = &mut root.initializer {
-        if let Some(found) = find_class_mut_in_stmt(&mut init.root, name) {
-            return Some(found);
-        }
-    }
-    if let Some(init) = &mut root.static_init {
-        if let Some(found) = find_class_mut_in_stmt(&mut init.root, name) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 /// A local class can sit in any statement slot (`if`, loop, `switch`, `try`,
 /// a labeled block), so this walks every child statement, not just `Seq`/`If`.
 fn find_class_in_stmt<'a>(stmt: &'a Stmt, name: &str) -> Option<&'a ClassDecl> {
@@ -806,22 +765,6 @@ fn find_class_in_stmt<'a>(stmt: &'a Stmt, name: &str) -> Option<&'a ClassDecl> {
 
 /// A host class can be declared in any statement slot too (`if`, loop,
 /// `switch`, `try`); walk every child, as [`find_class_in_stmt`] does.
-fn find_class_mut_in_stmt<'a>(stmt: &'a mut Stmt, name: &str) -> Option<&'a mut ClassDecl> {
-    if let Stmt::LocalClass(class) = stmt {
-        if class.name.as_str() == name {
-            return Some(class);
-        }
-        if let Some(found) = find_class_mut(class, name) {
-            return Some(found);
-        }
-        // `LocalClass` carries a declaration, never child statements.
-        return None;
-    }
-    stmt_children_mut(stmt)
-        .into_iter()
-        .find_map(|child| find_class_mut_in_stmt(child, name))
-}
-
 fn scan_host_methods(decl: &ClassDecl, target: &ClassRef) -> Option<usize> {
     decl.methods.iter().position(|method| {
         method
