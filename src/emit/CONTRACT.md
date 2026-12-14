@@ -19,7 +19,9 @@ model::ClassFile + model::NestPlan + [Option<Body>]
 pub fn prepare(
     class: &model::ClassFile,
     nest: &model::NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
+    overrides: &BTreeMap<MethodId, bool>,
 ) -> Result<Unit, DiagError>;
 pub fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError>;
 pub fn file_name(unit: &Unit) -> String;
@@ -27,6 +29,7 @@ pub fn file_name(unit: &Unit) -> String;
 ```
 
 - `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。交到 `prepare` 之前，`decompile_methods` 已经跑过类级 `assert` 还原（ADR 0030 §3）：判定成立时 guard 已换成 `Stmt::Assert`、`<clinit>` 的 `putstatic` 已删；`prepare` 不识别也不特判 `$assertionsDisabled`。
+- `overrides` 是 `decompile_methods` 的类级 `@Override` 存在性判定结果（`MethodId → bool`，ADR 0030 §5 / ADR 0023 §9.1）；`prepare` 只把对应方法的 `MethodDecl.override_annotation` 写成该布尔，不做任何祖先查询。单类与 batch（含成员类、局部/匿名类、枚举常量体）的全部入口都传同一张表。
 - `model::nest_plan(&ClassFile) -> NestPlan` 是纯派生（`InnerClasses` / `EnclosingMethod` 的唯一读点），`nest` 阶段与 `prepare` 共用同一份，不各自解析属性；形状见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`（打印不出来时整块丢弃、blank final 补默认、记 `StaticInitDropped`）、宿主壳与嵌套展开。它不打印；实例初值恢复与构造器头规整不在这里，归 `inits`（[ADR 0012](../../docs/adr/0012-constructor-initialization.md)、[ADR 0029](../../docs/adr/0029-static-init-drop.md)）。
 - `inits` 是 class-level IR-B 折叠：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header；接口的静态初始化做**前缀折叠**，折不动就丢块并补默认值（ADR 0029 §4）。
@@ -78,6 +81,7 @@ pub struct MethodDecl {
     pub elided_params: u8,           // 渲染时跳过的前导合成参数：外部实例（1）或简单 enum header（2）
     pub enum_header: bool,           // true = elided_params 里含 (String,int) enum header
     pub accessor_marker: bool,       // true = 保留的合成访问器构造器：末位 marker 参数印成 Object（ADR 0015 §7）
+    pub override_annotation: bool,   // 唯一开关：true 才在修饰符前单独打印一行 @Override（ADR 0030 §5）
     pub stub: Option<DiagCode>,      // Some 时方法体是占位体，携带该原因码
 }
 
@@ -89,6 +93,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
 - `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。它可以被整块丢弃（`None` 就是「没有块」）；丢块的三种原因统一记 `StaticInitDropped`（ADR 0029 §3）。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
+- `MethodDecl.override_annotation` 只决定打印不打印 `@Override` 行，不参与任何表达式、类型或调用目标决策；它是打印的唯一开关（判别式只查它，不查方法名/描述符）。打印位置固定为修饰符之前的单独一行，`method_signature`／`method_signature_fallback`（`render_method` 走前者）共用一处前缀打印。
 - `elided_params` 只对还原后的成员内部类构造器（外部实例，1）与简单 enum 构造器（`(String,int)` header，2）非零：它省略前导参数，但**不重编号槽位**（`LocalId` 身份不变）。「还原后」含 ADR 0011 §6 的两种形态：`this$k` 字段可折叠，以及 javac 删掉字段、构造器只把首参转发给 `super`/`this`（后者的函数体里对该参数的读取已由 `nest` 折成 `OuterThis`）。
 - `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw new UnsupportedOperationException("kurisu: <Code>")`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + Throw`），emit **只**从 `body` 取那条 `CtorCall` 渲染 head，然后打印同一条固定 `throw`——不逐句打印 `body`，也不打印 `Throw` 之外的东西；head 的目标或实参不可渲染时按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value`、零值补全或丢块后的默认值），`inits` 填实例字段与折回声明的接口字段，`emit` 在静态初始化渲染失败时用克隆字段表补默认值。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
@@ -244,7 +249,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | 字段 | `public` / `protected` / `private` / `static` / `final` / `transient` / `volatile` |
 | 接口字段 | 显式 `public static final` |
 | 枚举常量 | 不加 `static final`；简单枚举按 `CONST` 渲染（复杂枚举走 §5.4 降级） |
-| 方法 | `public` / `protected` / `private` / `static` / `final` / `abstract` / `synchronized` / `native` / `strictfp` |
+| 方法 | `public` / `protected` / `private` / `static` / `final` / `abstract` / `synchronized` / `native` / `strictfp`；`override_annotation` 为 true 时前面另起一行 `@Override`（不加在接口声明类上，不加到构造器） |
 | 接口方法 | 显式 `public` + `abstract` / `default` / `static` |
 | 构造器 | `public` / `protected` / `private` / `strictfp`；无返回类型 |
 
@@ -264,7 +269,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - 构造器：`Name(params) [throws ...] { ... }`；首条语句总是 `super(...)` / `this(...)`（`Stmt::CtorCall`），空参也显式写 `super();`；只有 `super_ == None`（`java/lang/Object`）与简单 enum 的构造器可以没有 head。
 - 嵌套类：按 `inner` 递归输出在所属类体内；`static` 按 `ClassFlags` 输出。
 - 字段：`[修饰符] Type name [= init];`；`FieldDecl.init` 存在时打印其 `expr`；接口字段的常量必须存在。
-- 方法：`[修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`ReturnType` 为 `void` 时不写 `return` 值。
+- 方法：`[@Override\n<indent>][修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`@Override` 单独一行放在修饰符之前，`ReturnType` 为 `void` 时不写 `return` 值。
 - `static_init`：`static { ... }`。
 
 ### 5.4 枚举

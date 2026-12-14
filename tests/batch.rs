@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use kurisu::{decompile_unit, DiagCode, Options, UnitVerdict};
+use kurisu::{decompile_unit, decompile_with, Artifact, DiagCode, Options, UnitVerdict};
 
 mod support;
 
@@ -109,6 +109,69 @@ public class Shapes {
 
 fn compile_shapes(work: &Path) -> PathBuf {
     compile(work, &[("demo/Shapes.java", SHAPES)])
+}
+
+/// ADR 0030 §5 / R15: `decompile_methods` computes the `@Override` boolean on
+/// both entries. A single-class input with `-cp` and the batch root/member
+/// path must print it through the same `MethodDecl.override_annotation` field.
+#[test]
+fn override_annotation_is_computed_on_single_and_batch_entries() {
+    let work = work_dir("override-entries");
+    let classes = compile(
+        &work,
+        &[
+            (
+                "demo/Base.java",
+                "package demo; public class Base { public int value() { return 1; } }\n",
+            ),
+            (
+                "demo/Child.java",
+                "package demo; public class Child extends Base { @Override public int value() { return 2; } }\n",
+            ),
+        ],
+    );
+    let bytes = fs::read(classes.join("demo/Child.class")).expect("read Child.class");
+    let options = Options {
+        classpath: vec![classes.clone()],
+        ..Options::default()
+    };
+    let single = decompile_with(&bytes, &options).expect("single-class decompile");
+    let Artifact::Source { text, .. } = single.artifact else {
+        panic!("expected a source artifact");
+    };
+    assert!(
+        text.contains("@Override\n    public int value()")
+            || text.contains("@Override\n    int value()"),
+        "single-class entry must print @Override:\n{text}"
+    );
+
+    // Batch root/member path: a member class overrides a sibling member in
+    // the same output unit, so the annotation is written on both entries.
+    let unit_work = work_dir("override-entries-batch");
+    let classes = compile(
+        &unit_work,
+        &[(
+            "demo/Holder.java",
+            "package demo; public class Holder { static class Base { int value() { return 1; } } static class Child extends Base { @Override int value() { return 2; } } }\n",
+        )],
+    );
+    let out = unit_work.join("out");
+    let options = Options {
+        out: Some(out.clone()),
+        classpath: vec![classes.clone()],
+        ..Options::default()
+    };
+    decompile_unit(&classes, &options).expect("batch decompile");
+    let holder = fs::read_to_string(out.join("demo/Holder.java")).expect("Holder.java");
+    assert_eq!(
+        holder.matches("@Override").count(),
+        1,
+        "batch member child must print @Override once:\n{holder}"
+    );
+    assert!(
+        holder.contains("@Override\n        int value()"),
+        "batch member child must print @Override on value:\n{holder}"
+    );
 }
 
 fn summary_line(stderr: &str) -> &str {

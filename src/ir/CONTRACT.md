@@ -754,6 +754,7 @@ pub enum ExprKind { /* v0.1 */,
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
 - `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。
+- `MethodDecl` 的 v0.3 增量是 `override_annotation: bool`：只决定打印不打印一行 `@Override`，不参与任何表达式、类型或调用目标决策；判定来自 `decompile_methods` 的类级只读存在性查询（`MethodId → bool` 随 `MethodOutcome` 交给 `prepare`），它是打印的唯一开关。形状与打印位置以 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2/§5.2/§5.3 为准。
 
 **枚举常量体增量（ADR 0021 §7）**。`enum_body`（单元级 pass，不进 `PassId`/`--dump-after`）在 `local_class` 之前跑，把一个已被分类的 body 声明写进宿主的 `enum_constants`：
 
@@ -796,6 +797,7 @@ pub(crate) trait Ctx {
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags>;
     fn field(&self, owner: &ClassRef, name: &str, desc: &TypeRef) -> Option<FieldInfo>;
     fn method(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> Option<MethodInfo>;
+    fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo>;
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
@@ -827,6 +829,7 @@ pub(crate) enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - `class_ref` 负责 intern；相同 internal name 返回相等的 `ClassRef`。
 - `source_level` 固定 `52`；emit 不得输出 Java 9+ 语法。
 - `Ctx` 只查 `owner` 本身，**不自动沿父类找成员**；继承遍历只经 `classpool::HierarchyWalker`，预算与防环因此只有一处。M3 起 walker 的查询也走 `Ctx`；只有当前路径上的命中算环，diamond 的 revisit 只跳过（ADR 0016 §6.1）。
+- `methods_named` 是 v0.3 追加的**只读按名枚举**（ADR 0016 §5 修订，ADR 0023 §9.1）：返回 owned 快照、`code` 恒 `None`；只服务 `@Override` 的祖先方法存在性判定，不产生绑定，也不进入任何表达式/类型决策。它不给默认实现：`PoolView` 与两个测试 fake（`ClassFile`、`MapCtx`）都显式实现，缺能力不能静默返回空表。祖先不可用（`Absent`/`Failed`/`Unavailable`/截断）时返回空集，由查方按 `Unknown` 处理（不打 `@Override`）。
 - `MethodInfo.code` 只为 `this` 填充；池返回的 `MethodInfo` 恒 `code: None`。需要兄弟类方法体必须走 `method_code`，并用 `CodeLookup` 区分「类缺失 / 字节不可用 / 无 Code / 方法不存在 / 预算耗尽」；不得用裸 `Option` 表达。
 - 产品实现只有 `classpool::PoolView`（`this` + 池视图）；测试 fake 继续实现 `Ctx`（`#[cfg(test)]` 下 `ClassFile` 的 this-only 视图就是 fake）。
 - lambda 的 SAM 名与签名来自 bootstrap 参数（`invokedName`、`samMethodType`、`instantiatedMethodType`），不需要 `Ctx` 查询；原 `sam` 方法已删除。

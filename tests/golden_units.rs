@@ -65,6 +65,8 @@ const UNITS: &[&str] = &[
     // two-level `this$k` folding (ADR 0034).
     "AnonInnerBase",
     "OuterLevels",
+    // M4, family F: `@Override` existence query and printing (ADR 0030 §5).
+    "OverrideShape",
     // M3, family D: one `$` spelling rule for signatures, class literals, the
     // `NameTable` fallback and the declaration/file name (ADR 0033).
     "DollarNames",

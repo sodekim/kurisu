@@ -1424,6 +1424,7 @@ mod tests {
             elided_params: 0,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub,
         }
     }

@@ -33,26 +33,26 @@ out_of_scope = 13
 panics = 0
 parse_failures = 0
 parsed = 19502
-placeholders = 4759
+placeholders = 4723
 rev = "temurin-8.0.504+1 (jdk8u504-b01)"
 skipped = 23
 
 [jdk8_rt.compile]
 classpath = []
-error_files = 3027
-errors = 34223
+error_files = 3013
+errors = 33984
 first = "com/oracle/webservices/internal/api/EnvelopeStyleFeature.java:4: cannot find symbol   symbol:   class Style   location: @interface com.oracle.webservices.internal.api.EnvelopeStyle"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 18767
+ms = 18755
 other_errors = 2364
-other_files = 120
-semantic_errors = 9585
-semantic_files = 1075
+other_files = 121
+semantic_errors = 9505
+semantic_files = 1079
 sources = 12420
 stage = "parse"
-symbol_errors = 22268
-symbol_files = 1828
+symbol_errors = 22109
+symbol_files = 1809
 syntax_errors = 6
 syntax_files = 4
 
@@ -64,9 +64,9 @@ syntax_files = 4
 "compiler.err.cant.apply.symbols" = 1316
 "compiler.err.cant.assign.val.to.final.var" = 1961
 "compiler.err.cant.deref" = 44
-"compiler.err.cant.resolve" = 164
+"compiler.err.cant.resolve" = 141
 "compiler.err.cant.resolve.args" = 2455
-"compiler.err.cant.resolve.location" = 19009
+"compiler.err.cant.resolve.location" = 18873
 "compiler.err.cant.resolve.location.args" = 593
 "compiler.err.cyclic.inheritance" = 1
 "compiler.err.does.not.override.abstract" = 61
@@ -83,7 +83,7 @@ syntax_files = 4
 "compiler.err.operator.cant.be.applied" = 30
 "compiler.err.operator.cant.be.applied.1" = 37
 "compiler.err.override.incompatible.ret" = 8
-"compiler.err.prob.found.req" = 7354
+"compiler.err.prob.found.req" = 7274
 "compiler.err.recursive.ctor.invocation" = 20
 "compiler.err.ref.ambiguous" = 15
 "compiler.err.report.access" = 15
@@ -120,7 +120,7 @@ SugarDiverged = 5
 SyncUnpaired = 119
 TryOverlap = 2
 TypeWidened = 1435
-Unrepresentable = 3899
+Unrepresentable = 3863
 UnsupportedBytecode = 191
 UnsupportedEntry = 23
 UnsupportedVersion = 13
@@ -138,8 +138,8 @@ StructDepthExceeded = 36
 StructVisitExceeded = 138
 
 [jdk8_rt.timing]
-peak_rss_kb = 1626312
-total_ms = 82772
+peak_rss_kb = 1627824
+total_ms = 86597
 
 [commons_lang3]
 candidates = 369
@@ -167,19 +167,19 @@ skipped = 18
 [commons_lang3.compile]
 classpath = []
 error_files = 70
-errors = 356
+errors = 355
 first = "org/apache/commons/lang3/AnnotationUtils$1.java:38: incompatible types: invalid method reference     incompatible types: java.lang.Object cannot be converted to java.lang.Class<?>"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 1705
+ms = 1704
 other_errors = 72
 other_files = 4
 semantic_errors = 207
-semantic_files = 39
+semantic_files = 40
 sources = 231
 stage = "enter"
-symbol_errors = 77
-symbol_files = 27
+symbol_errors = 76
+symbol_files = 26
 syntax_errors = 0
 syntax_files = 0
 
@@ -188,7 +188,7 @@ syntax_files = 0
 "compiler.err.cant.apply.symbols" = 10
 "compiler.err.cant.assign.val.to.final.var" = 32
 "compiler.err.cant.resolve.args" = 19
-"compiler.err.cant.resolve.location" = 24
+"compiler.err.cant.resolve.location" = 23
 "compiler.err.cant.resolve.location.args" = 34
 "compiler.err.incomparable.types" = 55
 "compiler.err.prob.found.req" = 174
@@ -220,8 +220,8 @@ CopyRejected = 5
 StructVisitExceeded = 3
 
 [commons_lang3.timing]
-peak_rss_kb = 46600
-total_ms = 1016
+peak_rss_kb = 46712
+total_ms = 1104
 
 [guava]
 candidates = 1936
@@ -253,7 +253,7 @@ errors = 2375
 first = "com/google/common/base/Absent.java:3: cannot find symbol   symbol:   class Optional   location: package com.google.common.base"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 2607
+ms = 2709
 other_errors = 183
 other_files = 3
 semantic_errors = 816
@@ -325,8 +325,8 @@ CopyRejected = 19
 StructVisitExceeded = 2
 
 [guava.timing]
-peak_rss_kb = 124112
-total_ms = 2718
+peak_rss_kb = 124536
+total_ms = 2775
 
 [jackson_databind]
 candidates = 736
@@ -358,7 +358,7 @@ errors = 792
 first = "com/fasterxml/jackson/databind/AnnotationIntrospector.java:197: cannot find symbol   symbol:   class Typing   location: @interface com.fasterxml.jackson.databind.annotation.JsonSerialize"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 2206
+ms = 2218
 other_errors = 17
 other_files = 3
 semantic_errors = 527
@@ -413,8 +413,8 @@ CopyRejected = 1
 StructVisitExceeded = 8
 
 [jackson_databind.timing]
-peak_rss_kb = 92572
-total_ms = 2414
+peak_rss_kb = 92616
+total_ms = 2462
 
 [asm]
 candidates = 38
@@ -468,7 +468,7 @@ UnsupportedVersion = 38
 UnsupportedVersion = 38
 
 [asm.timing]
-peak_rss_kb = 8216
+peak_rss_kb = 8180
 total_ms = 2
 
 [edge_javac8]
@@ -501,7 +501,7 @@ errors = 1
 first = "edge/Local.java:15: variable value might not have been initialized"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 602
+ms = 601
 other_errors = 1
 other_files = 1
 semantic_errors = 0
@@ -523,7 +523,7 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8.timing]
-peak_rss_kb = 14284
+peak_rss_kb = 14384
 total_ms = 43
 
 [edge_javac25]
@@ -556,7 +556,7 @@ errors = 1
 first = "edge/Local.java:15: variable value might not have been initialized"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 601
+ms = 602
 other_errors = 1
 other_files = 1
 semantic_errors = 0
@@ -578,8 +578,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac25.timing]
-peak_rss_kb = 14320
-total_ms = 44
+peak_rss_kb = 14280
+total_ms = 42
 
 [edge_javac8_nodebug]
 candidates = 25
@@ -611,7 +611,7 @@ errors = 2
 first = "edge/Local.java:15: cannot find symbol   symbol:   variable p1   location: class Helper"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 601
+ms = 701
 other_errors = 0
 other_files = 0
 semantic_errors = 1
@@ -633,8 +633,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8_nodebug.timing]
-peak_rss_kb = 14324
-total_ms = 37
+peak_rss_kb = 14544
+total_ms = 41
 
 [edge_javac8_extra]
 candidates = 5
@@ -666,7 +666,7 @@ errors = 0
 first = ""
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 702
+ms = 701
 other_errors = 0
 other_files = 0
 semantic_errors = 0
@@ -681,8 +681,8 @@ syntax_files = 0
 [edge_javac8_extra.compile.codes]
 
 [edge_javac8_extra.timing]
-peak_rss_kb = 50276
-total_ms = 397
+peak_rss_kb = 50248
+total_ms = 379
 
 [edge_javac7]
 candidates = 8
@@ -735,6 +735,6 @@ UnsupportedVersion = 8
 UnsupportedVersion = 8
 
 [edge_javac7.timing]
-peak_rss_kb = 7348
+peak_rss_kb = 7364
 total_ms = 1
 

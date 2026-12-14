@@ -635,6 +635,7 @@ fn drive_output_unit(
             nest: &ir.nest,
             bodies: &ir.outcome.bodies,
             stubs: &ir.outcome.stubs,
+            overrides: &ir.outcome.overrides,
         })
         .collect();
     let assembled = emit::prepare_unit(
@@ -643,6 +644,7 @@ fn drive_output_unit(
         &synth,
         &root_outcome.bodies,
         &root_outcome.stubs,
+        &root_outcome.overrides,
         &member_inputs,
         unit_plan,
     );
@@ -670,6 +672,7 @@ fn drive_output_unit(
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, refused)) => {
                 let report = absorb_rejections(
@@ -724,6 +727,7 @@ fn drive_output_unit(
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, rejected)) => {
                 let report = absorb_rejections(
@@ -766,6 +770,7 @@ fn drive_output_unit(
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, rejected)) => {
                 // A deferred member's rejections used to be dropped on the
@@ -912,6 +917,7 @@ fn drive_output_unit(
         bodies: _,
         stubs: mut root_stubs,
         stats: root_stats,
+        overrides: _,
         dump: root_dump,
         collected: mut root_diags,
         passes: root_passes,
@@ -954,6 +960,7 @@ fn drive_output_unit(
             bodies: _,
             mut stubs,
             stats,
+            overrides: _,
             dump,
             mut collected,
             passes,
@@ -1772,6 +1779,7 @@ mod tests {
                 elided_params: 0,
                 enum_header: false,
                 accessor_marker: false,
+                override_annotation: false,
                 stub: if index == with_stub { stub } else { None },
             });
         }

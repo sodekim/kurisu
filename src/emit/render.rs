@@ -850,6 +850,7 @@ fn method_signature(
         match signature::parse_method(raw.as_str()) {
             Ok(sig) if signature::validate_method(&sig, &visible_desc, class_params) => {
                 let mut line = pad.clone();
+                line.push_str(&method_annotation_prefix(method, &pad));
                 line.push_str(&method_modifiers(method, class));
                 line.push_str(&signature::render_type_params(
                     &sig.type_params,
@@ -988,13 +989,27 @@ fn visible_descriptor(desc: &MethodDescriptor, elided: usize) -> MethodDescripto
     }
 }
 
+/// The single `@Override` print site shared by `method_signature` and
+/// `method_signature_fallback` (and therefore by `render_method`). The caller
+/// has already emitted the leading indent; this adds the annotation line and
+/// the indent for the modifiers line that follows (ADR 0030 §5, spec §6.4).
+fn method_annotation_prefix(method: &MethodDecl, pad: &str) -> String {
+    if method.override_annotation {
+        format!("@Override\n{pad}")
+    } else {
+        String::new()
+    }
+}
+
 fn method_signature_fallback(
     method: &MethodDecl,
     class: &ClassDecl,
     table: &NameTable,
-    _indent: usize,
+    indent: usize,
 ) -> Result<String, DiagError> {
-    let mut line = method_modifiers(method, class);
+    let pad = "    ".repeat(indent);
+    let mut line = method_annotation_prefix(method, &pad);
+    line.push_str(&method_modifiers(method, class));
     if &*method.info.name == "<init>" {
         line.push_str(&source_simple_name(class));
     } else {
@@ -3259,6 +3274,7 @@ mod tests {
             elided_params: 0,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub: None,
         };
         Unit {

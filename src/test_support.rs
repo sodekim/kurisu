@@ -227,6 +227,7 @@ mod imp {
         supers: std::collections::BTreeMap<crate::model::ClassRef, Option<crate::model::ClassRef>>,
         interfaces: std::collections::BTreeMap<crate::model::ClassRef, Vec<crate::model::ClassRef>>,
         flags: std::collections::BTreeMap<crate::model::ClassRef, crate::model::AccessFlags>,
+        methods: std::collections::BTreeMap<crate::model::ClassRef, Vec<crate::model::MethodInfo>>,
         enclosing: std::collections::BTreeMap<crate::model::ClassRef, crate::model::EnclosingInfo>,
     }
 
@@ -237,6 +238,7 @@ mod imp {
                 supers: std::collections::BTreeMap::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 flags: std::collections::BTreeMap::new(),
+                methods: std::collections::BTreeMap::new(),
                 enclosing: std::collections::BTreeMap::new(),
             }
         }
@@ -260,6 +262,27 @@ mod imp {
 
         pub(crate) fn see_flags(&mut self, name: &str, flags: crate::model::AccessFlags) {
             self.flags.insert(crate::model::ClassRef::new(name), flags);
+        }
+
+        pub(crate) fn see_method(
+            &mut self,
+            owner: &str,
+            name: &str,
+            desc: &str,
+            flags: crate::model::AccessFlags,
+        ) {
+            let info = crate::model::MethodInfo {
+                flags,
+                name: std::sync::Arc::from(name),
+                desc: crate::model::MethodDescriptor::parse(desc).expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            };
+            self.methods
+                .entry(crate::model::ClassRef::new(owner))
+                .or_default()
+                .push(info);
         }
 
         pub(crate) fn see_enclosing(&mut self, name: &str, outer: &str, simple: Option<&str>) {
@@ -318,6 +341,23 @@ mod imp {
             _desc: &crate::model::MethodDescriptor,
         ) -> Option<crate::model::MethodInfo> {
             None
+        }
+
+        fn methods_named(
+            &self,
+            owner: &crate::model::ClassRef,
+            name: &str,
+        ) -> Vec<crate::model::MethodInfo> {
+            self.methods
+                .get(owner)
+                .map(|methods| {
+                    methods
+                        .iter()
+                        .filter(|method| &*method.name == name)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
         }
 
         fn ctor(

@@ -1,0 +1,47 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=130
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=17
+          binop add  ty=java.lang.String  bci=17
+            binop add  ty=java.lang.String  bci=17
+              binop add  ty=java.lang.String  bci=17
+                binop add  ty=java.lang.String  bci=17
+                  binop add  ty=java.lang.String  bci=17
+                    binop add  ty=java.lang.String  bci=17
+                      binop add  ty=java.lang.String  bci=17
+                        binop add  ty=java.lang.String  bci=17
+                          binop add  ty=java.lang.String  bci=17
+                            binop add  ty=java.lang.String  bci=17
+                              binop add  ty=java.lang.String  bci=17
+                                invoke virtual demo.OverrideShape.Child.value() -> int  ty=int  bci=17
+                                  invoke special demo.OverrideShape.Child.<init>() -> void  ty=demo.OverrideShape.Child  bci=14
+                                    new demo.OverrideShape.Child  ty=demo.OverrideShape.Child  bci=10
+                                const ":"  ty=java.lang.String  bci=23
+                              invoke virtual demo.OverrideShape.Child.overload(int) -> int  ty=int  bci=36
+                                invoke special demo.OverrideShape.Child.<init>() -> void  ty=demo.OverrideShape.Child  bci=32
+                                  new demo.OverrideShape.Child  ty=demo.OverrideShape.Child  bci=28
+                                const 4  ty=int  bci=35
+                            const ":"  ty=java.lang.String  bci=42
+                          invoke virtual demo.OverrideShape.Child.overload(java.lang.String) -> int  ty=int  bci=56
+                            invoke special demo.OverrideShape.Child.<init>() -> void  ty=demo.OverrideShape.Child  bci=51
+                              new demo.OverrideShape.Child  ty=demo.OverrideShape.Child  bci=47
+                            const "xy"  ty=java.lang.String  bci=54
+                        const ":"  ty=java.lang.String  bci=62
+                      invoke static demo.OverrideShape.Child.helper() -> int  ty=int  bci=67
+                    const ":"  ty=java.lang.String  bci=73
+                  invoke virtual demo.OverrideShape.Impl.name() -> java.lang.String  ty=java.lang.String  bci=85
+                    invoke special demo.OverrideShape.Impl.<init>() -> void  ty=demo.OverrideShape.Impl  bci=82
+                      new demo.OverrideShape.Impl  ty=demo.OverrideShape.Impl  bci=78
+                const ":"  ty=java.lang.String  bci=91
+              invoke virtual demo.OverrideShape.Impl.tag() -> java.lang.String  ty=java.lang.String  bci=103
+                invoke special demo.OverrideShape.Impl.<init>() -> void  ty=demo.OverrideShape.Impl  bci=100
+                  new demo.OverrideShape.Impl  ty=demo.OverrideShape.Impl  bci=96
+            const ":"  ty=java.lang.String  bci=109
+          invoke virtual demo.OverrideShape.StringSource.get() -> java.lang.String  ty=java.lang.String  bci=121
+            invoke special demo.OverrideShape.StringSource.<init>() -> void  ty=demo.OverrideShape.StringSource  bci=118
+              new demo.OverrideShape.StringSource  ty=demo.OverrideShape.StringSource  bci=114
+    return
