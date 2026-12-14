@@ -449,6 +449,10 @@ _Avoid_: 编译门、T2 重编译门、编译检查
 javac 诊断按 `compiler.err.*` key 归入 syntax / symbol / semantic / other 四桶的分类单位；一条诊断算一个不同出错位置，key 跨版本稳定、文案不稳定。
 _Avoid_: 错误类型、错误类别、诊断族
 
+**修复族 (Repair Family)**:
+共享**一份识别判据**与**一份验收读数**的一组输出修复；v0.3 的施工与重签单位（一个族一个提交节奏、一次全量**重签**、一张 delta 表），也是提交说明、风险归属与决策落点矩阵的行单位（[规格](docs/spec/kurisu-v0.3.md) §2.1）。它**不是**错误族：族是「造成这些错的输出缺陷」，桶是 javac 的读数；一个修复族通常同时让两个桶下降。
+_Avoid_: 错误族、修复批次、工作流
+
 **区制 (Regime)**:
 一次**整树重编译**实际到达的 javac 阶段（`parse` / `enter` / `attr` / `flow` / `complete`）；解析族有错时语义族一条不出，所以族计数只在同一区制内可比（[ADR 0032](docs/adr/0032-t2-compile-gate.md)）。
 _Avoid_: 阶段、停止阶段、phase

@@ -2,7 +2,7 @@
 
 状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#89](https://github.com/sodekim/kurisu/issues/89)「v0.3 验证矩阵与 golden/baseline 重签」。输入是 [ADR 0019](./0019-recompile-contract.md)（整树重编译契约与 §6.1–§6.3 身份边界，v0.3 修订来自票 [#87](https://github.com/sodekim/kurisu/issues/87)）、[ADR 0024](./0024-t1-unit-golden.md)（T1 单元 golden）、[ADR 0026](./0026-t2-unit-baseline-ratchet.md)（T2 分层 ratchet）、[ADR 0027](./0027-t0-cross-classfile-fixtures.md)（T0 矩阵）、[ADR 0029](./0029-static-init-drop.md)（静态初始化丢弃）、[ADR 0030](./0030-sugar-restoration.md)（四项糖）、[ADR 0031](./0031-array-type-shape.md)（数组形态）、[ADR 0032](./0032-t2-compile-gate.md)（可编译性门）、[ADR 0033](./0033-dotted-or-flat-class-names.md)（`$` 拼写）、[ADR 0034](./0034-nested-outer-instance-levels.md)（嵌套外部实例），以及 v0.2 在 `main@cac8765` 上的矩阵实测。并发落定的 [#92](https://github.com/sodekim/kurisu/issues/92)（ADR 0033 §1 修订）与 [#93](https://github.com/sodekim/kurisu/issues/93)（ADR 0035 自足性）已在 §2/§3/§7 并入。
 
-> **编号说明**：本票与 [#93](https://github.com/sodekim/kurisu/issues/93) 并发落定，对方先占 0035（[独立回退类的自足性](./0035-standalone-self-containment.md)），本文因此取 **0036**。全局索引由 [#90](https://github.com/sodekim/kurisu/issues/90) 统一复核。
+> **编号**：0029–0036 已由规格票 [#90](https://github.com/sodekim/kurisu/issues/90) 定稿；本 ADR 占 **0036**，无重编。
 
 本文只定**证据的组织方式**：哪些修复族用什么容器证明、T0/T1 的增量、`schema = 3` 什么时候签、大面积 golden 变化怎么评审、三条率怎么算「不回退」、哪些门进 CI、验收文档长什么样。判据、字段与产物形态分别属于上面各篇 ADR，本文不重开。
 
@@ -187,7 +187,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 ## 后果
 
 - `corpus/baseline.toml` 与 `corpus/MANIFEST.toml` 升 `schema = 3`，由 v0.3 第一档的零修复全量运行首签（ADR 0032 §7/§8）。
-- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 12 条 `[[unit]]`（P28–P35、N20–N23）；`tests/t0_units.rs::MATRIX` 40 → 58。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
+- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 12 条 `[[unit]]`（P28–P35、N20–N23）；容器分开数：`tests/t0_units.rs::MATRIX` 40 → **52**，`tests/t0.rs` 的 `[[case]]` 47 → **53**。§2 与 §3 说的「58 条矩阵（35 正 / 23 负）」是两类容器的**合计编号**（52 unit + 6 case），不是 `MATRIX` 的长度（勘误由规格票 [#90](https://github.com/sodekim/kurisu/issues/90) 发现并回写，权威口径见 [规格](../spec/kurisu-v0.3.md) §9.2）。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
 - `tests/golden_units.rs::UNITS` 30 → 38；`tests/golden.rs::FIXTURES` 31 → 37；`tests/golden/units/` 新增 8 个目录、`tests/golden/` 新增 6 个目录。
 - `tests/t2.rs` 的 `SCHEMA` 升 3 与 `CompileTable` 落地（ADR 0032 §7）。
 - `tools/release_check.sh` 增 T2 段与 `KURISU_RELEASE_SKIP_T2`；`docs/release/v0.3-acceptance.md` 按 §6 建骨架，数字由末档签名填入。

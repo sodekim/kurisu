@@ -1,5 +1,7 @@
 # 嵌套外部实例：实例层、链索引与 `Outer.this` 折叠
 
+状态：已接受（v0.3 规划，2026-12-14；编号 0034 由 [#90](https://github.com/sodekim/kurisu/issues/90) 定稿）。
+
 v0.2 验收 §7.1 把 `java/util/TreeMap$AscendingSubMap$AscendingEntrySetView` 与 `javax/swing/Box$Filler$AccessibleBoxFiller` 记成「两层以上嵌套的兄弟父类」类级失败，并顺手写下「`this$0` 是直接宿主，与深度无关」。研究票 [#76](https://github.com/sodekim/kurisu/issues/76) 的 javac 8 实测否掉了这句话的前提：字段确实指向直接宿主，但字段名里的 `k` 是直接宿主的**实例层**（`static` 成员层级不推进），所以非 static 深链是 `this$1`/`this$2`，static 宿主才是 `this$0`。本 ADR 把「实例层」与「链索引」拆成两个量，钉死 `this$k` 的识别、读取折叠、构造器首参与失败口径。非 static 深链的既有行为不变；static 前缀从失败变成功；外来外层实例继续类级失败。
 
 对应决策票 [#86](https://github.com/sodekim/kurisu/issues/86)、父 map [#73](https://github.com/sodekim/kurisu/issues/73)。事实底座来自 [#76](https://github.com/sodekim/kurisu/issues/76) 的 `docs/research/v03-lambda-nested-this.md` §4 与本 ADR 的复核；所有 javac 行为都在 Temurin `1.8.0_504`（`-g`）上实测。

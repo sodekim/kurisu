@@ -1,6 +1,6 @@
 # 类名的源码拼写：嵌套还是扁平
 
-状态：草稿（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#82](https://github.com/sodekim/kurisu/issues/82)；编号 0033（main 上 0029–0032 已被其它 v0.3 票占用），最终索引仍待 [#90](https://github.com/sodekim/kurisu/issues/90) 复核。票 [#92](https://github.com/sodekim/kurisu/issues/92) 修订 §1 的拼写规则与拒绝面（成员类挂在局部/匿名宿主下），并更新事实底座与「已知盲区」第 2 条。
+状态：已接受（v0.3 规划，2026-12-14；编号由 [#90](https://github.com/sodekim/kurisu/issues/90) 定稿）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#82](https://github.com/sodekim/kurisu/issues/82)，占 0033。票 [#92](https://github.com/sodekim/kurisu/issues/92) 修订 §1 的拼写规则与拒绝面（成员类挂在局部/匿名宿主下），并更新事实底座与「已知盲区」第 2 条。
 
 [匿名类 `$N` 命名与 `$` 启发式](https://github.com/sodekim/kurisu/issues/82) 要回答的是输出里一个带 `$` 的类名到底写成 `Outer.Inner` 还是 `Outer$1Local`。v0.2 的输出里，`ReduceOps$10ReducingSink` 被写成 `ReduceOps.10ReducingSink`、`Package$1PackageInfoProxy` 被写成 `Package.1PackageInfoProxy`，两条都是 javac 语法错。本文把拼写规则钉成一条可判定的纯字符规则，钉死声明名与文件名的取法，并说清它与 [ADR 0004](./0004-emit-output-layer.md) 名字解析、[ADR 0015](./0015-output-unit-local-anon.md) 独立回退名、[ADR 0019](./0019-recompile-contract.md) 名字恒定性的关系。
 
