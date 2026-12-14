@@ -164,6 +164,7 @@ tests/
 - `PassId::ALL` 从 14 个变成 **15** 个（插入 `StringSwitch`，位置见附录 A.1）；`PassId` 的**枚举成员集合**因此多一个，`--dump-after` 的合法值多一个 `string_switch`。这是 v0.2 §3.3「`PassId::ALL` 扩到 14 个」的同类扩展，不是形状变更。
 - `PassReport.passes` 的元素顺序随 `ALL` 变化，`Report`／`Totals` 的字段集不变。相关快照（T1 的 `.ir` golden、`--dump-after` 的既有取值）按 §9.3 的纪律重签。
 - `DiagCode` 多一个成员（`StaticInitDropped`，§7.5）。这是 v0.2 §3.3「`DiagCode` 增加 28 个码」的同类扩展。
+- `Stage` 多一个成员（`Prepare`，§7.5）：`prepare` 的类级决策此前借用 `Pass`/`Emit` 的落点，静态初始化丢弃需要一个不说谎的 stage。枚举顺序与 `as_str` 的既有 13 个成员不变。
 - 编译门**不进库**：`[compile]` 是 T2 harness 的读数，不是 `BatchOutput`／`Summary` 的字段。产品侧没有任何「编译成功/失败」的概念，也不调用 `javac`。
 
 ### 3.4 生命周期
@@ -390,9 +391,10 @@ v0.3 只**去掉一个类级失败面**：`<clinit>` 占位／渲染失败不再
 
 | 动作 | 码 | 严重度 | 归属 stage | ADR |
 | --- | --- | --- | --- | --- |
-| **新增 1 个** | `StaticInitDropped` | warn（degraded） | `Prepare`（`prepare` 丢块）／`Emit`（`render` 渲染失败） | 0029 |
+| **新增 1 个** | `StaticInitDropped` | warn（degraded） | `Prepare`（`prepare` 丢块）／`Inits`（接口前缀折叠不完整）／`Emit`（`render` 渲染失败） | 0029 |
 
 - 总数 **51 → 52**，其余 51 个码的**名字、严重度、stage 归属、退出码贡献全部不变**；无删除、无重命名、无 severity 迁移。
+- `Stage` 因此多一个成员 `Prepare`（`as_str` 为 `prepare`），排在 `Pass` 与 `Inits` 之间：`prepare` 的类级决策此前没有名字，丢块需要一个不说谎的落点。接口前缀折叠发生在 `inits`，所以用既有 `Stage::Inits`，不是 `Prepare`——上表这一行的三个归属就是「谁丢的谁记」。
 - **不为糖新增码**（ADR 0030 §0），不为数组新增码（ADR 0031 决策三），不为拼写新增拒绝码（ADR 0033 §1 的 #92 修订），不为自足性新增 degraded 码（ADR 0035 §4），不为逃逸收窄新增码（#94）。
 - 编译门的四桶与退出码（0/1 代码信号，2/3/4 harness 事故）**不是产品 `DiagCode`**，两者不得互相解释（ADR 0032 §4）。
 

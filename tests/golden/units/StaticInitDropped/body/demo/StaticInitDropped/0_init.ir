@@ -1,0 +1,4 @@
+body <init> () -> void access=private
+  seq
+    ctor-call super
+    return

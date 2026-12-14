@@ -244,7 +244,45 @@ fn render_class_inner(
             }
         }
     }
-    for field in &class.fields {
+    // ADR 0029 §5 / spec §6.1: compute the static initializer first, into a
+    // temporary line buffer and a temporary diagnostic buffer. On failure drop
+    // both, clone the field table and default every blank final; the output
+    // order stays fields-then-block, so the rollback is invisible in the text.
+    let mut static_init_output = None;
+    let mut dropped_fields = None;
+    let mut drop_diag = None;
+    if let Some(static_init) = &class.static_init {
+        match render_static_init(
+            static_init,
+            class,
+            table,
+            indent + 1,
+            None,
+            &class_params,
+            captures,
+        ) {
+            Ok(rendered) => static_init_output = Some(rendered),
+            Err(error) => {
+                let mut fields = class.fields.clone();
+                let defaulted = super::default_blank_static_finals(&mut fields);
+                dropped_fields = Some(fields);
+                drop_diag = Some(
+                    DiagError::new(
+                        Stage::Emit,
+                        DiagCode::StaticInitDropped,
+                        format!(
+                            "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
+                            class.name.source_name(),
+                            error.message
+                        ),
+                    )
+                    .for_class(class.name.clone()),
+                );
+            }
+        }
+    }
+    let fields = dropped_fields.as_deref().unwrap_or(&class.fields);
+    for field in fields {
         if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
             continue;
         }
@@ -253,16 +291,10 @@ fn render_class_inner(
         diags.extend(field_diags);
         members.push(field_lines);
     }
-    if let Some(static_init) = &class.static_init {
-        let (init_lines, init_diags) = render_static_init(
-            static_init,
-            class,
-            table,
-            indent + 1,
-            None,
-            &class_params,
-            captures,
-        )?;
+    if let Some(diag) = drop_diag {
+        diags.push(diag);
+    }
+    if let Some((init_lines, init_diags)) = static_init_output {
         diags.extend(init_diags);
         members.push(init_lines);
     }
@@ -378,10 +410,42 @@ fn render_constant_body_members_inner(
     diags: &mut Vec<DiagError>,
 ) -> Result<Vec<Vec<String>>, DiagError> {
     let mut members: Vec<Vec<String>> = Vec::new();
-    for field in &class.fields {
+    // A constant body's members are rendered in classfile order (fields,
+    // instance initializer, static initializer), so the block is computed
+    // first and rolled back exactly like the class path (ADR 0029 §5).
+    let mut static_init_output = None;
+    let mut dropped_fields = None;
+    let mut drop_diag = None;
+    if let Some(static_init) = &class.static_init {
+        match render_static_init(static_init, class, table, indent, None, &[], None) {
+            Ok(rendered) => static_init_output = Some(rendered),
+            Err(error) => {
+                let mut fields = class.fields.clone();
+                let defaulted = super::default_blank_static_finals(&mut fields);
+                dropped_fields = Some(fields);
+                drop_diag = Some(
+                    DiagError::new(
+                        Stage::Emit,
+                        DiagCode::StaticInitDropped,
+                        format!(
+                            "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
+                            class.name.source_name(),
+                            error.message
+                        ),
+                    )
+                    .for_class(class.name.clone()),
+                );
+            }
+        }
+    }
+    let fields = dropped_fields.as_deref().unwrap_or(&class.fields);
+    for field in fields {
         let (lines, field_diags) = render_field(field, class, table, indent, &[], None)?;
         diags.extend(field_diags);
         members.push(lines);
+    }
+    if let Some(diag) = drop_diag {
+        diags.push(diag);
     }
     if let Some(initializer) = &class.initializer {
         let mut lines = vec![format!("{}{{", "    ".repeat(indent))];
@@ -399,9 +463,7 @@ fn render_constant_body_members_inner(
         lines.push(format!("{}}}", "    ".repeat(indent)));
         members.push(lines);
     }
-    if let Some(static_init) = &class.static_init {
-        let (lines, init_diags) =
-            render_static_init(static_init, class, table, indent, None, &[], None)?;
+    if let Some((lines, init_diags)) = static_init_output {
         diags.extend(init_diags);
         members.push(lines);
     }
@@ -1187,6 +1249,15 @@ fn render_stmt(
     class_params: &[signature::TypeParam],
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
+    // A `<clinit>` ends with the JVM's `return`, which has no statement form
+    // inside `static {}`. `render_static_init` skips a top-level one, but
+    // structure folds the terminal return into a branch when the method's last
+    // block is a merge point, so skip it wherever it lands. It is always the
+    // method's terminal instruction, so no statement can follow it in the same
+    // scope (ADR 0029 §1: the block keeps statement order, minus `return`).
+    if blank_static_finals.is_some() && matches!(stmt, Stmt::Return(None)) {
+        return Ok(());
+    }
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
@@ -3145,6 +3216,60 @@ mod tests {
         }
     }
 
+    fn field(
+        flags: AccessFlags,
+        name: &str,
+        desc: TypeRef,
+        constant: Option<Constant>,
+    ) -> FieldDecl {
+        FieldDecl {
+            info: Arc::new(crate::model::FieldInfo {
+                flags,
+                name: Arc::from(name),
+                desc,
+                signature: None,
+                constant,
+            }),
+            init: None,
+        }
+    }
+
+    /// `static { monitor_enter(1); }`: the renderer refuses a bare monitor
+    /// (`SyncUnpaired`), which is the shortest deterministic static-initializer
+    /// rendering failure.
+    fn unprintable_static_init() -> Body {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        Body {
+            root: Stmt::Seq(vec![
+                Stmt::MonitorEnter(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        }
+    }
+
+    fn render_test_unit() -> Unit {
+        let mut unit = unit_with(body(Stmt::Empty));
+        unit.root.fields = vec![
+            field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "COMPUTED",
+                TypeRef::int(),
+                None,
+            ),
+            field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "TAG",
+                TypeRef::Class(ClassRef::new("java/lang/String")),
+                None,
+            ),
+            field(AccessFlags::STATIC, "flow", TypeRef::int(), None),
+        ];
+        unit
+    }
+
     fn local(local: LocalId, ty: crate::ir::table::TypeVarId) -> Expr {
         Expr::new(ExprKind::Local(local), ty, 0)
     }
@@ -3572,6 +3697,105 @@ mod tests {
         assert!(
             !output.source.contains("for ("),
             "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    /// ADR 0029 §5 / spec §6.1: a `static {}` that fails while rendering is
+    /// not a class-level failure. Both scratch buffers are dropped, the field
+    /// table is cloned with the blank finals defaulted, and the class is
+    /// written field-first — the block never reaches the output.
+    #[test]
+    fn a_static_initializer_that_fails_to_render_is_dropped() {
+        let mut unit = render_test_unit();
+        unit.root.static_init = Some(unprintable_static_init());
+        let output = render(&unit, &ctx()).expect("the class is written");
+        assert!(
+            !output.source.contains("static {"),
+            "the dropped block must not be printed:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static final int COMPUTED = 0;"),
+            "the blank final gets the JVM default:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static final String TAG = null;"),
+            "every reference blank final is defaulted:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static int flow;"),
+            "a non-final static keeps its blank declaration:\n{}",
+            output.source
+        );
+        let dropped: Vec<&DiagError> = output
+            .diags
+            .iter()
+            .filter(|diag| diag.code == DiagCode::StaticInitDropped)
+            .collect();
+        assert_eq!(dropped.len(), 1, "one root cause, one diagnostic");
+        assert_eq!(dropped[0].stage, Stage::Emit);
+        assert_eq!(
+            dropped[0].owner(),
+            Some(&ClassRef::new("T")),
+            "render diagnostics name the declaration they belong to"
+        );
+        assert!(
+            dropped[0].message.contains("default-initialized 2"),
+            "the message counts the defaulted fields: {}",
+            dropped[0].message
+        );
+        assert!(
+            !output.source.contains("SyncUnpaired") && !output.source.contains("monitor operation"),
+            "the failed buffer is discarded, not printed:\n{}",
+            output.source
+        );
+    }
+
+    /// Spec §6.1: the block still renders after the fields in the output, even
+    /// though it is computed first.
+    #[test]
+    fn fields_render_before_the_static_block() {
+        let mut unit = render_test_unit();
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        unit.root.static_init = Some(Body {
+            root: Stmt::Seq(vec![
+                Stmt::Assign {
+                    op: None,
+                    target: LValue::Field {
+                        target: None,
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("COMPUTED"),
+                        desc: TypeRef::int(),
+                        is_static: true,
+                    },
+                    value: Expr::new(ExprKind::Const(Constant::Int(3)), int, 0),
+                },
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        });
+        let output = render(&unit, &ctx()).expect("render");
+        let field_line = output
+            .source
+            .find("static final int COMPUTED;")
+            .expect("the blank final keeps a blank declaration");
+        let block = output
+            .source
+            .find("static {")
+            .expect("the block survives a printable body");
+        assert!(
+            field_line < block,
+            "fields precede the block:\n{}",
+            output.source
+        );
+        assert!(
+            !output.source.contains("COMPUTED = 0"),
+            "a printable block keeps the write:\n{}",
             output.source
         );
     }

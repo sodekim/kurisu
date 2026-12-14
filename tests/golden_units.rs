@@ -59,6 +59,8 @@ const UNITS: &[&str] = &[
     "TypesMerge",
     // `lcmp`/`fcmp*`/`dcmp*` folded back into source comparisons (ADR 0028).
     "CompareWide",
+    // M2: static initializer drop and the interface prefix fold (ADR 0029).
+    "StaticInitDropped",
 ];
 
 fn repository_root() -> PathBuf {

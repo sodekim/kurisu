@@ -16,8 +16,9 @@ use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, Me
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::ir::walk::find_class_mut;
 use crate::model::{
-    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
-    MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef, UnitPlan,
+    zero_value, AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, Instr, InvokeKind,
+    MethodDecision, MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan,
+    TypeRef, UnitPlan,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -47,7 +48,7 @@ pub(crate) fn prepare(
     let mut rejected = BTreeMap::new();
     let mut input = prepare_root(class, nest, synth, bodies, false, &mut diags)?;
     let mut refused = normalize_enum_values(class, bodies, false, &mut input)?;
-    refused.extend(close_references(class, &mut input)?);
+    refused.extend(close_references(class, &mut input, &mut diags)?);
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -87,6 +88,7 @@ pub(crate) fn prepare(
 pub(crate) fn close_references(
     class: &ClassFile,
     decl: &mut ClassDecl,
+    diags: &mut Vec<DiagError>,
 ) -> Result<Vec<(usize, DiagError)>, DiagError> {
     // A reference is only dangling when the *classfile* declares the member
     // and the plan dropped it: an inherited member is spelled with the
@@ -133,14 +135,22 @@ pub(crate) fn close_references(
             (&declared_fields, &declared_methods),
             (&fields, &methods),
         ) {
-            return Err(DiagError::new(
-                Stage::Emit,
-                DiagCode::EmitFailed,
-                format!(
-                    "the static initializer of {} references {what}, which the plan does not declare",
-                    class.this_class.source_name()
-                ),
-            ));
+            // ADR 0029 §3: a static initializer that cannot be printed is
+            // dropped, never made a class-level failure. The fields it wrote
+            // are defaulted so the declaration stays legal.
+            decl.static_init = None;
+            let defaulted = default_blank_static_finals(&mut decl.fields);
+            diags.push(
+                DiagError::new(
+                    Stage::Prepare,
+                    DiagCode::StaticInitDropped,
+                    format!(
+                        "the static initializer of {} references {what}, which the plan does not declare; dropped the block and default-initialized {defaulted} blank final field(s)",
+                        class.this_class.source_name()
+                    ),
+                )
+                .for_class(class.this_class.clone()),
+            );
         }
     }
     let mut rejected = Vec::new();
@@ -331,7 +341,7 @@ pub(crate) fn prepare_unit(
     let promoted = plan.is_promoted_enum(&class.this_class);
     let mut root = prepare_root(class, nest, synth, bodies, promoted, &mut diags)?;
     let mut refused = normalize_enum_values(class, bodies, false, &mut root)?;
-    refused.extend(close_references(class, &mut root)?);
+    refused.extend(close_references(class, &mut root, &mut diags)?);
     if !refused.is_empty() {
         rejected.insert(class.this_class.clone(), refused);
     }
@@ -352,7 +362,7 @@ pub(crate) fn prepare_unit(
             ));
         }
         check_class_signature(member.class, synth)?;
-        let static_writes = collect_static_writes(member.class, member.bodies);
+        let static_writes = collect_static_writes(member.class);
         let promoted = plan.is_promoted_enum(&member.class.this_class);
         let enum_mode = enum_mode(member.class, member.bodies, promoted);
         let referenced = collect_field_references(member.class, member.bodies);
@@ -368,7 +378,7 @@ pub(crate) fn prepare_unit(
         )?;
         apply_stubs_to(&mut decl, member.stubs);
         let mut refused = normalize_enum_values(member.class, member.bodies, promoted, &mut decl)?;
-        refused.extend(close_references(member.class, &mut decl)?);
+        refused.extend(close_references(member.class, &mut decl, &mut diags)?);
         if !refused.is_empty() {
             rejected.insert(member.class.this_class.clone(), refused);
         }
@@ -413,7 +423,7 @@ pub(crate) fn prepare_local_decl(
     stubs: &[Option<DiagCode>],
 ) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     let mut diags = Vec::new();
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let enum_mode = enum_mode(class, bodies, false);
     let referenced = collect_field_references(class, bodies);
     let mut decl = prepare_input_class(
@@ -428,7 +438,7 @@ pub(crate) fn prepare_local_decl(
     )?;
     apply_stubs_to(&mut decl, stubs);
     let mut rejected = normalize_enum_values(class, bodies, false, &mut decl)?;
-    rejected.extend(close_references(class, &mut decl)?);
+    rejected.extend(close_references(class, &mut decl, &mut diags)?);
     // javac's constructor Signature omits the synthetic capture parameters;
     // leaving it in would make the printed header disagree with the
     // descriptor, so local/anonymous constructors fall back to the descriptor.
@@ -477,7 +487,7 @@ fn prepare_root(
         ));
     }
     check_class_signature(class, synth)?;
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let enum_mode = enum_mode(class, bodies, promoted);
     let referenced = collect_field_references(class, bodies);
     prepare_input_class(
@@ -629,6 +639,17 @@ fn prepare_input_class_inner(
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
     let outer_name = nest.outer_level().map(|level| format!("this${level}"));
+    // ADR 0029 §3: a `<clinit>` the pipeline could not lift has no method-level
+    // placeholder, and dropping it silently would change class initialization.
+    // The printable, compilable answer is to drop the block and give every
+    // blank `static final` the JVM default. The decision is made before the
+    // field loop because the field initializers depend on it.
+    let drop_block = enum_mode != EnumMode::Simple
+        && class.methods.iter().enumerate().any(|(index, method)| {
+            &*method.name == "<clinit>"
+                && method.code.is_some()
+                && bodies.get(index).and_then(Option::as_ref).is_none()
+        });
     let mut fields = Vec::new();
     for field in &class.fields {
         // A simple enum regenerates the whole `$VALUES`; a promoted one gets
@@ -651,8 +672,22 @@ fn prepare_input_class_inner(
         }
         fields.push(FieldDecl {
             info: field.clone(),
-            init: static_init_expr(field, class, static_writes, diags)?,
+            init: static_init_expr(field, class, static_writes, drop_block, diags)?,
         });
+    }
+    if drop_block {
+        let defaulted = default_blank_static_finals(&mut fields);
+        diags.push(
+            DiagError::new(
+                Stage::Prepare,
+                DiagCode::StaticInitDropped,
+                format!(
+                    "the static initializer of {} could not be decompiled; dropped the block and default-initialized {defaulted} blank final field(s)",
+                    class.this_class.source_name()
+                ),
+            )
+            .for_class(class.this_class.clone()),
+        );
     }
 
     let mut methods = Vec::new();
@@ -666,16 +701,9 @@ fn prepare_input_class_inner(
             }
             if let Some(body) = bodies.get(index).and_then(Option::as_ref) {
                 static_init = Some(body.clone());
-            } else if method.code.is_some() {
-                // Dropping `<clinit>` would silently change class
-                // initialization; there is no method-level placeholder form
-                // for a static initializer.
-                return Err(DiagError::new(
-                    Stage::Emit,
-                    DiagCode::EmitFailed,
-                    "static initializer could not be decompiled",
-                ));
             }
+            // A missing body was already turned into a dropped block above; a
+            // static initializer never fails the class (ADR 0029 §3).
             continue;
         }
         if enum_mode != EnumMode::NotEnum && is_generated_enum_method(method, class) {
@@ -1832,7 +1860,7 @@ pub(crate) fn prepare_enum_body_decl(
         ));
     }
     let mut diags = Vec::new();
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let referenced = collect_field_references(class, bodies);
     let mut decl = prepare_input_class(
         class,
@@ -1850,7 +1878,7 @@ pub(crate) fn prepare_enum_body_decl(
     decl.super_ = None;
     decl.interfaces.clear();
     apply_stubs_to(&mut decl, stubs);
-    let rejected = close_references(class, &mut decl)?;
+    let rejected = close_references(class, &mut decl, &mut diags)?;
     Ok((decl, rejected))
 }
 
@@ -2204,6 +2232,7 @@ fn static_init_expr(
     field: &FieldInfo,
     class: &ClassFile,
     writes: &BTreeSet<(String, String)>,
+    drop_block: bool,
     diags: &mut Vec<DiagError>,
 ) -> Result<Option<FieldInit>, DiagError> {
     if !field.flags.contains(AccessFlags::STATIC) {
@@ -2213,7 +2242,9 @@ fn static_init_expr(
     }
     let written = writes.contains(&field_key(class, &field.name, &field.desc));
     if let Some(constant) = &field.constant {
-        if written {
+        // A dropped block keeps the `ConstantValue`: the store it would have
+        // diverged from is gone, so nothing is left to diverge from.
+        if written && !drop_block {
             // Hand-written class files only: javac never emits both.
             diags.push(DiagError::new(
                 Stage::Emit,
@@ -2243,6 +2274,12 @@ fn static_init_expr(
             types: Arc::new(types),
         }));
     }
+    if drop_block {
+        // The drop pass defaults every blank final once the field table exists
+        // (`default_blank_static_finals`), so nothing is written and no
+        // per-field diagnostic is raised here: one root cause, one code.
+        return Ok(None);
+    }
     if field.flags.contains(AccessFlags::FINAL) && !written {
         // A static final with neither ConstantValue nor a <clinit> store is
         // not legal source on its own; the JVM default keeps it compilable.
@@ -2254,15 +2291,38 @@ fn static_init_expr(
                 field.name
             ),
         ));
-        let mut types = TypeTable::default();
-        let ty = types.add_resolved(field.desc.clone());
-        let expr = Expr::new(ExprKind::Const(zero_value(&field.desc)), ty, 0);
-        return Ok(Some(FieldInit {
-            expr,
-            types: Arc::new(types),
-        }));
+        return Ok(Some(zero_init(&field.desc)));
     }
     Ok(None)
+}
+
+/// A declaration initializer holding the JVM default of `desc`.
+fn zero_init(desc: &TypeRef) -> FieldInit {
+    let mut types = TypeTable::default();
+    let ty = types.add_resolved(desc.clone());
+    FieldInit {
+        expr: Expr::new(ExprKind::Const(zero_value(desc)), ty, 0),
+        types: Arc::new(types),
+    }
+}
+
+/// ADR 0029 §3: give every blank `static final` the JVM default. Used after a
+/// static initializer is dropped, so no assignment point is left. Returns how
+/// many declarations changed (message only; the code is the contract).
+fn default_blank_static_finals(fields: &mut [FieldDecl]) -> usize {
+    let mut defaulted = 0;
+    for field in fields {
+        if field
+            .info
+            .flags
+            .contains(AccessFlags::STATIC | AccessFlags::FINAL)
+            && field.init.is_none()
+        {
+            field.init = Some(zero_init(&field.info.desc));
+            defaulted += 1;
+        }
+    }
+    defaulted
 }
 
 /// Class-file `ConstantValue` attributes store booleans as integers. Render
@@ -2276,20 +2336,6 @@ fn coerce_field_constant(desc: &TypeRef, constant: &Constant) -> Constant {
     }
 }
 
-fn zero_value(desc: &TypeRef) -> Constant {
-    match desc {
-        TypeRef::Primitive(Primitive::Boolean) => Constant::Boolean(false),
-        TypeRef::Primitive(Primitive::Char) => Constant::Char('\0'),
-        TypeRef::Primitive(Primitive::Long) => Constant::Long(0),
-        TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
-        TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
-        TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
-            Constant::Null
-        }
-    }
-}
-
 fn field_key(class: &ClassFile, name: &str, desc: &TypeRef) -> (String, String) {
     (
         format!("{}::{name}", class.this_class.as_str()),
@@ -2297,64 +2343,38 @@ fn field_key(class: &ClassFile, name: &str, desc: &TypeRef) -> (String, String) 
     )
 }
 
-/// Static field stores in `<clinit>`, keyed like `field_key`; nested
-/// statements (`if`, `switch`) are walked so a conditional store still blanks
-/// a `final` field's declaration initializer.
-fn collect_static_writes(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet<(String, String)> {
+/// Static field stores in `<clinit>`, keyed like `field_key`.
+///
+/// The fact lives in the bytecode: every `putstatic` whose owner is this class
+/// marks its field as written, no matter how deep the store sits in a `try`, a
+/// loop, a `switch` or a conditional. An IR-B walker was a second, incomplete
+/// model of the same fact, and was blind exactly when the body was a placeholder
+/// — the case that must still keep a blank `final` blank (ADR 0029 §2).
+fn collect_static_writes(class: &ClassFile) -> BTreeSet<(String, String)> {
     let mut writes = BTreeSet::new();
-    for (index, method) in class.methods.iter().enumerate() {
+    for method in &class.methods {
         if &*method.name != "<clinit>" {
             continue;
         }
-        if let Some(body) = bodies.get(index).and_then(Option::as_ref) {
-            collect_static_writes_in(&body.root, class, &mut writes);
+        let Some(code) = &method.code else {
+            continue;
+        };
+        for instruction in &code.instrs {
+            let Instr::FieldPut {
+                owner,
+                name,
+                desc,
+                is_static: true,
+            } = &instruction.op
+            else {
+                continue;
+            };
+            if owner == &class.this_class {
+                writes.insert(field_key(class, name, desc));
+            }
         }
     }
     writes
-}
-
-fn collect_static_writes_in(
-    stmt: &Stmt,
-    class: &ClassFile,
-    writes: &mut BTreeSet<(String, String)>,
-) {
-    match stmt {
-        Stmt::Seq(stmts) => {
-            for stmt in stmts {
-                collect_static_writes_in(stmt, class, writes);
-            }
-        }
-        Stmt::Assign {
-            target:
-                LValue::Field {
-                    target: None,
-                    owner,
-                    name,
-                    desc,
-                    is_static: true,
-                },
-            ..
-        } if owner == &class.this_class => {
-            writes.insert(field_key(class, name, desc));
-        }
-        Stmt::If { then_, else_, .. } => {
-            collect_static_writes_in(then_, class, writes);
-            if let Some(else_) = else_ {
-                collect_static_writes_in(else_, class, writes);
-            }
-        }
-        Stmt::Switch { cases, default, .. } => {
-            for case in cases {
-                for stmt in &case.body {
-                    collect_static_writes_in(stmt, class, writes);
-                }
-            }
-            if let Some(default) = default {
-                collect_static_writes_in(default, class, writes);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// A kept accessor constructor's body: it delegates to the real constructor,
@@ -2537,7 +2557,8 @@ mod tests {
     use crate::ir::table::{TypeTable, VarInfo, VarTable};
     use crate::ir::unit::FieldInit;
     use crate::model::{
-        ClassRef, Constant, FieldInfo, MethodDescriptor, NestPlan, SignatureRef, TypeRef,
+        ClassRef, CodeView, Constant, FieldInfo, Instruction, MethodDescriptor, NestPlan,
+        SignatureRef, TypeRef,
     };
 
     fn int_field(flags: AccessFlags, name: &str, constant: Option<Constant>) -> Arc<FieldInfo> {
@@ -2592,6 +2613,79 @@ mod tests {
                         is_static: true,
                     },
                     value: Expr::new(ExprKind::Const(Constant::Int(value)), int, 0),
+                },
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        }
+    }
+
+    /// A `<clinit>` whose bytecode carries one `putstatic` per `(name, desc)`.
+    /// The write test is an address test on the classfile, so the unit tests
+    /// must express the store the way javac does (ADR 0029 §2).
+    fn clinit_with_writes(writes: &[(&str, TypeRef)]) -> Arc<MethodInfo> {
+        clinit_with_writes_to("demo/T", writes)
+    }
+
+    fn clinit_with_writes_to(owner: &str, writes: &[(&str, TypeRef)]) -> Arc<MethodInfo> {
+        let instrs = writes
+            .iter()
+            .enumerate()
+            .map(|(index, (name, desc))| Instruction {
+                pc: u32::try_from(index).expect("test pc"),
+                len: 3,
+                op: Instr::FieldPut {
+                    owner: ClassRef::new(owner),
+                    name: Arc::from(*name),
+                    desc: desc.clone(),
+                    is_static: true,
+                },
+            })
+            .collect();
+        Arc::new(MethodInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from("<clinit>"),
+            desc: MethodDescriptor::parse("()V").expect("test descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: Some(CodeView {
+                max_stack: 1,
+                max_locals: 0,
+                code_len: 3,
+                instrs,
+                handlers: Vec::new(),
+                lvt: Vec::new(),
+                lvtt: Vec::new(),
+                frames: Vec::new(),
+            }),
+        })
+    }
+
+    /// The same store as [`putstatic_body`], but nested in a `try`: the IR-B
+    /// walker that `prepare` used to run never entered `Stmt::Try`, so a field
+    /// written here looked unwritten (ADR 0029 §2).
+    fn try_putstatic_body(name: &str, value: i32) -> Body {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let assign = Stmt::Assign {
+            op: None,
+            target: LValue::Field {
+                target: None,
+                owner: ClassRef::new("demo/T"),
+                name: Arc::from(name),
+                desc: TypeRef::int(),
+                is_static: true,
+            },
+            value: Expr::new(ExprKind::Const(Constant::Int(value)), int, 0),
+        };
+        Body {
+            root: Stmt::Seq(vec![
+                Stmt::Try {
+                    resources: Vec::new(),
+                    body: Box::new(assign),
+                    catches: Vec::new(),
+                    finally_: Some(Box::new(Stmt::Empty)),
                 },
                 Stmt::Return(None),
             ]),
@@ -2851,11 +2945,12 @@ mod tests {
         assert_eq!(error.code, DiagCode::CtorUnrepresentable);
     }
 
-    /// B4: the reference closure also walks the lifted `<clinit>`. A static
-    /// initializer has no placeholder form, so a dangling reference there is a
-    /// class-level `EmitFailed` and the class gets no output at all.
+    /// B4 + ADR 0029 §3: the reference closure also walks the lifted
+    /// `<clinit>`. A dangling reference there can no longer fail the class:
+    /// the block is dropped, the blank finals get the JVM default and one
+    /// degraded diagnostic names the reason.
     #[test]
-    fn a_static_initializer_referencing_a_dropped_accessor_fails_the_class() {
+    fn a_static_initializer_referencing_a_dropped_accessor_is_dropped() {
         let class = sample_class(
             Vec::new(),
             vec![
@@ -2885,15 +2980,79 @@ mod tests {
             vars: VarTable::default(),
         };
         let bodies = vec![Some(static_init), None];
-        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies) {
-            Ok(_) => panic!("a dangling static initializer cannot be written"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code, DiagCode::EmitFailed);
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("a dangling static initializer is degraded, not fatal")
+            .unit;
+        assert!(unit.root.static_init.is_none(), "the block is dropped");
+        let dropped: Vec<&DiagError> = unit
+            .diags
+            .iter()
+            .filter(|diag| diag.code == DiagCode::StaticInitDropped)
+            .collect();
+        assert_eq!(dropped.len(), 1, "one root cause, one diagnostic");
+        assert_eq!(dropped[0].stage, Stage::Prepare);
         assert!(
-            error.message.contains("static initializer"),
+            dropped[0].message.contains("static initializer"),
             "the message names the initializer: {}",
-            error.message
+            dropped[0].message
+        );
+    }
+
+    /// ADR 0029 §3: `<clinit>` with code but no printable body drops the block
+    /// instead of failing the class. Every blank `static final` gets the JVM
+    /// default on the declaration, a non-final static keeps no initializer, a
+    /// `ConstantValue` is left alone, and one `StaticInitDropped` explains it.
+    #[test]
+    fn a_placeholder_static_initializer_drops_the_block_not_the_class() {
+        let class = sample_class(
+            vec![
+                int_field(AccessFlags::STATIC | AccessFlags::FINAL, "COMPUTED", None),
+                int_field(AccessFlags::STATIC, "flow", None),
+                int_field(
+                    AccessFlags::STATIC | AccessFlags::FINAL,
+                    "MAX",
+                    Some(Constant::Int(7)),
+                ),
+            ],
+            vec![clinit_with_writes(&[
+                ("COMPUTED", TypeRef::int()),
+                ("MAX", TypeRef::int()),
+            ])],
+        );
+        let bodies = vec![None];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("a placeholder static initializer is degraded, not fatal")
+            .unit;
+        assert!(unit.root.static_init.is_none());
+        assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
+        assert!(unit.root.fields[1].init.is_none());
+        assert_eq!(constant_int(&unit.root.fields[2].init), Some(7));
+        let dropped: Vec<&DiagError> = unit
+            .diags
+            .iter()
+            .filter(|diag| diag.code == DiagCode::StaticInitDropped)
+            .collect();
+        assert_eq!(dropped.len(), 1, "one root cause, one diagnostic");
+        assert_eq!(dropped[0].stage, Stage::Prepare);
+        assert_eq!(dropped[0].owner(), Some(&class.this_class));
+        assert!(
+            dropped[0].message.contains("default-initialized 1"),
+            "the message counts the defaulted fields: {}",
+            dropped[0].message
+        );
+        assert!(
+            !unit
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "the drop replaces the per-field fallback diagnostics"
+        );
+        assert!(
+            !unit
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::SugarDiverged),
+            "a dropped block cannot diverge from a ConstantValue"
         );
     }
 
@@ -3053,7 +3212,9 @@ mod tests {
             )],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+        // The IR body still claims the store; only the classfile decides.
+        let bodies = vec![Some(putstatic_body("MISSING", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
             .expect("prepare")
             .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
@@ -3095,7 +3256,7 @@ mod tests {
                 "COMPUTED",
                 None,
             )],
-            vec![method("<clinit>", "()V", AccessFlags::STATIC)],
+            vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("COMPUTED", 3))];
         let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
@@ -3114,7 +3275,7 @@ mod tests {
                 "X",
                 Some(Constant::Int(7)),
             )],
-            vec![method("<clinit>", "()V", AccessFlags::STATIC)],
+            vec![clinit_with_writes(&[("X", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("X", 3))];
         let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
@@ -3126,5 +3287,55 @@ mod tests {
             .diags
             .iter()
             .any(|diag| diag.code == DiagCode::SugarDiverged));
+    }
+
+    /// ADR 0029 §2: the write test reads `<clinit>`'s bytecode, not the IR-B
+    /// body. A store the old walker could not see still keeps the declaration
+    /// blank and the assignment in `static {}`.
+    #[test]
+    fn a_store_inside_a_try_still_blanks_the_declaration() {
+        let class = sample_class(
+            vec![int_field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "COMPUTED",
+                None,
+            )],
+            vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
+        );
+        let bodies = vec![Some(try_putstatic_body("COMPUTED", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
+        assert!(unit.root.fields[0].init.is_none());
+        assert!(unit.root.static_init.is_some());
+        assert!(unit.diags.is_empty());
+    }
+
+    /// The address part of the predicate: a `putstatic` whose owner is another
+    /// class says nothing about this class's field, so the truly unwritten
+    /// blank final keeps its zero-value fallback and its diagnostic.
+    #[test]
+    fn a_store_to_another_class_does_not_blank_the_declaration() {
+        let class = sample_class(
+            vec![int_field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "MISSING",
+                None,
+            )],
+            vec![clinit_with_writes_to(
+                "demo/Other",
+                &[("MISSING", TypeRef::int())],
+            )],
+        );
+        // The IR body still claims the store; only the classfile decides.
+        let bodies = vec![Some(putstatic_body("MISSING", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
+        assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
+        assert!(unit
+            .diags
+            .iter()
+            .any(|diag| diag.code == DiagCode::Unrepresentable));
     }
 }

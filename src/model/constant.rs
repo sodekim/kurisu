@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::model::descriptor::{MethodDescriptor, TypeRef};
+use crate::model::descriptor::{MethodDescriptor, Primitive, TypeRef};
 use crate::model::MethodHandleRef;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,9 +264,75 @@ fn push_utf16_escape(out: &mut String, unit: u16, quote: char) {
     }
 }
 
+/// The JVM default value of a type, in its Java source spelling.
+///
+/// This is the one `TypeRef -> Constant` default mapping: `prepare` fills a
+/// blank static final that nothing writes, `inits` fills the one an interface
+/// static initializer cannot fold, and `render` fills the one a dropped static
+/// initializer leaves behind (ADR 0029 §5). A second copy is a bug.
+pub(crate) fn zero_value(desc: &TypeRef) -> Constant {
+    match desc {
+        TypeRef::Primitive(Primitive::Boolean) => Constant::Boolean(false),
+        TypeRef::Primitive(Primitive::Char) => Constant::Char('\0'),
+        TypeRef::Primitive(Primitive::Long) => Constant::Long(0),
+        TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
+        TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
+        TypeRef::Primitive(_) => Constant::Int(0),
+        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
+            Constant::Null
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_value_is_the_jvm_default_in_source_spelling() {
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Boolean)),
+            Constant::Boolean(false)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Byte)),
+            Constant::Int(0)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Char)),
+            Constant::Char('\0')
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Short)),
+            Constant::Int(0)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Int)),
+            Constant::Int(0)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Long)),
+            Constant::Long(0)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Float)),
+            Constant::Float(0.0)
+        );
+        assert_eq!(
+            zero_value(&TypeRef::Primitive(Primitive::Double)),
+            Constant::Double(0.0)
+        );
+        assert_eq!(zero_value(&TypeRef::object()), Constant::Null);
+        assert_eq!(
+            zero_value(&TypeRef::Array(Box::new(TypeRef::int()), 1)),
+            Constant::Null
+        );
+        assert_eq!(zero_value(&TypeRef::Unknown), Constant::Null);
+        assert_eq!(
+            zero_value(&TypeRef::Intersection(vec![TypeRef::object()])),
+            Constant::Null
+        );
+    }
 
     #[test]
     fn formats_literals() {

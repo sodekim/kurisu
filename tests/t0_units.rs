@@ -51,6 +51,7 @@ const MATRIX: &[&str] = &[
     "ExtraEntries",
     "InnerSuper",
     "CompareWide",
+    "StaticInitDropped",
     // Negative / abnormal (exit 2/3/6/7).
     "NoSuchPath",
     "EmptyUnit",
