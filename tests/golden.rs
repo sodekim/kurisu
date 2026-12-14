@@ -198,6 +198,12 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.TryResourcesFinally",
     },
     Fixture {
+        name: "TryResourcesMulti",
+        dir: "TryResourcesMulti",
+        source: "TryResourcesMulti",
+        main: "demo.TryResourcesMulti",
+    },
+    Fixture {
         name: "SyncBlock",
         dir: "SyncBlock",
         source: "SyncBlock",

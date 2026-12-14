@@ -461,6 +461,20 @@ stdout = "java/BlankStaticFinal/expected.txt"
 exit = 0
 code = ""
 
+# P26 (ADR 0030 §4): javac emits one nested try per resource. Adjacent
+# `Try{resources}` layers merge into one `try (a; b)` header at a fixpoint;
+# half-folding the inner layer leaves the trailing close code reading a local
+# outside its scope (the 19 javac errors). The second method is a plain
+# try/finally with no resources and must remain desugared.
+[[case]]
+name = "TryResourcesMulti"
+kind = "semantic"
+src = "java/TryResourcesMulti/TryResourcesMulti.java"
+main = "demo.TryResourcesMulti"
+stdout = "java/TryResourcesMulti/expected.txt"
+exit = 0
+code = ""
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # v0.2 跨 classfile 单元用例（ADR 0027）

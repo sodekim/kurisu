@@ -1,0 +1,29 @@
+body two (byte[], byte[]) -> int access=static
+  seq
+    seq
+      decl x6.0 : int
+      try
+        resource x2.0 : java.io.InputStream
+          cast java.io.InputStream  ty=java.io.InputStream  bci=5
+            invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=5
+              new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=0
+              local x0.0  ty=byte[]  bci=4
+        resource x4.0 : java.io.InputStream
+          cast java.io.InputStream  ty=java.io.InputStream  bci=16
+            invoke special java.io.ByteArrayInputStream.<init>(byte[]) -> void  ty=java.io.ByteArrayInputStream  bci=16
+              new java.io.ByteArrayInputStream  ty=java.io.ByteArrayInputStream  bci=11
+              local x1.0  ty=byte[]  bci=15
+        body
+          seq
+            decl x12.0 : int
+              invoke virtual java.io.InputStream.read() -> int  ty=int  bci=25
+                local x2.0  ty=java.io.InputStream  bci=24
+            assign x6.0
+              binop add  ty=int  bci=33
+                local x12.0  ty=int  bci=25
+                invoke virtual java.io.InputStream.read() -> int  ty=int  bci=30
+                  local x4.0  ty=java.io.InputStream  bci=28
+    decl x18.0 : int
+      local x6.0  ty=int  bci=101
+    return
+      local x18.0  ty=int  bci=101

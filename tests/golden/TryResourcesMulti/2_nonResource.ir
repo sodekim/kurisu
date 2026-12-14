@@ -1,0 +1,19 @@
+body nonResource (int) -> int access=static
+  seq
+    decl x1.0 : int
+      local x0.0  ty=int  bci=0
+    try
+      body
+        seq
+          assign x1.0
+            binop add  ty=int  bci=4
+              local x1.0  ty=int  bci=2
+              const 1  ty=int  bci=3
+          return
+            local x1.0  ty=int  bci=28
+      finally:
+        seq
+          expr
+            invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=23
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=18
+              const "f"  ty=java.lang.String  bci=21

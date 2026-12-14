@@ -1,0 +1,28 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x3.0 : byte[]
+      arrayinit byte[]  ty=byte[]  bci=1
+        const 3  ty=byte  bci=5
+    decl x1.0 : byte[]
+      local x3.0  ty=byte[]  bci=1
+    decl x4.0 : byte[]
+      arrayinit byte[]  ty=byte[]  bci=9
+        const 5  ty=byte  bci=13
+    decl x2.0 : byte[]
+      local x4.0  ty=byte[]  bci=9
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=16
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=24
+        local x5.0  ty=java.io.PrintStream  bci=16
+        invoke static demo.TryResourcesMulti.two(byte[], byte[]) -> int  ty=int  bci=21
+          local x1.0  ty=byte[]  bci=19
+          local x2.0  ty=byte[]  bci=20
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=27
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=35
+        local x6.0  ty=java.io.PrintStream  bci=27
+        invoke static demo.TryResourcesMulti.nonResource(int) -> int  ty=int  bci=32
+          const 41  ty=int  bci=30
+    return
