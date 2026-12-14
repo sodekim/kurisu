@@ -1,0 +1,5 @@
+body make () -> demo.SelfContainedInlinedAnon.Sink access=public
+  seq
+    return
+      invoke special demo.SelfContainedInlinedAnon.1Local.<init>() -> void  ty=demo.SelfContainedInlinedAnon.1Local  bci=4
+        new demo.SelfContainedInlinedAnon.1Local  ty=demo.SelfContainedInlinedAnon.1Local  bci=0

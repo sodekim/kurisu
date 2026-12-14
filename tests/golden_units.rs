@@ -68,6 +68,10 @@ const UNITS: &[&str] = &[
     // M3, family D: one `$` spelling rule for signatures, class literals, the
     // `NameTable` fallback and the declaration/file name (ADR 0033).
     "DollarNames",
+    // M3, family E: standalone self-containment and inline reachability (ADR 0035).
+    "SelfContainedLocal",
+    "SelfContainedInlinedAnon",
+    "SelfContainedStaticInit",
 ];
 
 fn repository_root() -> PathBuf {

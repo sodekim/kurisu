@@ -575,12 +575,12 @@ name = "CaptureUnused"
 unit = "units/CaptureUnused"
 main = "demo.CaptureUnusedProbe"
 stdout = "units/CaptureUnused/expected.txt"
-# The unused local class cannot fold its captures (CaptureDiverged) and has no
-# call site to inline into, so it is also written as a standalone class
-# (AnonymousShapeDiverged, ADR 0015 §9).
-diagnostics = ["warn[CaptureDiverged]", "warn[AnonymousShapeDiverged]"]
+# The multi-constructor class keeps its synthetic captures (CaptureDiverged),
+# and the unused local class inlines at the method start in snapshot form
+# (ADR 0035 §2; also CaptureDiverged).
+diagnostics = ["warn[CaptureDiverged]", "warn[CaptureDiverged]"]
 exit = 0
-summary = "candidates=3 files=3 failed=0 skipped=0 placeholders=0 degraded=2"
+summary = "candidates=3 files=2 failed=0 skipped=0 placeholders=0 degraded=2"
 
 [[unit]]
 name = "CpExternal"
@@ -781,20 +781,44 @@ name = "DollarNames"
 unit = "units/DollarNames"
 main = "demo.DollarNamesProbe"
 stdout = "units/DollarNames/expected.txt"
-outputs = [
-    "demo/A$B.java",
-    "demo/DollarNames$1Host.java",
-    "demo/DollarNames$1Unused.java",
-    "demo/DollarNames$1User.java",
-    "demo/DollarNames.java",
-]
-diagnostics = [
-    "warn[AnonymousShapeDiverged]",
-    "warn[AnonymousShapeDiverged]",
-    "warn[AnonymousShapeDiverged]",
-]
+outputs = ["demo/A$B.java", "demo/DollarNames.java"]
+diagnostics = []
 exit = 0
-summary = "candidates=9 files=5 failed=0 skipped=0 placeholders=0 degraded=3"
+summary = "candidates=9 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P33 (ADR 0035 §1/§2): a local class extending a host `private static` nested
+# type has its only use in the method body and must inline; the same fixture
+# pins capture masking (variable rename, field conflict snapshot).
+[[unit]]
+name = "SelfContainedLocal"
+unit = "units/SelfContainedLocal"
+main = "demo.SelfContainedLocalProbe"
+stdout = "units/SelfContainedLocal/expected.txt"
+diagnostics = ["warn[CaptureDiverged]"]
+exit = 0
+summary = "candidates=5 files=1 failed=0 skipped=0 placeholders=0 degraded=1"
+
+# P34 (ADR 0035 §3): the use point sits inside an already-inlined anonymous
+# class body (the ReduceOps shape) and the local class still inlines.
+[[unit]]
+name = "SelfContainedInlinedAnon"
+unit = "units/SelfContainedInlinedAnon"
+main = "demo.SelfContainedInlinedAnonProbe"
+stdout = "units/SelfContainedInlinedAnon/expected.txt"
+diagnostics = ["warn[CaptureDiverged]"]
+exit = 0
+summary = "candidates=7 files=1 failed=0 skipped=0 placeholders=0 degraded=1"
+
+# P35 (ADR 0035 §3): `static {}` is a statement slot; an anonymous class created
+# there and extending a `private` nested type inlines into the static block.
+[[unit]]
+name = "SelfContainedStaticInit"
+unit = "units/SelfContainedStaticInit"
+main = "demo.SelfContainedStaticInitProbe"
+stdout = "units/SelfContainedStaticInit/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=4 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "NoSuchPath"
@@ -991,3 +1015,38 @@ exit = 6
 summary = "candidates=8 files=2 failed=3 skipped=0 placeholders=0 degraded=0"
 outputs = ["demo/AnonInnerBaseAccessor.java", "demo/Other.java"]
 diagnostics = ["error[StandaloneIllegal]", "error[StandaloneIllegal]", "error[StandaloneIllegal]"]
+
+# N21 (ADR 0035 §2): the class is not self-contained and cannot inline; the
+# host still prints its name, so the whole output unit fails `StandaloneIllegal`
+# and no dangling reference is written.
+[[unit]]
+name = "StandaloneNotSelfContained"
+unit = "units/StandaloneNotSelfContained"
+exit = 6
+summary = "candidates=3 files=0 failed=3 skipped=0 placeholders=0 degraded=0"
+outputs = []
+diagnostics = ["error[StandaloneIllegal]"]
+
+# N22 (ADR 0035 §2): the host method is a placeholder (`--struct-limit=1` makes
+# its try/catch `StructDispatchUnsound`), so the anonymous class has no inline
+# slot; the anonymous class fails `StandaloneIllegal` while the host stays
+# written with its placeholder.
+[[unit]]
+name = "SelfContainedHostPlaceholder"
+unit = "units/SelfContainedHostPlaceholder"
+args = ["--struct-limit=1"]
+exit = 6
+summary = "candidates=4 files=1 failed=1 skipped=0 placeholders=1 degraded=0"
+outputs = ["demo/SelfContainedHostPlaceholder.java"]
+diagnostics = ["error[StandaloneIllegal]", "error[StructDispatchUnsound]", "warn[StructDepthExceeded]"]
+
+# N23 (ADR 0035 §2): the instance field anonymous class is copied into both
+# constructors (multiple use points) and extends a `private` nested type, so it
+# has no inline shape and no self-contained standalone form: `StandaloneIllegal`.
+[[unit]]
+name = "SelfContainedMultiUse"
+unit = "units/SelfContainedMultiUse"
+exit = 6
+summary = "candidates=4 files=0 failed=4 skipped=0 placeholders=0 degraded=0"
+outputs = []
+diagnostics = ["error[StandaloneIllegal]"]

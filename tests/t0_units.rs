@@ -57,6 +57,10 @@ const MATRIX: &[&str] = &[
     "OuterLevels",
     // M3, family D: the `$` source-spelling rule (ADR 0033).
     "DollarNames",
+    // M3, family E: standalone self-containment (ADR 0035).
+    "SelfContainedLocal",
+    "SelfContainedInlinedAnon",
+    "SelfContainedStaticInit",
     // Negative / abnormal (exit 2/3/6/7).
     "NoSuchPath",
     "EmptyUnit",
@@ -78,6 +82,9 @@ const MATRIX: &[&str] = &[
     "DirDump",
     "CpNoValue",
     "AnonInnerBaseAccessor",
+    "StandaloneNotSelfContained",
+    "SelfContainedHostPlaceholder",
+    "SelfContainedMultiUse",
 ];
 
 /// The summary keys, in the one order the contract fixes (ADR 0017 §3).

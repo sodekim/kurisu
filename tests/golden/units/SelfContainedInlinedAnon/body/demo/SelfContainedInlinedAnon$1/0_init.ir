@@ -1,0 +1,10 @@
+body <init> (demo.SelfContainedInlinedAnon, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.SelfContainedInlinedAnon.1.this$0 : demo.SelfContainedInlinedAnon
+      local x0.0  ty=demo.SelfContainedInlinedAnon.1  bci=0
+      local x1.0  ty=demo.SelfContainedInlinedAnon  bci=1
+    assign field virtual demo.SelfContainedInlinedAnon.1.val$this$0 : int
+      local x0.0  ty=demo.SelfContainedInlinedAnon.1  bci=5
+      local x2.0  ty=int  bci=6
+    return

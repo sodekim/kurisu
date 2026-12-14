@@ -1,0 +1,6 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.SelfContainedStaticInit.HOLDER : demo.SelfContainedStaticInit.Box
+      invoke special demo.SelfContainedStaticInit.1.<init>() -> void  ty=demo.SelfContainedStaticInit.1  bci=6
+        new demo.SelfContainedStaticInit.1  ty=demo.SelfContainedStaticInit.1  bci=2
+    return

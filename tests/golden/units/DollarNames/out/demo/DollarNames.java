@@ -42,10 +42,55 @@ public class DollarNames {
     }
 
     static String standaloneSelfReference() {
+        class Unused implements demo.DollarNames.Sink<String, Integer, Unused> {
+            Unused() {
+                super();
+                return;
+            }
+
+            public Integer size() {
+                return 5;
+            }
+        }
         return "standalone";
     }
 
     static String hostMember() {
+        class Host {
+            Host() {
+                super();
+                return;
+            }
+
+            Host.Inner make() {
+                return new Host.Inner();
+            }
+
+            class Inner {
+                Inner() {
+                    super();
+                    return;
+                }
+
+                String tag() {
+                    return "inner";
+                }
+            }
+        }
+        class User {
+            User() {
+                super();
+                return;
+            }
+
+            String use(Host host) {
+                return host.make().tag();
+            }
+
+            Host.Inner inner(Host host) {
+                return host.make();
+            }
+        }
         return "host";
     }
 

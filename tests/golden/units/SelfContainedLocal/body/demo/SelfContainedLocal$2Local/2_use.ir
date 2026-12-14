@@ -1,0 +1,9 @@
+body use () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=11
+        fieldget virtual demo.SelfContainedLocal.2Local.val$x : int  ty=int  bci=1
+          local x0.0  ty=demo.SelfContainedLocal.2Local  bci=0
+        fieldget virtual demo.SelfContainedLocal.base : int  ty=int  bci=8
+          fieldget virtual demo.SelfContainedLocal.2Local.this$0 : demo.SelfContainedLocal  ty=demo.SelfContainedLocal  bci=5
+            local x0.0  ty=demo.SelfContainedLocal.2Local  bci=4

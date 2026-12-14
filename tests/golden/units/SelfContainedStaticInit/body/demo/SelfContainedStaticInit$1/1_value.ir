@@ -1,0 +1,9 @@
+body value () -> int access=public
+  seq
+    return
+      binop add  ty=int  bci=12
+        const 5  ty=int  bci=0
+        invoke virtual demo.SelfContainedStaticInit.Secret.secret() -> int  ty=int  bci=9
+          invoke special demo.SelfContainedStaticInit.Secret.<init>(demo.SelfContainedStaticInit.1) -> void  ty=demo.SelfContainedStaticInit.Secret  bci=6
+            new demo.SelfContainedStaticInit.Secret  ty=demo.SelfContainedStaticInit.Secret  bci=1
+            const null  ty=java.lang.Object  bci=5

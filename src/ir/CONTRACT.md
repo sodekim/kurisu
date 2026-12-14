@@ -740,7 +740,7 @@ pub enum ExprKind { /* v0.1 */,
 ```
 
 - 局部类内联为宿主 body 的 `Stmt::LocalClass`（最低公共 block、首个引用前）；匿名类内联为 `ExprKind::NewAnon`，`class.initializer` 承载 `super(...)` 后的残余语句。
-- `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。
+- `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。`local_class` 的**捕获遮蔽**（ADR 0015 §5 #95）是 `names` 之后唯一允许写 `VarTable.name` 的地方：折叠前按名字查被内联 decl 子树的全部 `VarTable.name` + 自身字段名，变量冲突改名（后缀 ADR 0006 §4）、字段冲突走档 1 快照（局部类保留合成成员、匿名类插 `cap$<slot>` 局部），不改名时记 `CaptureDiverged`，不新增码、不升档 5。
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
 - `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。

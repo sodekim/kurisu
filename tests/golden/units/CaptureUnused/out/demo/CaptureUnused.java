@@ -15,6 +15,22 @@ public class CaptureUnused {
     }
 
     void unused(int q) {
+        class Unused {
+            final int val$q;
+
+            final CaptureUnused this$0;
+
+            Unused(CaptureUnused this$0, int p1) {
+                super();
+                this.this$0 = this$0;
+                this.val$q = p1;
+                return;
+            }
+
+            int value() {
+                return this.val$q + this.this$0.base;
+            }
+        }
         return;
     }
 
