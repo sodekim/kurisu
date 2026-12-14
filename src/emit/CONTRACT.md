@@ -302,7 +302,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
 | `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init` 全为 `VarDecl` 时合并成一条声明（类型只打一次，`T a = e0, b = e1, c`），不含 `VarDecl` 时打成表达式列表，混排或两种类型 → 方法级 `Unrepresentable`；`update` 只接受 `Assign`/`Expr`（`VarDecl` → 方法级 `Unrepresentable`）；空 `init` 打 `for (; cond; update)` |
 | `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
-| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名） |
+| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名），`SwitchKey::Str` 打带引号转义的字面量（`case "…":`，与 dump 同形） |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
 | `Labeled` | `label: { ... }` 或 `label: while (...) ...` |
 | `Break` / `Continue` | `break [label];` / `continue [label];` |
@@ -312,7 +312,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Synchronized` | `synchronized (lock) { ... }` |
 | `Empty` | 空语句，不输出 |
 
-`Stmt::Switch` 的 key 是 `i32`；Java 8 的 String switch 由 [#8](https://github.com/sodekim/kurisu/issues/8) 的糖降级为 `equals` 的 `if/else` 链，不进入 `Switch`。
+String switch 由 `string_switch` 还原成 `SwitchKey::Str`（`case "…":`，ADR 0030 §2）；emit 只按 `SwitchKey::source_text()` 打印，不在 render 里把 int key 换成字符串。
 
 ### 5.6 表达式
 

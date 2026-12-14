@@ -111,8 +111,9 @@ pub(crate) enum Stmt {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SwitchCase {
     /// Keys sharing one case body; unique. `Int` groups stay ascending, an
-    /// `EnumConst` group keeps the original key order, and one switch uses one
-    /// key kind only (ADR 0022 §11). Empty for a `default:`-only group.
+    /// `EnumConst` group keeps the original key order, a `Str` group keeps the
+    /// source order (`equals`-chain order), and one switch uses one key kind
+    /// only (ADR 0022 §11, ADR 0030 §2). Empty for a `default:`-only group.
     pub keys: Vec<SwitchKey>,
     pub body: Vec<Stmt>,
     /// `false` makes `emit` append `break;` when the body can complete
@@ -132,24 +133,28 @@ pub(crate) enum SwitchKey {
     /// An enum constant restored by `enum_switch` (ADR 0022 §5): `case RED:`.
     /// The name is the constant's simple name, which is all JLS allows.
     EnumConst(Arc<str>),
+    /// A string literal restored by `string_switch` (ADR 0030 §2):
+    /// `case "…":`. The payload is the unquoted value.
+    Str(Arc<str>),
 }
 
 impl SwitchKey {
-    /// The `case` label text: a decimal literal, or the constant's simple name
-    /// (JLS only allows the simple name, never a qualified one). `dump` prints
-    /// the same text, so the v0.1 dump goldens stay byte-identical while an
-    /// enum group is still told apart by its name.
+    /// The `case` label text: a decimal literal, the constant's simple name
+    /// (JLS only allows the simple name, never a qualified one), or a quoted
+    /// string literal with the same escaping as `Constant::String`. `dump`
+    /// prints the same text.
     pub(crate) fn source_text(&self) -> String {
         match self {
             SwitchKey::Int(key) => key.to_string(),
             SwitchKey::EnumConst(name) => name.to_string(),
+            SwitchKey::Str(value) => crate::model::constant::quote_string(value),
         }
     }
 
     #[allow(dead_code)]
     pub(crate) fn as_enum_const(&self) -> Option<&Arc<str>> {
         match self {
-            SwitchKey::Int(_) => None,
+            SwitchKey::Int(_) | SwitchKey::Str(_) => None,
             SwitchKey::EnumConst(name) => Some(name),
         }
     }
@@ -293,5 +298,19 @@ pub(crate) enum ExprKind {
 impl Expr {
     pub(crate) fn new(kind: ExprKind, ty: TypeVarId, bci: u32) -> Self {
         Self { kind, ty, bci }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SwitchKey;
+
+    #[test]
+    fn string_keys_use_the_source_literal_and_escapes() {
+        let key = SwitchKey::Str(std::sync::Arc::from("a\n\"b\\c"));
+        assert_eq!(key.source_text(), "\"a\\n\\\"b\\\\c\"");
+        assert_eq!(key.as_enum_const(), None);
+        let unicode = SwitchKey::Str(std::sync::Arc::from("a\u{e9}"));
+        assert_eq!(unicode.source_text(), "\"a\\u00e9\"");
     }
 }
