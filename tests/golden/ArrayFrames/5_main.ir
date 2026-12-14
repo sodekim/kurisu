@@ -1,0 +1,125 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x12.0 : int
+    decl x15.0 : int
+    decl x18.0 : int
+    decl x8.0 : int[]
+      arrayinit int[]  ty=int[]  bci=1
+        const 1  ty=int  bci=5
+        const 2  ty=int  bci=9
+        const 3  ty=int  bci=13
+    decl x1.0 : int[]
+      local x8.0  ty=int[]  bci=1
+    decl x9.0 : java.lang.String[]
+      arrayinit java.lang.String[]  ty=java.lang.String[]  bci=17
+        const "a"  ty=java.lang.String  bci=22
+        const "b"  ty=java.lang.String  bci=27
+    decl x2.0 : java.lang.String[]
+      local x9.0  ty=java.lang.String[]  bci=17
+    decl x3.0 : int[]
+      invoke static demo.ArrayFrames.nullOrParam(boolean, int[]) -> int[]  ty=int[]  bci=33
+        const true  ty=boolean  bci=31
+        local x1.0  ty=int[]  bci=32
+    decl x4.0 : int[]
+      invoke static demo.ArrayFrames.nullOrParam(boolean, int[]) -> int[]  ty=int[]  bci=39
+        const false  ty=boolean  bci=37
+        local x1.0  ty=int[]  bci=38
+    decl x10.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=44
+    decl x11.0 : java.lang.StringBuilder
+      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=51
+        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=47
+    assign x12.0
+      ternary  ty=int  bci=55
+        binop ne  ty=boolean  bci=55
+          local x3.0  ty=int[]  bci=54
+          const null  ty=java.lang.Object  bci=55
+        length  ty=int  bci=63
+          local x3.0  ty=int[]  bci=62
+        const -1  ty=int  bci=58
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=81
+        local x10.0  ty=java.io.PrintStream  bci=44
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=78
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=75
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=69
+              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=64
+                local x11.0  ty=java.lang.StringBuilder  bci=51
+                local x12.0  ty=int  bci=64
+              const " "  ty=java.lang.String  bci=67
+            length  ty=int  bci=74
+              local x4.0  ty=int[]  bci=72
+    decl x5.0 : java.lang.String[]
+      invoke static demo.ArrayFrames.stringOrParam(boolean, java.lang.String[]) -> java.lang.String[]  ty=java.lang.String[]  bci=86
+        const true  ty=boolean  bci=84
+        local x2.0  ty=java.lang.String[]  bci=85
+    decl x6.0 : java.lang.String[]
+      invoke static demo.ArrayFrames.stringOrParam(boolean, java.lang.String[]) -> java.lang.String[]  ty=java.lang.String[]  bci=93
+        const false  ty=boolean  bci=91
+        local x2.0  ty=java.lang.String[]  bci=92
+    decl x13.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=98
+    decl x14.0 : java.lang.StringBuilder
+      invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=105
+        new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=101
+    assign x15.0
+      ternary  ty=int  bci=110
+        binop ne  ty=boolean  bci=110
+          local x5.0  ty=java.lang.String[]  bci=108
+          const null  ty=java.lang.Object  bci=110
+        length  ty=int  bci=119
+          local x5.0  ty=java.lang.String[]  bci=117
+        const -1  ty=int  bci=113
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=137
+        local x13.0  ty=java.io.PrintStream  bci=98
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=134
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=131
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=125
+              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=120
+                local x14.0  ty=java.lang.StringBuilder  bci=105
+                local x15.0  ty=int  bci=120
+              const " "  ty=java.lang.String  bci=123
+            length  ty=int  bci=130
+              local x6.0  ty=java.lang.String[]  bci=128
+    decl x7.0 : java.lang.String[][]
+      invoke static demo.ArrayFrames.grid(int) -> java.lang.String[][]  ty=java.lang.String[][]  bci=141
+        const 2  ty=int  bci=140
+    decl x16.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=146
+    decl x17.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=166
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=161
+          invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=153
+            new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=149
+          length  ty=int  bci=160
+            arrayload  ty=java.lang.String[]  bci=159
+              local x7.0  ty=java.lang.String[][]  bci=156
+              const 1  ty=int  bci=158
+        const " "  ty=java.lang.String  bci=164
+    assign x18.0
+      ternary  ty=int  bci=175
+        binop ne  ty=boolean  bci=175
+          arrayload  ty=java.lang.String  bci=174
+            arrayload  ty=java.lang.String[]  bci=172
+              local x7.0  ty=java.lang.String[][]  bci=169
+              const 0  ty=int  bci=171
+            const 0  ty=int  bci=173
+          const null  ty=java.lang.Object  bci=175
+        const 0  ty=int  bci=182
+        const -1  ty=int  bci=178
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=189
+        local x16.0  ty=java.io.PrintStream  bci=146
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=186
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=183
+            local x17.0  ty=java.lang.StringBuilder  bci=166
+            local x18.0  ty=int  bci=183
+    decl x19.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=192
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=199
+        local x19.0  ty=java.io.PrintStream  bci=192
+        invoke static demo.ArrayFrames.castElement(java.lang.Object) -> int  ty=int  bci=196
+          local x1.0  ty=int[]  bci=195
+    return

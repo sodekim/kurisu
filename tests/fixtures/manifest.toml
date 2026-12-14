@@ -593,6 +593,7 @@ name = "LocalInLambda"
 unit = "units/LocalInLambda"
 main = "demo.LocalInLambdaProbe"
 stdout = "units/LocalInLambda/expected.txt"
+identity = "units/LocalInLambda/expected-identity.txt"
 diagnostics = ["warn[LocalClassInLambda]"]
 exit = 0
 summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=0 degraded=1"
@@ -635,6 +636,7 @@ unit = "units/JarTreeFull"
 via = "jar"
 main = "demo.JarTreeFullProbe"
 stdout = "units/JarTreeFull/expected.txt"
+identity = "units/JarTreeFull/expected-identity.txt"
 # The lambda-body local class is a standalone fallback (LocalClassInLambda);
 # it and the inlined anonymous class reach the host's private field through
 # kept `$access$` helpers (AccessorKept, ADR 0022 §4).

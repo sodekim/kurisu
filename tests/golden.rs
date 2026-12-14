@@ -210,6 +210,30 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.AssertStatement",
     },
     Fixture {
+        name: "ForInitHeader",
+        dir: "ForInitHeader",
+        source: "ForInitHeader",
+        main: "demo.ForInitHeader",
+    },
+    Fixture {
+        name: "ArrayFrames",
+        dir: "ArrayFrames",
+        source: "ArrayFrames",
+        main: "demo.ArrayFrames",
+    },
+    Fixture {
+        name: "NewArrayOperand",
+        dir: "NewArrayOperand",
+        source: "NewArrayOperand",
+        main: "demo.NewArrayOperand",
+    },
+    Fixture {
+        name: "BlankStaticFinal",
+        dir: "BlankStaticFinal",
+        source: "BlankStaticFinal",
+        main: "demo.BlankStaticFinal",
+    },
+    Fixture {
         name: "SyncBlock",
         dir: "SyncBlock",
         source: "SyncBlock",
@@ -427,6 +451,16 @@ fn dumped_methods(
         .collect()
 }
 
+/// P23 (ADR 0031): an array descriptor in a frame only reaches the output
+/// without a `LocalVariableTable`, matching the T0 `debug = false` case.
+fn debug_flag(fixture: &Fixture) -> &'static str {
+    if fixture.name == "ArrayFrames" {
+        "-g:none"
+    } else {
+        "-g"
+    }
+}
+
 fn compile_fixture(javac: &Path, root: &Path, work: &Path, fixture: &Fixture) -> Vec<u8> {
     let source_path = root
         .join("tests/fixtures/java")
@@ -441,7 +475,13 @@ fn compile_fixture(javac: &Path, root: &Path, work: &Path, fixture: &Fixture) ->
         )
     });
     let output = Command::new(javac)
-        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            debug_flag(fixture),
+            "-d",
+        ])
         .arg(&classes)
         .arg(&source_path)
         .output()

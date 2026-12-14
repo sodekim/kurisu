@@ -1,0 +1,7 @@
+body read () -> int access=static
+  seq
+    return
+      arrayload  ty=int  bci=4
+        newarray int[]  ty=int[]  bci=1
+          const 3  ty=int  bci=0
+        const 0  ty=int  bci=3

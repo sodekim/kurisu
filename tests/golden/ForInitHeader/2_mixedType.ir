@@ -1,0 +1,25 @@
+body mixedType (int) -> int access=static
+  seq
+    decl x1.0 : long
+      const 0L  ty=long  bci=0
+    decl x3.0 : int
+      const 0  ty=int  bci=2
+    for
+      init
+        decl x4.0 : long
+          const 2L  ty=long  bci=4
+      cond
+        unop not  ty=boolean  bci=11
+          binop ge  ty=boolean  bci=11
+            local x3.0  ty=int  bci=9
+            local x0.0  ty=int  bci=10
+      step
+        assign x3.0 op=add
+          const 1  ty=int  bci=19
+      body
+        seq
+          assign x1.0 op=add
+            local x4.0  ty=long  bci=15
+    return
+      cast int  ty=int  bci=26
+        local x1.0  ty=long  bci=25
