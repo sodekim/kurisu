@@ -744,6 +744,12 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
         } => lvalue_uses(target, local) || expr_reads(value, local),
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_reads(expr, local),
+        Stmt::Assert { cond, detail } => {
+            expr_reads(cond, local)
+                || detail
+                    .as_ref()
+                    .is_some_and(|detail| expr_reads(detail, local))
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_reads(expr, local),
         Stmt::Synchronized { lock, body } => expr_reads(lock, local) || reads_local(body, local),
         Stmt::If { cond, then_, else_ } => {

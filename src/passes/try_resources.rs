@@ -566,6 +566,12 @@ fn for_each_local_use(
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             for_each_expr_use(expr, on_read)
         }
+        Stmt::Assert { cond, detail } => {
+            for_each_expr_use(cond, on_read);
+            if let Some(detail) = detail {
+                for_each_expr_use(detail, on_read);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => for_each_expr_use(expr, on_read),
         Stmt::Synchronized { lock, body } => {
             for_each_expr_use(lock, on_read);
@@ -1222,6 +1228,12 @@ fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             rename_local_expr(expr, from, to)
+        }
+        Stmt::Assert { cond, detail } => {
+            rename_local_expr(cond, from, to);
+            if let Some(detail) = detail {
+                rename_local_expr(detail, from, to);
+            }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_local_expr(expr, from, to),
         Stmt::Synchronized { lock, body } => {
@@ -1949,6 +1961,12 @@ fn walk_calls(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             walk_expr_calls(expr, visit)
+        }
+        Stmt::Assert { cond, detail } => {
+            walk_expr_calls(cond, visit);
+            if let Some(detail) = detail {
+                walk_expr_calls(detail, visit);
+            }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr_calls(expr, visit),
         Stmt::Synchronized { lock, body } => {

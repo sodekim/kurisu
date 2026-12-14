@@ -21,6 +21,7 @@ convert ────► ir + diag
 hierarchy ──► classpool + model   # TypeHierarchy 门面：消费 walker，被 types 调用
 types ──────► ir + hierarchy + model + diag   # 只经门面，不直接依赖 classpool
 passes ─────► ir + analysis + types + model + diag
+assert_sugar ► ir + model   # 类级步骤（全 pass 后、prepare 前），不进 PassId
 enum_body ──► ir + model + diag   # 单元级 pass，不进 PassId
 local_class ► ir + model + diag   # 单元级 pass，不进 PassId
 inits ──────► ir + model + diag
@@ -44,6 +45,7 @@ main ───────► 全部
 - `hierarchy`：`TypeHierarchy` 门面（`is_subtype`/`common_supertype`/`printable`）；消费 `classpool::walk::HierarchyWalker` 与 `model` 的类元数据，按输出单元缓存祖先集合，被 `types` 调用；不反向依赖 `types`/`passes`/`emit`。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`；继承判定只经 `hierarchy` 门面，不直接摸池。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件，按方法跑。
+- `assert_sugar`：类级 `assert` 还原步骤（ADR 0030 §3），在 `decompile_methods` 内、全部方法的 pass 链之后、`prepare` 与 `--dump=body` 投影之前跑一次；不属于 `PassId`，不进 `--dump-after`。
 - `enum_body`：单元级 pass（`prepare` 之后、`local_class` 之前），把枚举常量体提升进宿主的 `enum_constants`；不进 `PassId`，不进 `--dump-after`。
 - `local_class`：单元级 pass（`enum_body` 之后、`inits` 之前），把局部/匿名类内联或回退成独立类；不进 `PassId`，不进 `--dump-after`。
 - `inits`：class-level IR-B 折叠，`emit::prepare` 之后、`emit::emit` 之前跑一次：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header（见 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)）。
@@ -63,9 +65,10 @@ bytes
                       └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
                            └─ convert::convert ──► Body
                                 └─ passes::pipeline ──► Body（原地）
-                                     └─ emit::prepare ──► Unit
-                                          └─ inits::fold ──► Unit（原地）
-                                               └─ emit::emit ──► String
+                                     └─ assert_sugar::restore ──► 类级 assert 判定与改写
+                                          └─ emit::prepare ──► Unit
+                                               └─ inits::fold ──► Unit（原地）
+                                                    └─ emit::emit ──► String
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
@@ -76,6 +79,7 @@ bytes
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
+- `assert_sugar::restore` 在全部方法的 pass 链之后、`prepare` 与 `--dump=body` 投影之前做**整类判定**（字段身份 + `<clinit>` store 形态 + 每个读点都是可识别 guard + 条件可重构 + detail 是 `AssertionError` 的八个重载之一）；成立才把 guard 换成 `Stmt::Assert` 并删 `<clinit>` 的 `putstatic`，不成立整类保持脱糖、不记诊断。它只改 `Body`，不是 `PassId`；`--dump-after` 快照仍是脱糖 guard。
 - `inits` 是 class-level、每 `Unit` 一次；构造器体被拒时，驱动先用 `convert::ctor_stub` 把 `CtorHead` 降成 `CtorCall + throw` 占位体。head 不可得的构造器在 `prepare`/`inits` 走类级失败（ADR 0012 §6）。
 
 ## 3. IR-A
@@ -560,6 +564,9 @@ pub enum Stmt {
     Continue(Option<LabelId>),
     Return(Option<Expr>),
     Throw(Expr),
+    /// `assert cond;` / `assert cond : detail;`，只由 `assert_sugar` 的
+    /// 类级步骤写入；`detail` 是 AssertionError 构造函数的实参。
+    Assert { cond: Expr, detail: Option<Expr> },
     Synchronized { lock: Expr, body: Box<Stmt> },
     Empty,
 }
@@ -604,6 +611,8 @@ pub enum LValue {
 ```
 
 `CtorCall` 是构造器首条的 `super(...)`/`this(...)`；`CtorTarget` 复用 §3.2 的定义。
+
+`Stmt::Assert { cond, detail }` 是 `assert cond;` / `assert cond : detail;` 的节点，只由 `assert_sugar::restore` 在类级步骤写入（全 pass 链之后、`prepare` 与 `--dump=body` 投影之前），不是 `PassId`、不进 `--dump-after`。判定是整类原子：字段身份（本类声明 `static final synthetic boolean $assertionsDisabled`）、`<clinit>` 的 store 形态可证（`!Class.desiredAssertionStatus()`）、该类每个读点都落在 guard 里、guard 失败分支恰为一条 `Throw(new AssertionError(...))`、条件可整体重构、detail 是八个重载之一；任一不成立整类保持脱糖且零诊断。成立时同时删 `<clinit>` 里对应的 `putstatic`；`$assertionsDisabled` 字段本身不单独删，由 `emit::prepare` 规则 A（无引用点）自然丢弃。dump 词法：行 `assert`，随后 `cond` 前缀子节点，带 detail 时再一个 `detail` 前缀子节点。
 
 ### 5.2 Expr
 
@@ -1235,7 +1244,7 @@ body sumTo (int) -> int access=static
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
 - `case <keys>` 的 key 文案：int 组打十进制整数（与 v0.1 逐字节相同），enum 组打常量简单名（`RED`）；一个 switch 只用一种 key。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`assert`（`cond` 前缀 + 可选 `detail` 前缀，源码词法 `assert c;` / `assert c : d;`）；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `outer-this <level>  ty=<type>  bci=<n>` 是 `ExprKind::OuterThis` 的表达式节点行。
 - `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。第 2 档（`anon` 为 `Some`）在 `params=[...]` 之后加 ` fallback=anonymous`，第 1 档不变。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
@@ -1254,10 +1263,12 @@ body sumTo (int) -> int access=static
 - 变量相关的固定顺序：`coalesce` → `names` → 糖 passes。`names` 是唯一写 `VarTable.name` 的 pass，跑完每个 `LocalId` 必有名（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 - pass 名与 Rust 标识符逐字相同（`snake_case`），不做 kebab 转换。
 - **半公开**：文档与 `--help` 列出当前集合，但不承诺稳定；改名不需要别名或兼容层，改名 PR 须写明哪个 pass 改了名，因为 golden 变更必须能追溯到 pass。
+- `assert` 还原是类级步骤，不是 pass：不进 `PassId::ALL`，`--dump-after` 的合法值集合不因它变化；它的可见面是 `--dump=body`。
 
 ### 8.8 golden
 
 - dump 的 switch 词法只按实测输出锁定：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`），逗号分隔、不限定；`source_text()` 是唯一来源。
+- dump 的 `Stmt::Assert` 词法：行 `assert`，随后 `cond` 前缀与可选 `detail` 前缀子节点；与 `--dump=body` 同形，`--dump-after` 仍打脱糖 guard。
 - 单元级 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；逐类产物挂在 `CandidateReport.dump`（`Artifact::Dump`），批次照常写盘；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
 - T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<Class>/<index>_<method>.ir`（`<index>` 是 classfile 方法表索引，重载不冲突）；emit 的源码 → `tests/golden/<Class>/<Root>.java`（每个输出单元一份，`<Root>` 是输出根类简单名）。
 - `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。

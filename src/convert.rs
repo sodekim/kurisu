@@ -433,6 +433,12 @@ fn collect_reads(stmt: &Stmt, out: &mut std::collections::BTreeSet<LocalId>) {
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             collect_expr_reads(expr, out)
         }
+        Stmt::Assert { cond, detail } => {
+            collect_expr_reads(cond, out);
+            if let Some(detail) = detail {
+                collect_expr_reads(detail, out);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => collect_expr_reads(expr, out),
         Stmt::Synchronized { lock, body } => {
             collect_expr_reads(lock, out);

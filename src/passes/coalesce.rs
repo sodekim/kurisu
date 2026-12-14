@@ -198,6 +198,12 @@ fn rename_stmt(stmt: &mut Stmt, keep: LocalId, members: &BTreeSet<LocalId>) {
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             rename_expr(expr, keep, members)
         }
+        Stmt::Assert { cond, detail } => {
+            rename_expr(cond, keep, members);
+            if let Some(detail) = detail {
+                rename_expr(detail, keep, members);
+            }
+        }
         Stmt::If { cond, then_, else_ } => {
             rename_expr(cond, keep, members);
             rename_stmt(then_, keep, members);
@@ -322,6 +328,7 @@ fn fold_decls(stmt: &mut Stmt, keep: LocalId, plan: DeclPlan, seen: &mut bool) {
         | Stmt::Expr(_)
         | Stmt::Return(_)
         | Stmt::Throw(_)
+        | Stmt::Assert { .. }
         | Stmt::MonitorEnter(_)
         | Stmt::MonitorExit(_)
         | Stmt::Empty => {}
@@ -510,6 +517,12 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId, u32)) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             visit_expr_reads(expr, visit)
+        }
+        Stmt::Assert { cond, detail } => {
+            visit_expr_reads(cond, visit);
+            if let Some(detail) = detail {
+                visit_expr_reads(detail, visit);
+            }
         }
         Stmt::If { cond, then_, else_ } => {
             visit_expr_reads(cond, visit);

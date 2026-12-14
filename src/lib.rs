@@ -3,6 +3,7 @@
 pub mod diag;
 
 mod analysis;
+mod assert_sugar;
 mod batch;
 mod classfile;
 mod classpool;

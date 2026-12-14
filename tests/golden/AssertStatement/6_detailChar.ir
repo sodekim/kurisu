@@ -1,0 +1,13 @@
+body detailChar (boolean, char) -> void access=static
+  seq
+    assert
+      cond
+        local x0.0  ty=boolean  bci=6
+      detail
+        local x1.0  ty=char  bci=14
+    assert
+      cond
+        local x0.0  ty=boolean  bci=25
+      detail
+        local x0.0  ty=boolean  bci=33
+    return

@@ -857,6 +857,12 @@ fn body_calls_enum_api(stmt: &Stmt, class: &ClassRef) -> bool {
         }
         Stmt::Return(Some(expr)) => expr_calls_enum_api(expr, class),
         Stmt::Throw(expr) => expr_calls_enum_api(expr, class),
+        Stmt::Assert { cond, detail } => {
+            expr_calls_enum_api(cond, class)
+                || detail
+                    .as_ref()
+                    .is_some_and(|expr| expr_calls_enum_api(expr, class))
+        }
         Stmt::Return(None) | Stmt::Empty => false,
     }
 }
@@ -1273,6 +1279,12 @@ fn stmt_exprs_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
         Stmt::Assign { value, .. } => exprs.push(value),
         Stmt::CtorCall { args, .. } => exprs.extend(args.iter_mut()),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => exprs.push(expr),
+        Stmt::Assert { cond, detail } => {
+            exprs.push(cond);
+            if let Some(detail) = detail {
+                exprs.push(detail);
+            }
+        }
         Stmt::If { cond, .. } => exprs.push(cond),
         Stmt::Switch { selector, .. } => exprs.push(selector),
         Stmt::While { cond, .. } => exprs.push(cond),

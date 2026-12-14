@@ -26,7 +26,7 @@ pub fn file_name(unit: &Unit) -> String;
 // inits 模块：inits::fold(&mut Unit) -> Result<(), DiagError>，prepare 之后跑一次。
 ```
 
-- `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。
+- `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。交到 `prepare` 之前，`decompile_methods` 已经跑过类级 `assert` 还原（ADR 0030 §3）：判定成立时 guard 已换成 `Stmt::Assert`、`<clinit>` 的 `putstatic` 已删；`prepare` 不识别也不特判 `$assertionsDisabled`。
 - `model::nest_plan(&ClassFile) -> NestPlan` 是纯派生（`InnerClasses` / `EnclosingMethod` 的唯一读点），`nest` 阶段与 `prepare` 共用同一份，不各自解析属性；形状见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
 - `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`（打印不出来时整块丢弃、blank final 补默认、记 `StaticInitDropped`）、宿主壳与嵌套展开。它不打印；实例初值恢复与构造器头规整不在这里，归 `inits`（[ADR 0012](../../docs/adr/0012-constructor-initialization.md)、[ADR 0029](../../docs/adr/0029-static-init-drop.md)）。
 - `inits` 是 class-level IR-B 折叠：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header；接口的静态初始化做**前缀折叠**，折不动就丢块并补默认值（ADR 0029 §4）。
@@ -99,7 +99,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 `prepare(class, nest, synth, bodies)` 只把「要输出」的成员放进 `Unit`。过滤不是按名字的允许清单：合成成员的身份只在 `model::synthetic` 判一次（`family`），处置只从 `SyntheticPlan` 读一次（ADR 0022 §7）。
 
-- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。`SyntheticPlan` 列出的 kept `$SwitchMap$` 字段无条件保留。
+- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。`SyntheticPlan` 列出的 kept `$SwitchMap$` 字段无条件保留。`assert` 类级步骤删掉 `<clinit>` store 并把 guard 换成 `Stmt::Assert` 后，`$assertionsDisabled` 因无引用点由本规则自然丢弃，`prepare` 不特判。
 - **规则 B（合成方法由计划处置）**：方法名像合成成员但**没有** `ACC_SYNTHETIC`/`ACC_BRIDGE` 的是普通方法，永不丢弃；有标志的按 `SyntheticFamily` 分派——`access$` 内联后丢弃或改名 `$access$NNN` 保留，`lambda$`/bridge/`$deserializeLambda$` 丢弃，跨单元的访问器构造器按 `AccessorCtor` 保留。
 
 | 输入 | 处理 |
@@ -308,6 +308,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Break` / `Continue` | `break [label];` / `continue [label];` |
 | `Return` | `return [expr];` |
 | `Throw` | `throw expr;` |
+| `Assert` | `assert cond;` / `assert cond : detail;`；由类级步骤写入，不是 `PassId`，`--dump-after` 看不到它 |
 | `Synchronized` | `synchronized (lock) { ... }` |
 | `Empty` | 空语句，不输出 |
 
@@ -341,6 +342,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - 匿名类只作为 lambda 的第 2 档回退形态出现（`ExprKind::Lambda.anon = Some`）：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。匿名方法内是匿名类作用域：嵌套 body 的 `this` 捕获打印 `<外层类>.this`，`super.m()` / `super::m` 打印 `<外层类>.super.m()` / `<外层类>.super::m`，该限定随嵌套 lambda/方法引用继承。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md) §6。
 - **实参位置的 cast**：`Lambda` / `MethodRef` 作为 `Invoke`（含 `new` 的构造器）实参时，`emit` 一律包 `(Iface)`，`Iface` 是调用点返回类型；赋值右值、返回、三元支、字段初值不加。
 - **交集 cast**：`TypeRef::Intersection` 只用于 lambda 的 `(Runnable & Serializable)` 形态，渲染为 `(A & B) value`，只打印、不进类型格。
+- `assert` 的 `$assertionsDisabled` 字段丢弃由 §3.1 规则 A 自然完成，`prepare` 不特判，也不新增 `SyntheticPlan` 指令。
 
 ### 5.7 字面量
 

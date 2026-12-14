@@ -1889,6 +1889,42 @@ fn render_stmt(
             out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
             Ok(())
         }
+        Stmt::Assert { cond, detail } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            let cond = init_expr(&cond, &pad);
+            match detail {
+                Some(detail) => {
+                    let expected = body.types.resolved(detail.ty);
+                    let detail = expr_text(
+                        detail,
+                        &body.types,
+                        Some(&body.vars),
+                        captures,
+                        class,
+                        table,
+                        &expected,
+                        PREC_TERNARY,
+                        diags,
+                        method_index,
+                    )?;
+                    let detail = init_expr(&detail, &pad);
+                    out.push(format!("{pad}assert {cond} : {detail};"));
+                }
+                None => out.push(format!("{pad}assert {cond};")),
+            }
+            Ok(())
+        }
         Stmt::LocalClass(class) => {
             let map = class_capture_map(class);
             render_class(class, table, indent, out, diags, Some(&map))

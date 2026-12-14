@@ -94,6 +94,13 @@ pub(crate) enum Stmt {
     },
     Return(Option<Expr>),
     Throw(Expr),
+    /// Java's `assert cond;` / `assert cond : detail;` restored by the
+    /// class-level step (ADR 0030 §3). `detail` is the AssertionError
+    /// constructor argument printed by its original static type.
+    Assert {
+        cond: Expr,
+        detail: Option<Expr>,
+    },
     Empty,
     /// A local class declaration inlined into this body (ADR 0015 §4). The
     /// position is decided by `local_class` (lowest common block, first

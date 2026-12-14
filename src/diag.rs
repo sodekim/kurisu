@@ -1370,6 +1370,15 @@ fn dump_stmt(out: &mut String, body: &Body, stmt: &Stmt, depth: usize) {
             let _ = writeln!(out, "{indent}throw");
             dump_expr(out, body, expr, depth + 1);
         }
+        Stmt::Assert { cond, detail } => {
+            let _ = writeln!(out, "{indent}assert");
+            let _ = writeln!(out, "{child_indent}cond");
+            dump_expr(out, body, cond, depth + 2);
+            if let Some(detail) = detail {
+                let _ = writeln!(out, "{child_indent}detail");
+                dump_expr(out, body, detail, depth + 2);
+            }
+        }
         Stmt::Empty => {
             let _ = writeln!(out, "{indent}empty");
         }

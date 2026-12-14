@@ -102,6 +102,7 @@ fn fold_stmt(stmt: &mut Stmt, vars: &VarTable, stats: &mut PassStats) {
         | Stmt::Continue(_)
         | Stmt::Return(_)
         | Stmt::Throw(_)
+        | Stmt::Assert { .. }
         | Stmt::Empty => {}
     }
 }
@@ -299,6 +300,9 @@ fn writes_local(stmt: &Stmt) -> bool {
         }
         Stmt::CtorCall { args, .. } => args.iter().any(writes_local_expr),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => writes_local_expr(expr),
+        Stmt::Assert { cond, detail } => {
+            writes_local_expr(cond) || detail.as_ref().is_some_and(writes_local_expr)
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => writes_local_expr(expr),
         Stmt::Synchronized { lock, body } => writes_local_expr(lock) || writes_local(body),
         Stmt::If { cond, then_, else_ } => {
@@ -1096,6 +1100,12 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(LocalId)) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             visit_expr_reads(expr, visit)
+        }
+        Stmt::Assert { cond, detail } => {
+            visit_expr_reads(cond, visit);
+            if let Some(detail) = detail {
+                visit_expr_reads(detail, visit);
+            }
         }
         Stmt::If { cond, then_, else_ } => {
             visit_expr_reads(cond, visit);

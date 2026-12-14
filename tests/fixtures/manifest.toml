@@ -475,6 +475,19 @@ stdout = "java/TryResourcesMulti/expected.txt"
 exit = 0
 code = ""
 
+# P27 (ADR 0030 §3): `assert` is restored by a class-level step after every
+# method pass chain and before `prepare` / `--dump=body`; `$assertionsDisabled`
+# and its `<clinit>` store are dropped together. `--dump=body` shows assert,
+# `--dump-after` keeps the desugared guard and its legal pass set is unchanged.
+[[case]]
+name = "AssertStatement"
+kind = "semantic"
+src = "java/AssertStatement/AssertStatement.java"
+main = "demo.AssertStatement"
+stdout = "java/AssertStatement/expected.txt"
+exit = 0
+code = ""
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # v0.2 跨 classfile 单元用例（ADR 0027）
