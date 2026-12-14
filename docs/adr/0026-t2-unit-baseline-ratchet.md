@@ -35,16 +35,18 @@ v0.2 换了两件事，这套口径整体失效：
 - **逐类 verdict 侧车**（不设门、不入 git、不参与 ratchet）：每次单元运行把 `(内部名, verdict, 码)` 写到 `target/t2/verdicts/<corpus>.tsv`，按内部名字节序排序、`/` 分隔、TSV 三列。`verdict` 取 `output`（有自己写出的 `.java`）/ `folded`（无自己文件但有输出，折叠进宿主）/ `failed`（无输出）；`码` 列在 `failed` 时是根因码，其余是空串或 degraded 命中的 warn 码（多码以 `,` 连接、按码字典序）。
 - **翻转清单**：相邻两次运行按内部名对齐，报 `fixed`（failed → 非 failed）、`broken`（非 failed → failed）、`moved`（非 failed → 非 failed 但 verdict 或码变了）三类，默认各打印最多 20 条加总数。侧车缺失或语料变更时只打印 `n/a`，不是失败。它回答「这次改动具体动了哪些类」，`failed` 的计数门回答「总量有没有回退」。
 - 一个 corpus 条目不允许跨变体混装：**`edge_javac` 拆成 5 个条目**——`edge_javac8` 26、`edge_javac25` 26、`edge_javac8_nodebug` 26、`edge_javac8_extra` 5、`edge_javac7` 8，合计仍 91；每个各自一个目录单元、各自 `file_count`/`tree_sha256`。理由见「背景」：混装会按同名规则丢 60 个条目（剩 31 个候选），并让 8 个 major 51 副本胜出，in-scope 覆盖从 83 塌到 23。
+- **v0.3 的门依赖不改变单元形态**：编译门的依赖是 `MANIFEST.toml` 的 `[[deps]]` 与条目的 `compile_cp`，只服务可编译性计数，不进单元枚举、不改类池（[ADR 0032](./0032-t2-compile-gate.md) §8）。`MANIFEST.toml` 升 `schema = 3`。
 
 ### 2 输入形态：file 类跑 jar、generated 跑目录
 
 - `kind = "file"` 的条目把 `source` 指向的 jar 直接当输入单元（rt/commons/guava/jackson/asm，共 5 个单元）；`kind = "generated"` 把 `subdir` 指向的目录当单元（5 个边缘变体）。T2 因此真的走 jar 枚举与 `this_class` 读取，而不是「解包后的目录」。
 - **完整性从单元本身重算**：`file_count` = 单元内 `.class` 条目数（`META-INF/versions/**` 按 ADR 0014 整片不计）；`tree_sha256` 对单元内 `.class` 条目按 entry 名排序算同一个摘要；另校验 `source` 的 `sha256`。解包目录不再是 T2 的输入，`subdir` 对 file 条目退化为「本地抽取位置」的说明（抽取器仍可写，harness 不读）。
 - 两条 `META-INF/versions/9/module-info.class` 被整片忽略，各单元一条 `UnsupportedMultiRelease` warn；asm 的顶层 `module-info.class` 是 `UnsupportedEntry` 跳过条目。因此 `commons classes = 403`、`asm classes = 39`，与现有 `file_count` 一致。
-- **`-cp` 恒空**：v0.2 不引入兄弟 jar（会改语料组成）。jackson-databind 的缺失依赖走 `ClassPool` 的 `Missing` 负缓存，这是保守面；`-cp` 正例归 #53 的 T0 矩阵。
+- **解压运行的 `-cp` 恒空**：v0.2 不引入兄弟 jar（会改语料组成）。jackson-databind 的缺失依赖走 `ClassPool` 的 `Missing` 负缓存，这是保守面；`-cp` 正例归 #53 的 T0 矩阵。v0.3 起**编译门**可以按单元的 `compile_cp` 拿到依赖，那是第三条 classpath，只服务可编译性计数，不喂给解压运行（[ADR 0032](./0032-t2-compile-gate.md) §8）。
 - **语料不变式**（每次运行断言，不靠 baseline）：全语料 `DuplicateClass`、`MissingHost`、`MisplacedClass` 必须为 0；`UnsupportedEntry` 只允许 asm 那 1 条；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败——它们说明语料装配或同名/宿主解析坏了，不是统计波动。
   - **M5 验收勘误（只改本句的期望值，不改不变式）：**「只允许 asm 那 1 条」只对顶层 `module-info` 成立。rt/commons/guava/jackson 各有 23/18/15/20 个 `package-info.class`，按 ADR 0017 §3 与规格 §9.2 P17 是**每个条目一条** `warn[UnsupportedEntry]`，实测共 77 条。harness 因此断言 `UnsupportedEntry == 单元内按名跳过的条目数`（`DuplicateClass == 0` 时即 `skipped`，期望值由单元清单现场算出），见 `docs/release/v0.2-acceptance.md` §1.1。
 - **`MANIFEST.toml` 升 `schema = 2`**：条目 6 → 10（5 jar + 5 边缘变体），`subdir` 对 file 条目可选；5 个新 `tree_sha256` 必须由生成器重算（相对路径基线变了，不能从旧摘要拆）。
+- **v0.3 升 `schema = 3`**：新增 `[[deps]]`（`id`/`url`/`sha256`/`license`）与 corpus 条目的 `compile_cp`；`file_count`/`tree_sha256`/`sha256` 三条校验不变（[ADR 0032](./0032-t2-compile-gate.md) §8）。
 
 ### 3 baseline 的分层 ratchet 语义
 
@@ -64,7 +66,9 @@ v0.2 换了两件事，这套口径整体失效：
 
 **报告（不设门）**：`files`、`folded`、`[timing]`、`[diag_codes]`、`[degraded_codes]`、`[reasons]`。它们随写出面增长；每次运行打印与 baseline 的 delta，重新生成 baseline 时必须人工评审并在提交说明里带上 delta 表。
 
-### 4 schema 2 的字段与恒等式
+**编译面（v0.3 起，第三类）**：等式 `jdk`/`classpath`/`sources`/`maxerrors`；ratchet ↓ `errors`、`error_files` 与 `syntax|symbol|semantic|other` 的 `*_errors`/`*_files`；报告 `stage`/`first`/`ms`/`[compile.codes]`。字段与恒等式见 [ADR 0032](./0032-t2-compile-gate.md) §7。
+
+### 4 schema 2/3 的字段与恒等式
 
 每个 corpus 表：
 
@@ -112,23 +116,26 @@ v0.2 换了两件事，这套口径整体失效：
 - `methods` 与 v0.1 同源（只数写出面），但写出面现在包含折叠类——折叠类的方法确实出现在宿主 `.java` 里，必须进分母。
 - **不设 `[pool]` 分布段**：类池的 6 个码进 `[diag_codes]`，加载/查询/命中的分布不是门，也不为它单开一节（修订 ADR 0016 §后果）。
 
+**schema 3（v0.3）**：schema 2 的每张表不变，另加每单元一张 `[<unit>.compile]` 与 `[<unit>.compile.codes]`；字段、恒等式与三类处置见 [ADR 0032](./0032-t2-compile-gate.md) §7。
+
 ### 5 成功线只是验收线，T2 只做 ratchet
 
 - T2 **不硬断言** `<5%`、`<3%`、`≤1.5%`。首个 v0.2 baseline 的 `class_failures` 仍在两位数百分比，硬断言会让 T2 从第一天就红，并诱导「先做一个通不过的临时门」。
 - T2 在汇总行打印三个率（`class_failures/in_scope`、`placeholders/methods`、D+S 率）与对应验收线，供人一眼比对；绝对值由 v0.2 验收文档（仿 `docs/release/v0.1-acceptance.md`）与 #54 的规格 §9.4 管。
 - 不加 `KURISU_T2_ACCEPT` 之类的开关：平时没人跑的开关会腐烂。
+- 编译面的 v0.3 成功线（非空单元 `exit 0`）同理，只在规格与验收文档判，不在 T2 断言（[ADR 0032](./0032-t2-compile-gate.md) §2）。
 
 ### 6 增量 ratchet：按 corpus 子集，类子集不可比
 
 - 全量运行（`cargo test --release --test t2 -- --ignored`）是门。`KURISU_T2_CORPUS=jdk8_rt,guava` 只跑指定单元、只与这些表比较，是开发内环；未知 id 硬失败。
 - **子集运行禁止 `KURISU_T2_UPDATE=1`**：harness 直接拒绝，否则一次局部运行会用不完整结果覆盖全量基线。baseline 只能由全量运行生成。
 - **不做类级子集**：把 jar 切成「只跑这些类」的子单元会改变宿主/兄弟类可见性（`MissingHost`、`access$`、`$SwitchMap` 还原），数字与全量不可比。写进 ADR 是为了堵住「更快的 T2」这个念头。
-- **baseline 再生纪律**：只 `KURISU_T2_UPDATE=1` + 全量；生成后人工评审；单独一个 commit；提交说明带每 corpus 的 delta 表（哪些计数降、哪些升、为什么）。「只降不升」由第 3 节的门具体执行，纪律只兜底。
+- **baseline 再生纪律**：只 `KURISU_T2_UPDATE=1` + 全量；生成后人工评审；单独一个 commit；提交说明带每 corpus 的 delta 表（哪些计数降、哪些升、为什么）。「只降不升」由第 3 节的门具体执行，纪律只兜底。delta 表出现 `stage` 翻面（如 `parse -> attr`）时，`errors` 的上升必须被解释为语义缺陷第一次可见，而不是回归（[ADR 0032](./0032-t2-compile-gate.md) §6）。
 
 ### 7 确定性：单元双跑、单元看门狗、单元计时
 
 - **双跑整个单元**：同一单元跑两次到两个全新 `-o`（`target/t2/<corpus>/out1`、`out2`，每次运行前清空；失败时保留供调试）。比较三项：**有序写出列表**（相对 `-o`、`/` 分隔、按写入计划顺序，契约见 ADR 0024 §5）、每个文件的 `sha256`（按相对路径排序后累积）、全部计数。任一项不同即硬失败。这既保留 v0.1 的「双跑一致」承诺，也覆盖只在 2 万类规模才暴露的 zip 顺序 / `HashMap` 迭代 / 预算缓存问题。
-- **看门狗按单元**：整个单元在子进程里跑，默认 1800s（`KURISU_T2_WATCHDOG_SECS` 可调），超时硬失败、不 skip。per-class 120s 随「逐类调用」一起消失，不保留。
+- **看门狗按单元**：整个单元在子进程里跑，默认 1800s（`KURISU_T2_WATCHDOG_SECS` 可调），超时硬失败、不 skip。per-class 120s 随「逐类调用」一起消失，不保留。编译门的子进程在父进程侧、单独 600s 超时（[ADR 0032](./0032-t2-compile-gate.md) §3），不进单元看门狗。
 - **`[timing]` 只剩单元级**：首次运行的 `total_ms` 与子进程 `peak_rss_kb`。v0.1 的 `p50/p99/max` 建立在逐类样本上，批次模式没有这个样本面，删掉而不是造一个替代。永不设门。
 - 子进程仍按 corpus 起，理由不变：真实峰值 RSS 与单单元隔离（单元构建、看门狗、panic 兜底都在子进程内）。
 

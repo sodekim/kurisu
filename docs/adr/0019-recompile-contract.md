@@ -80,6 +80,8 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 
 **harness 自由位**（不构成契约，允许随平台调整）：`@argfile`（大输出树必须用；javac 8 已支持，argfile 的字符集按平台默认处理，harness 负责写对）、`-g`、locale（如 `-J-Duser.language=en`）、源文件参数顺序、临时目录位置。这些不得改变契约位。
 
+诊断测量口径（`-Xmaxerrs 0`、locale、编码属性、`cwd`）同样不构成编译语义的位；它们只服务 T2 的可编译性门，见 [ADR 0032](./0032-t2-compile-gate.md)。
+
 ### 3 两条 classpath：javac 与运行时分开
 
 - **javac `-cp` = 本次运行的 `-cp` 原样**（可重复的外部依赖，顺序无关）。输出根**不必**在 `-cp` 上：整树编译时，输入单元里的每个类都有源在本次调用里，同名类从源解析（实测 `out:deps`、`deps:out`、只放 `deps` 都得 v2）。#56 的“输出根必须在前”是单文件增量编译的结论，不属于本契约。
@@ -127,7 +129,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **未声明前缀不得出现**：`N|`（二进制名）、`R|`（反射身份）等行默认视为 fixture 违规，直接失败；避免 fixture 无意间把身份混进行为门，也避免用白名单掩盖真实回归。
 - **identity fixture 组**：需要覆盖偏差时，manifest 用专门的 identity 声明描述**重编译后**的期望（例如：回退类是顶层、`isAnonymousClass()==false`、`getEnclosingClass()==null`、`getSimpleName()` 等于回退名、`this$0` 不是 synthetic），**不与原 jar 的同一行对比**。原 jar 的身份不是期望值。声明面规则见 §6.2。
 - **T1**：只锁输出 `.java` 文本与输出文件集（文件名 = 顶层简单名，回退名在源层锁定）；v0.1 的 T1 不做重编译，v0.2 保持。
-- **T2**：不重编译；独立回退与 `CaptureDiverged` 已按 degraded 计数（ADR 0015 §9），不新增身份指标。
+- **T2**：不对输出树做重编译**语义断言**（不跑行为 diff、不查身份、不锁类集合）；整树可编译性由 T2 作为**计数维度**统计，口径见 [ADR 0032](./0032-t2-compile-gate.md)。独立回退与 `CaptureDiverged` 仍按 degraded 计数（ADR 0015 §9），不新增身份指标。
 - **不新增产品诊断**：身份偏差是独立回退的固有后果，`degraded` 已经表达；再加一个原因码只会变成噪声。
 - **T3** 不变。
 
@@ -175,6 +177,7 @@ T0 的单元用例，凡 `diagnostics` 里出现 §6.1 的四个 standalone 码�
 - **ADR 0017**：退出码矩阵、优先级、写失败隔离与汇总不变；§5 的覆盖策略由本文 §7 扩展一条“同 run 目标路径唯一”，不新增诊断码（复用 `WriteFailed`）。
 - **ADR 0027**：§5 的 identity 组声明面不变；「哪些用例必须声明 identity」的判定由本文 §6.2 给出，ADR 0027 §5 只留指针。
 - **ADR 0015 §7 / ADR 0022**：回退类的名字、可见性、成员保留、`$access$NNN` 规则不变；本文 §6.1 只补上这些形态在 javac 产物里的**身份后果**与接受边界。
+- **ADR 0032**：T2 的可编译性门消费本文 §1 的整树形态与 §2 的契约位；诊断测量口径（`-Xmaxerrs 0`、locale、编码）归 0032，不进本契约。
 - **#56 原型结论的修正**：`-cp` 顺序问题（输出根在依赖之前）只属于单文件增量编译；整树契约下 javac 侧顺序无关，运行时侧顺序才有语义。
 
 ### 9 落点
