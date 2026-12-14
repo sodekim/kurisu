@@ -12,7 +12,7 @@
 | --- | --- |
 | 成员类自身 flags | `Outer$Inner.class` 的 `access_flags` 只有 `ACC_SUPER`；`private`/`static`/`protected` 只在 `InnerClasses.inner_class_access_flags` |
 | 宿主链 | `Outer$Inner$Deep.class` 的 `InnerClasses` 同时含 `Inner of Outer`、`Deep of Inner`、`Deeper of Deep`——链可从输入类自身推出，不用猜 `$` |
-| 外部实例字段 | 名是 `this$<k>`，`k` = 被引用宿主在链上的层级（`Outer`=0、`Inner`=1、`Deep`=2）；修饰符 `final` + **包级**（`final p.Outer this$0;`），跨类直读不需要 accessor |
+| 外部实例字段 | 名是 `this$<k>`，指向直接宿主；`k` 是直接宿主的**实例层**（`static` 层级不推进，见 [ADR 0034](./0034-nested-outer-instance-levels.md)；本例无 static，`Outer`=0、`Inner`=1）；修饰符 `final` + **包级**（`final p.Outer this$0;`），跨类直读不需要 accessor |
 | 构造器 | `Inner(Outer)`，`putfield this$0` 在 `invokespecial Object.<init>` **之前**；LVT 里外部实例参数与字段同名（`this$k`） |
 | 私有实例读（内→外） | `getfield this$0; invokestatic Outer.access$000(Outer)I` |
 | 私有实例写 | `invokestatic Outer.access$002(Outer, I)I`（访问器返回写入值） |
@@ -82,6 +82,8 @@ v0.1 不因为 `access$` 去读同目录的 `Outer.class`：地图 Notes 已把�
 例外：任一条件不满足 → 该类**不还原**，保留 `this$k` 字段与构造器参数；此时 `putfield` 从 `super()` 之前**搬到之后**（`final` 字段在构造器内赋值合法），记 `SugarDiverged`。
 
 > **v0.2 修订（成员类内层父类，[ADR 0012 §7](./0012-constructor-initialization.md)）**：字段条件的前提是**存在** `this$<k>` 字段。javac（以及剥过无用字段的 jar 工具链）会在类只把外层实例转发给 `super(...)`/`this(...)`、自身从不保留它时，把字段整个删掉：此时没有任何 `putfield` 可丢，构造器描述符首参仍是**直接宿主**的实例。这种「零字段、只有转发」的形态按**已还原**处理（同样省略参数、同样把读取折叠成 `OuterThis`），招牌是「类里一个 `this$` 开头的字段都没有、且每个 `<init>` 的首参都是直接宿主类型」；否则仍不还原。
+>
+> **v0.3 修订（[ADR 0034](./0034-nested-outer-instance-levels.md)）**：本节「字段名 `this$<k>` 且 `k` 与宿主链层级一致」里的 `k` 不是链索引，而是**直接宿主的实例层**（`static` 成员层级不推进）：`Outer$Mid$Leaf` 是 `this$1`、`Outer$B$C$D` 是 `this$2`、`static` 宿主（`Stat$Mid$Leaf`、`TreeMap$AscendingSubMap$AscendingEntrySetView`）是 `this$0`。字段仍指向直接宿主；识别、折叠与失败口径以 0033 为准，`OuterThis { level }` 仍是链索引。
 
 落点：新增 IR-A→IR-A 阶段 `nest`（`lift → nest → structure → lambda → convert`），把读取改写成 `ValueOp::OuterThis { level }`；IR-B 加 `ExprKind::OuterThis { level }`，emit 渲染 `Outer.this`（`Stmt::Expr` 位置按 IR-B 不变量 3 物化）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 

@@ -93,7 +93,7 @@
 
 **外部实例参数。** ADR 0011 §6 的还原条件满足时，`nest` 额外做三件事：
 
-1. 被省略的外部实例参数的所有使用点改写成 `OuterThis { level }`，`level` 就是参数类型在宿主链上的层级（对应 `this$k` 的 `k`）；这样 `super(Outer.this)` 保留成合法源码，`Outer.this` 出现在 super 实参里已实测合法。
+1. 被省略的外部实例参数的所有使用点改写成 `OuterThis { level }`，`level` 就是参数类型在宿主链上的**链索引**（`this$k` 的 `k` 是实例层，两者只在没有 static 前缀时相等，见 [ADR 0034](./0034-nested-outer-instance-levels.md)）；这样 `super(Outer.this)` 保留成合法源码，`Outer.this` 出现在 super 实参里已实测合法。
 2. `this(...)` 委托的**第一个实参**若是该参数，直接丢掉（javac 会重新插入外部实例）；若第一个实参不是它，说明是手写形态，该构造器退占位体。
 3. 恢复失败时参数不省略、不改写；`putfield this$k` 按 ADR 0011 搬到 `super` 之后，它的 RHS 依赖参数，自然进不了 §3 的前缀，留在构造器里。
 
@@ -110,6 +110,7 @@
   检测只读输入类自己的 `InnerClasses`，不读父类 classfile；非 javac 产物漏条目是已知盲区，漏判时按未识别形态保留类级失败。
 - **v0.2 修订（构造器内层父类）**：本条原写「父类是非 static 成员类 → 类级 `CtorUnrepresentable`」。那只对**另一个外层实例**成立；同一外层实例的普通 `super(args)` 合法，因此判定从「类级一刀切」改成「按 `CtorHead` 首参是否为本类外层实例」。#69 的 §7 里 rt/guava 的 162 条 `extends a non-static member class` 就是这批被误拒的正常形态。
 - 判据细化（实现时实测的三支）：① 首参是 `OuterThis` 且**等于**父类要求的外层类 → 丢首参；② 首参是 `OuterThis` 且**是**父类要求外层类的子类型（`class C extends A { class D extends A.B { ... } }`，javac 8 实测 `super(...)` 合法）→ 同样丢首参，判据取 `TypeHierarchy::is_subtype == Yes`，`Unknown` 不收；③ javac 删掉 `this$k` 字段、构造器只把首参转发给 `super`（jar 工具链剥无用字段后的 `final class LocalCache$EntryIterator` 形态）→ 按 ADR 0011 §6 的「零字段」修订处理，参数照常省略。**不做**的：另一个外层实例（真正的 `expr.super`）、以及 `Outer$Mid$Leaf` 这类两层以上嵌套——后者的 `this$k` 命名约定（`this$0` 是直接宿主，与深度无关）还没对齐，仍是类级失败。
+- **v0.3 修订（[ADR 0034](./0034-nested-outer-instance-levels.md)）**：单类入口的宿主壳不输出继承关系，② 的子类型分支在壳模式下不生效（只认相等），落 `CtorUnrepresentable`；batch 入口照常。`this$k` 的实例层法则、深链读点的折叠与两个 JDK 样本的判据见 ADR 0034。
 - 已知盲区只影响「按源码重编译」，不会输出非法 Java：不能表达的形态一律落在上面的拒绝档。
 
 > **v0.3 修订（#84，匿名类与访问器构造器）**：本节的判据从「实参形状 + `this$k` 名字」收敛成一条**目标构造器隐藏参数掩码**，并推广到匿名类。
