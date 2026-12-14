@@ -117,8 +117,12 @@ _Avoid_: 汇合点、join
 _Avoid_: LUB、最小上界
 
 **可打印类型 (Printable Type)**:
-能从当前输出包写出源码名的类型：public 顶层、同包顶层，或按 `enclosing` 链可访问的嵌套类型；用于过滤**公共上界**候选。对**独立回退类**，观察作用域是同包顶层类——宿主链上的 `private` 嵌套类型不可打印（[ADR 0035](docs/adr/0035-standalone-self-containment.md)）。
+能从当前输出包写出源码名的类型：public 顶层、同包顶层，或按 `enclosing` 链可访问的嵌套类型；用于过滤**公共上界**候选。对**独立回退类**，观察作用域是同包顶层类——宿主链上的 `private` 嵌套类型不可打印（[ADR 0035](docs/adr/0035-standalone-self-containment.md)）。判的是**可见性**，名字拼写对不对由**可拼写**判。
 _Avoid_: 可访问类型、可见类型
+
+**可拼写 (Spellable)**:
+一个类的源码名能否由 `$` 规则唯一写出：整名必须是合法 Java 标识符，`$` 段按**标记段边界**拆成扁平顶层前缀 + 成员链；只判名字形状，不判可见性与可解析性（[ADR 0033](docs/adr/0033-dotted-or-flat-class-names.md)）。
+_Avoid_: 可命名、可打印
 
 ### lambda 与 invokedynamic
 
