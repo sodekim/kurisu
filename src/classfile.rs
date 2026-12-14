@@ -16,11 +16,11 @@ use cafebabe::{
 
 use crate::diag::{DiagCode, DiagError, Stage};
 use crate::model::{
-    parse_field_descriptor, AccessFlags, BinOpKind, BootstrapArg, BootstrapRef, ClassFile,
-    ClassRef, CmpKind, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry, FrameType,
-    HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry, LocalVarTypeEntry,
-    MethodDescriptor, MethodHandleRef, MethodInfo, RefKind, SignatureRef, StackMapFrame,
-    SwitchTable, TypeRef, UnOpKind,
+    class_name_to_type, parse_field_descriptor, AccessFlags, BinOpKind, BootstrapArg, BootstrapRef,
+    ClassFile, ClassRef, CmpKind, CodeView, CondKind, Constant, EnclosingMethod, FrameEntry,
+    FrameType, HandlerView, InnerClassEntry, Instr, Instruction, InvokeKind, LocalVarEntry,
+    LocalVarTypeEntry, MethodDescriptor, MethodHandleRef, MethodInfo, RefKind, SignatureRef,
+    StackMapFrame, SwitchTable, TypeRef, UnOpKind,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ClassFile, DiagError> {
@@ -355,17 +355,17 @@ fn convert_frames(
         });
     }
     for param in &desc.params {
-        if let TypeRef::Class(class) = param {
-            locals.push(FrameEntry {
-                ty: FrameType::Object(class.clone()),
-                slots: 1,
-            });
-        } else {
-            locals.push(FrameEntry {
-                ty: FrameType::Other,
-                slots: u8::try_from(param.slot_width()).unwrap_or(2),
-            });
-        }
+        // The implicit initial frame (JVMS 8 §4.7.4) holds every parameter: a
+        // reference — class *or* array — is evidence from the first instruction
+        // on, a primitive is not. `Long`/`Double` still take two slots.
+        let (ty, slots) = match param {
+            TypeRef::Primitive(primitive) => (
+                FrameType::Other,
+                u8::try_from(primitive.slot_width()).unwrap_or(2),
+            ),
+            reference => (FrameType::Object(reference.clone()), 1),
+        };
+        locals.push(FrameEntry { ty, slots });
     }
 
     let mut frames = Vec::with_capacity(raw.len());
@@ -438,7 +438,12 @@ fn frame_entry(value: &cafebabe::attributes::VerificationType<'_>) -> FrameEntry
     let (ty, slots) = match value {
         VerificationType::Long | VerificationType::Double => (FrameType::Other, 2),
         VerificationType::Object { class_name } => {
-            (FrameType::Object(ClassRef::new(class_name.as_ref())), 1)
+            // `Object_variable_info` points at a `CONSTANT_Class`, which may be
+            // an array class. Decode once, here (ADR 0031 decision one).
+            match class_name_to_type(class_name.as_ref()) {
+                TypeRef::Unknown => (FrameType::Other, 1),
+                ty => (FrameType::Object(ty), 1),
+            }
         }
         VerificationType::Null => (FrameType::Null, 1),
         _ => (FrameType::Other, 1),
@@ -884,14 +889,7 @@ fn invoke(reference: &MemberRef<'_>, kind: InvokeKind) -> Result<Instr, DiagErro
 }
 
 fn class_literal_type(name: &str) -> TypeRef {
-    if name.starts_with('[') {
-        match parse_field_descriptor(name) {
-            Ok(ty) => ty,
-            Err(_) => TypeRef::Unknown,
-        }
-    } else {
-        TypeRef::Class(ClassRef::new(name))
-    }
+    class_name_to_type(name)
 }
 
 fn primitive_array_type(kind: PrimitiveArrayType) -> TypeRef {
@@ -1104,5 +1102,44 @@ mod tests {
         let constant = decode(&[0x80, 0x41]);
         assert!(matches!(constant, Constant::StringRaw(_)));
         assert!(constant.java_literal().is_none());
+    }
+
+    /// `Object_variable_info` names a `CONSTANT_Class`, and JVMS 8 §4.4.1 lets
+    /// that be an array class. The descriptor is decoded here, once.
+    #[test]
+    fn an_array_frame_entry_decodes_its_descriptor() {
+        use cafebabe::attributes::VerificationType;
+
+        let entry = frame_entry(&VerificationType::Object {
+            class_name: std::borrow::Cow::Borrowed("[I"),
+        });
+        assert_eq!(entry.slots, 1);
+        assert!(
+            matches!(
+                entry.ty,
+                FrameType::Object(TypeRef::Array(ref element, 1))
+                    if **element == TypeRef::Primitive(crate::model::Primitive::Int)
+            ),
+            "expected an int[] frame, got {:?}",
+            entry.ty
+        );
+
+        let entry = frame_entry(&VerificationType::Object {
+            class_name: std::borrow::Cow::Borrowed("[[Ljava/lang/String;"),
+        });
+        assert!(matches!(entry.ty, FrameType::Object(TypeRef::Array(_, 2))));
+
+        // A plain class name stays a class.
+        let entry = frame_entry(&VerificationType::Object {
+            class_name: std::borrow::Cow::Borrowed("java/lang/String"),
+        });
+        assert!(matches!(entry.ty, FrameType::Object(TypeRef::Class(_))));
+
+        // A truncated descriptor loses this one entry, not the frame.
+        let entry = frame_entry(&VerificationType::Object {
+            class_name: std::borrow::Cow::Borrowed("[Ljava/lang/String"),
+        });
+        assert!(matches!(entry.ty, FrameType::Other));
+        assert_eq!(entry.slots, 1);
     }
 }

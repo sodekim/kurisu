@@ -294,6 +294,22 @@ pub(crate) fn parse_field_descriptor(text: &str) -> Result<TypeRef, String> {
     Ok(ty)
 }
 
+/// The single `Class` name → `TypeRef` conversion (ADR 0031 decision one).
+///
+/// JVMS 8 §4.4.1 lets a `CONSTANT_Class` name an array class, so a classfile
+/// boundary hands over `[I` / `[Ljava/lang/String;` just as often as a plain
+/// internal name. `TypeRef::Class` must never carry such a descriptor: decode
+/// it here, once, and let every later stage see `TypeRef::Array`.
+///
+/// A descriptor that does not parse degrades to `TypeRef::Unknown`: the caller
+/// loses that one piece of evidence, never the frame or the method.
+pub(crate) fn class_name_to_type(name: &str) -> TypeRef {
+    if !name.starts_with('[') {
+        return TypeRef::Class(ClassRef::new(name));
+    }
+    parse_field_descriptor(name).unwrap_or(TypeRef::Unknown)
+}
+
 fn parse_type(bytes: &[u8], index: &mut usize) -> Result<TypeRef, String> {
     let mut rank = 0u16;
     while bytes.get(*index) == Some(&b'[') {
@@ -354,6 +370,28 @@ mod tests {
         );
         assert!(parse_field_descriptor("V").is_err());
         assert!(parse_field_descriptor("[I! ").is_err());
+    }
+
+    #[test]
+    fn a_class_name_decodes_an_array_descriptor() {
+        assert_eq!(
+            class_name_to_type("java/lang/String"),
+            TypeRef::Class(ClassRef::new("java/lang/String"))
+        );
+        assert_eq!(
+            class_name_to_type("[I"),
+            TypeRef::Array(Box::new(TypeRef::Primitive(Primitive::Int)), 1)
+        );
+        assert_eq!(
+            class_name_to_type("[[Ljava/lang/String;"),
+            TypeRef::Array(
+                Box::new(TypeRef::Class(ClassRef::new("java/lang/String"))),
+                2
+            )
+        );
+        // A truncated descriptor is one lost fact, not a failure.
+        assert!(class_name_to_type("[Ljava/lang/String").is_unknown());
+        assert!(class_name_to_type("[").is_unknown());
     }
 
     #[test]

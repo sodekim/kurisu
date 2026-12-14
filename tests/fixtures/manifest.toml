@@ -216,6 +216,17 @@ exit = 0
 code = ""
 
 [[case]]
+name = "ArrayFrames"
+kind = "semantic"
+src = "java/ArrayFrames/ArrayFrames.java"
+main = "demo.ArrayFrames"
+stdout = "java/ArrayFrames/expected.txt"
+exit = 0
+code = ""
+# ADR 0031: a frame's array descriptor only leaks without a `LocalVariableTable`.
+debug = false
+
+[[case]]
 name = "GenericBridge"
 kind = "semantic"
 src = "java/GenericBridge/GenericBridge.java"
