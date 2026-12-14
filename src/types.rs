@@ -934,7 +934,10 @@ impl<'a, 'h> Walker<'a, 'h> {
                 let mut offset = 0usize;
                 if *kind != crate::model::InvokeKind::Static {
                     if let Some(receiver) = args.first_mut() {
-                        let owner_ty = TypeRef::Class(owner.clone());
+                        // The owner is a `ClassRef` identity and may name an
+                        // array class (`[B.clone()`), so it must be decoded
+                        // before it becomes a coercion target (ADR 0031).
+                        let owner_ty = crate::model::class_name_to_type(owner.as_str());
                         self.expr(receiver, &owner_ty);
                     }
                     offset = 1;
@@ -986,7 +989,7 @@ impl<'a, 'h> Walker<'a, 'h> {
                 owner, receiver, ..
             } => {
                 if let Some(receiver) = receiver {
-                    let owner_ty = TypeRef::Class(owner.clone());
+                    let owner_ty = crate::model::class_name_to_type(owner.as_str());
                     self.expr(receiver, &owner_ty);
                 }
             }

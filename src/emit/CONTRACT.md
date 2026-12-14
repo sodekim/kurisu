@@ -216,6 +216,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 ### 5.1 类型
 
 - `TypeRef` 渲染：基本类型、类、数组。类名走 §4 的 `NameTable`。
+- **`TypeRef::Class` 不含描述符**：数组是 `TypeRef::Array(Box<TypeRef>, u8)` 的一等形态，源码拼写恒为「元素类型 + 每维一个 `[]`」，输出里不出现 `[I`、`[Ljava.lang.String;`（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策一）。描述符只在 `classfile` 边界解码一次（`model::descriptor::class_name_to_type`）。
+- 类型打印走 `NameTable::checked_type_name`：`TypeRef::Class` 仍带描述符是内部不变量违反，release 落方法级 `Unrepresentable`（可编译的占位体），**绝不**打印 `[I x;`；`debug_assert` 只是调试兜底。`type_name` 保留给确定不含描述符的路径。
 - 声明处的泛型打印优先用 `TypeVar.signature` / `FieldInfo.signature` / `MethodInfo.signature` / `ClassDecl.signature`；`TypeVar.resolved` 始终是擦除类型，`TypeRef::Parameterized` 不得出现在 `resolved`/`lower`/`upper`，emit 遇到时回退 raw 并记 `Unrepresentable`。`SignatureRef` 由 `model` 拥有，`ir` 不解析签名（见 [#8](https://github.com/sodekim/kurisu/issues/8)）。
 - `Signature` 存在时渲染完整类型语法：类型参数（含 `T extends A & B` 多边界）、类型变量、参数化类型、`?` / `? extends` / `? super`、数组、嵌套类型、varargs（`ACC_VARARGS` + 描述符）、泛型 `throws`。
 - `Signature` 解析失败或与描述符参数个数对不上 → 回退描述符（擦除），记 `Unrepresentable`（非致命）。
@@ -292,7 +294,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Expr` | `expr;` |
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
-| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init` 全为 `VarDecl` 时合并成一条声明（类型只打一次，`T a = e0, b = e1, c`），不含 `VarDecl` 时打成表达式列表，混排或两种类型 → 方法级 `Unrepresentable`；`update` 只接受 `Assign`/`Expr`（`VarDecl` → 方法级 `Unrepresentable`）；空 `init` 打 `for (; cond; update)` |
 | `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
 | `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名） |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
@@ -313,7 +315,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Local` | `NameTable` 的变量名 |
 | `OuterThis` | `X.this`：`level` 0 = 顶层类、`level n` = 宿主链第 n 层；名字走 §4.2 的嵌套展开 |
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
-| `ArrayLoad` | `array[index]` |
+| `ArrayLoad` | `array[index]`；数组操作数是 `NewArray` 时加括号（`(new int[3])[0]`），`ArrayInit`（`new int[]{1,2}[0]`）与 `.length`（`new int[3].length`）不加（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策二） |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
 | `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])`/`Seq([Expr(e), Return(None)])` 用表达式形态，其余用块形态。`captures` 按位置替换嵌套 body 里被捕获的 `this`/形参局部；捕获表达式用外层 `TypeTable`/`VarTable` 渲染，体本身仍用嵌套 body 的表 |
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
@@ -367,7 +369,7 @@ pub struct EmitOutput {
 - `decl.initializer`（内联匿名类 `super(...)` 之后的语句、常量体的残余 `<init>`）**不需要**第二次走查，不是漏项：它的语句就是被 demote 之前的 `<init>` 体（或匿名类的 `<init>` 体），而那个方法体在 `prepare` 时已经被 `close_references` 走过一遍；demote 只搬语句、不引入新引用（M4c 收窄口径，取代 #68 里「单元级兜底」的写法）。
 - body 里的局部/匿名类声明同样不在 `close_references` 里走查：它们是独立的 `ClassDecl`（各自一份 classfile），分别走自己的 `close_references`，`local_class` 只决定它们挂在哪里。顺序上是「`prepare` → `enum_body` → `local_class` → `inits`/`emit`」；任何新增的走查都必须证明自己覆盖的是新语句，而不是已走查语句的搬运。
 - **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类且 `super(...)` 首参不是本类自己的外层实例（`expr.super(...)` 不可表达，ADR 0012 §7）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）、`TypeRef::Class` 仍带数组描述符（内部不变量违反，`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
@@ -378,7 +380,7 @@ pub struct EmitOutput {
 2. 确定性：同一 `Unit` + `Ctx` 两次输出逐字节相同；不输出时间戳、绝对路径、哈希序。
 3. 两遍：先建 `NameTable`，再打印；import 集合只由 `NameTable` 决定。
 4. 输出是合法 UTF-8；文件末尾恰好一个 LF。
-5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。
+5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。数组恒为「元素类型 + `[]`」，描述符不落纸。
 6. `Unit` 的成员顺序是 classfile 顺序；`emit` 不重排。
 7. `emit` 不做命名算法：名字由 `names` pass 定（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)），`emit` 不改名、不补名。
 

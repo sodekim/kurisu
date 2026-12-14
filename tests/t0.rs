@@ -29,6 +29,17 @@ struct Case {
     code: Option<String>,
     #[serde(default)]
     args: Vec<String>,
+    /// Compile the fixture with `-g` (the default) or with `-g:none`. A frame's
+    /// array descriptor only reaches the output when there is no
+    /// `LocalVariableTable` to override it (ADR 0031), so `P23` needs the
+    /// no-debug build. The field is additive: absent means `-g`, and the
+    /// manifest schema stays 2.
+    #[serde(default = "default_true")]
+    debug: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[test]
@@ -136,7 +147,13 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         });
     }
     let output = Command::new(javac)
-        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            debug_flag(case),
+            "-d",
+        ])
         .arg(&classes)
         .arg(&source)
         .output()
@@ -208,6 +225,14 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         "{}: generated source must end with exactly one LF",
         case.name
     );
+    // ADR 0031 decision one: no array descriptor may reach the source text.
+    for word in ["[I", "[Ljava"] {
+        assert!(
+            !generated_text.contains(word),
+            "{}: generated source contains the array descriptor {word}:\n{generated_text}",
+            case.name
+        );
+    }
 
     let compile = Command::new(javac)
         .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-d"])
@@ -338,6 +363,14 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 }
 
+fn debug_flag(case: &Case) -> &'static str {
+    if case.debug {
+        "-g"
+    } else {
+        "-g:none"
+    }
+}
+
 fn run_dump(
     bin: &str,
     class_file: &Path,
@@ -436,7 +469,13 @@ fn compile_single(case: &Case, fixtures: &Path, work: &Path, label: &str) -> (Pa
         )
     });
     let output = Command::new(&javac)
-        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            debug_flag(case),
+            "-d",
+        ])
         .arg(&classes)
         .arg(&source)
         .output()

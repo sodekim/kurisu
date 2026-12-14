@@ -18,7 +18,7 @@ pub(crate) use constant::{format_constant, Constant};
 pub(crate) use ctx::Ctx;
 pub(crate) use ctx::{BudgetKind, CodeLookup, CodeUnresolved, EnclosingInfo, Failure};
 pub(crate) use descriptor::{
-    parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
+    class_name_to_type, parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
 };
 pub(crate) use nest_plan::{is_local_like, nest_plan, type_has_local_like, NestLevel, NestPlan};
 pub(crate) use signature::SignatureRef;
@@ -348,7 +348,11 @@ pub(crate) enum FrameType {
     Other,
     /// `null` is compatible with any reference declaration.
     Null,
-    Object(ClassRef),
+    /// Reference evidence, already decoded at the classfile boundary (ADR
+    /// 0031 decision one): `Object_variable_info` names a `CONSTANT_Class`,
+    /// which may be an array class (`[I`, `[Ljava/lang/String;`), so this is a
+    /// `TypeRef` and never a `ClassRef` that still carries a descriptor.
+    Object(TypeRef),
 }
 
 #[derive(Clone, Debug)]

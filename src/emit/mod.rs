@@ -1151,7 +1151,11 @@ fn collect_expr_refs(expr: &Expr, refs: &mut UnitRefs) {
             desc,
             args,
         } => {
-            refs.types.insert(owner.as_str().to_string());
+            // An array `ClassRef` is an identity, not a member owner: it must
+            // never reach `refs.types` (ADR 0031 decision one).
+            if !owner.as_str().starts_with('[') {
+                refs.types.insert(owner.as_str().to_string());
+            }
             for param in &desc.params {
                 collect_type_ref(param, refs);
             }

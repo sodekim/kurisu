@@ -5,27 +5,33 @@
 
 use crate::diag::PassStats;
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
+use crate::ir::table::TypeTable;
 use crate::ir::value::LocalId;
 use crate::model::{BinOpKind, Constant, Ctx, UnOpKind};
 
 pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
     let mut stats = PassStats::default();
-    rewrite(&mut body.root, &mut stats);
+    let Body {
+        root,
+        types,
+        vars: _,
+    } = body;
+    rewrite(root, types, &mut stats);
     stats
 }
 
-fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
+fn rewrite(stmt: &mut Stmt, types: &TypeTable, stats: &mut PassStats) {
     match stmt {
         Stmt::Seq(items) => {
             for item in items.iter_mut() {
-                rewrite(item, stats);
+                rewrite(item, types, stats);
             }
-            promote_seq(items, stats);
+            promote_seq(items, types, stats);
         }
         Stmt::If { then_, else_, .. } => {
-            rewrite(then_, stats);
+            rewrite(then_, types, stats);
             if let Some(else_) = else_ {
-                rewrite(else_, stats);
+                rewrite(else_, types, stats);
             }
         }
         Stmt::While { body, .. }
@@ -33,12 +39,12 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
         | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
         | Stmt::Labeled { body, .. }
-        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
+        | Stmt::Synchronized { body, .. } => rewrite(body, types, stats),
         _ => {}
     }
 }
 
-fn promote_seq(items: &mut Vec<Stmt>, stats: &mut PassStats) {
+fn promote_seq(items: &mut Vec<Stmt>, types: &TypeTable, stats: &mut PassStats) {
     let mut index = 0;
     while index < items.len() {
         if matches!(items.get(index), Some(Stmt::While { .. })) {
@@ -48,7 +54,7 @@ fn promote_seq(items: &mut Vec<Stmt>, stats: &mut PassStats) {
             if try_collection_foreach(items, index, stats) {
                 continue;
             }
-            if try_for(items, index, stats) {
+            if try_for(items, index, types, stats) {
                 continue;
             }
         }
@@ -212,7 +218,7 @@ fn try_collection_foreach(items: &mut Vec<Stmt>, index: usize, stats: &mut PassS
     true
 }
 
-fn try_for(items: &mut Vec<Stmt>, index: usize, stats: &mut PassStats) -> bool {
+fn try_for(items: &mut Vec<Stmt>, index: usize, types: &TypeTable, stats: &mut PassStats) -> bool {
     let Some(Stmt::While {
         cond,
         body: loop_body,
@@ -265,19 +271,56 @@ fn try_for(items: &mut Vec<Stmt>, index: usize, stats: &mut PassStats) -> bool {
         return false;
     };
     let body = Stmt::Seq(remaining);
-    let init: Vec<Stmt> = items.drain(start..index).collect();
+    // Only the longest homogeneous suffix may enter the header: `ForInit` is
+    // either one declaration list of a single type or an expression list
+    // (JLS 8 §14.14.1), so a mixed prefix stays where it is.
+    let split = init_split(items, start, index, types);
+    let init: Vec<Stmt> = items.drain(split..index).collect();
     let for_stmt = Stmt::For {
         init,
         cond: Some(cond),
         update: vec![update],
         body: Box::new(body),
     };
-    if let Some(slot) = items.get_mut(start) {
+    if let Some(slot) = items.get_mut(split) {
         *slot = for_stmt;
     }
     stats.changed = true;
     stats.rewritten = stats.rewritten.saturating_add(1);
     true
+}
+
+/// First index of the homogeneous suffix of `items[start..index]`.
+///
+/// The last candidate decides the form. A declaration extends left over the
+/// declarations whose *resolved* type is equal (`TypeVarId` equality does not
+/// imply equal text); anything else extends left over the non-declarations.
+/// The last statement is always part of its own suffix, so the result is
+/// always `< index`.
+fn init_split(items: &[Stmt], start: usize, index: usize, types: &TypeTable) -> usize {
+    let mut split = index.saturating_sub(1);
+    match items.get(split) {
+        Some(Stmt::VarDecl { ty, .. }) => {
+            let ty = types.resolved(*ty);
+            while split > start {
+                match items.get(split - 1) {
+                    Some(Stmt::VarDecl { ty: previous, .. }) if types.resolved(*previous) == ty => {
+                        split -= 1;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        _ => {
+            while split > start {
+                match items.get(split - 1) {
+                    Some(Stmt::VarDecl { .. }) => break,
+                    _ => split -= 1,
+                }
+            }
+        }
+    }
+    split
 }
 
 fn while_less_than(cond: &Expr) -> Option<(LocalId, LocalId)> {
@@ -678,6 +721,10 @@ fn is_simple_update(stmt: &Stmt, local: LocalId) -> bool {
     }
 }
 
+/// Whether any statement from `start` on reads or writes `local`.
+///
+/// A write counts: a declaration promoted into a `for` header leaves scope
+/// after the loop, so a later write would not compile.
 fn used_after(items: &[Stmt], start: usize, local: LocalId) -> bool {
     items
         .iter()
@@ -694,7 +741,7 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
             target,
             op: _,
             value,
-        } => lvalue_reads(target, local) || expr_reads(value, local),
+        } => lvalue_uses(target, local) || expr_reads(value, local),
         Stmt::CtorCall { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_reads(expr, local),
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_reads(expr, local),
@@ -757,9 +804,12 @@ fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
     }
 }
 
-fn lvalue_reads(target: &LValue, local: LocalId) -> bool {
+/// Whether rendering `target` reads or writes `local`. A local store is a
+/// *use* of the local: `used_after` must not promote a declaration whose
+/// variable is written after the loop (ADR 0029 §3, JLS 8 §14.14.1.1).
+fn lvalue_uses(target: &LValue, local: LocalId) -> bool {
     match target {
-        LValue::Local(_) => false,
+        LValue::Local(target) => *target == local,
         LValue::Field { target, .. } => target
             .as_ref()
             .is_some_and(|target| expr_reads(target, local)),
@@ -1025,6 +1075,184 @@ mod tests {
         assert!(!stats.changed);
         match &body.root {
             Stmt::Seq(items) => assert!(matches!(items.get(1), Some(Stmt::While { .. }))),
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    /// The promoted declaration is out of scope after the loop, so a later
+    /// *write* to it is a reference too: the loop has to stay a `while`.
+    #[test]
+    fn a_write_after_the_loop_keeps_while() {
+        let mut types = TypeTable::default();
+        let int_ty = types.add_resolved(TypeRef::int());
+        let bool_ty = types.add_resolved(TypeRef::boolean());
+        let i = LocalId::new(1, 0);
+        let n = LocalId::new(0, 0);
+        let root = Stmt::Seq(vec![
+            Stmt::VarDecl {
+                local: i,
+                ty: int_ty,
+                init: Some(Expr::new(ExprKind::Const(Constant::Int(0)), int_ty, 0)),
+            },
+            Stmt::While {
+                cond: Expr::new(
+                    ExprKind::BinOp {
+                        op: BinOpKind::Lt,
+                        lhs: Box::new(local_expr(i, int_ty)),
+                        rhs: Box::new(local_expr(n, int_ty)),
+                    },
+                    bool_ty,
+                    0,
+                ),
+                body: Box::new(Stmt::Seq(vec![inc(i, int_ty)])),
+            },
+            assign(i, Expr::new(ExprKind::Const(Constant::Int(5)), int_ty, 0)),
+        ]);
+        let mut body = body(root, types);
+        let stats = run(&mut body, &ctx());
+        assert!(!stats.changed);
+        match &body.root {
+            Stmt::Seq(items) => {
+                assert!(matches!(items.first(), Some(Stmt::VarDecl { .. })));
+                assert!(matches!(items.get(1), Some(Stmt::While { .. })));
+            }
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn same_type_declarations_share_one_for_header() {
+        let mut types = TypeTable::default();
+        let int_ty = types.add_resolved(TypeRef::int());
+        let bool_ty = types.add_resolved(TypeRef::boolean());
+        let i = LocalId::new(1, 0);
+        let j = LocalId::new(2, 0);
+        let n = LocalId::new(0, 0);
+        let root = Stmt::Seq(vec![
+            Stmt::VarDecl {
+                local: i,
+                ty: int_ty,
+                init: Some(Expr::new(ExprKind::Const(Constant::Int(0)), int_ty, 0)),
+            },
+            Stmt::VarDecl {
+                local: j,
+                ty: int_ty,
+                init: Some(Expr::new(ExprKind::Const(Constant::Int(0)), int_ty, 0)),
+            },
+            Stmt::While {
+                cond: Expr::new(
+                    ExprKind::BinOp {
+                        op: BinOpKind::Lt,
+                        lhs: Box::new(local_expr(i, int_ty)),
+                        rhs: Box::new(local_expr(n, int_ty)),
+                    },
+                    bool_ty,
+                    0,
+                ),
+                body: Box::new(Stmt::Seq(vec![
+                    assign(
+                        j,
+                        Expr::new(
+                            ExprKind::BinOp {
+                                op: BinOpKind::Add,
+                                lhs: Box::new(local_expr(j, int_ty)),
+                                rhs: Box::new(local_expr(i, int_ty)),
+                            },
+                            int_ty,
+                            0,
+                        ),
+                    ),
+                    inc(i, int_ty),
+                ])),
+            },
+        ]);
+        let mut body = body(root, types);
+        let stats = run(&mut body, &ctx());
+        assert!(stats.changed);
+        match &body.root {
+            Stmt::Seq(items) => {
+                assert_eq!(items.len(), 1, "both declarations belong in the header");
+                let Some(Stmt::For { init, .. }) = items.first() else {
+                    panic!("expected a for, got {items:?}");
+                };
+                assert_eq!(init.len(), 2);
+                assert!(init.iter().all(|stmt| matches!(stmt, Stmt::VarDecl { .. })));
+            }
+            other => panic!("unexpected root: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_declaration_of_another_type_stays_before_the_loop() {
+        use crate::model::Primitive;
+        let mut types = TypeTable::default();
+        let int_ty = types.add_resolved(TypeRef::int());
+        let long_ty = types.add_resolved(TypeRef::Primitive(Primitive::Long));
+        let bool_ty = types.add_resolved(TypeRef::boolean());
+        let i = LocalId::new(1, 0);
+        let k = LocalId::new(2, 0);
+        let n = LocalId::new(0, 0);
+        let root = Stmt::Seq(vec![
+            Stmt::VarDecl {
+                local: i,
+                ty: int_ty,
+                init: Some(Expr::new(ExprKind::Const(Constant::Int(0)), int_ty, 0)),
+            },
+            Stmt::VarDecl {
+                local: k,
+                ty: long_ty,
+                init: Some(Expr::new(ExprKind::Const(Constant::Long(2)), long_ty, 0)),
+            },
+            Stmt::While {
+                cond: Expr::new(
+                    ExprKind::BinOp {
+                        op: BinOpKind::Lt,
+                        lhs: Box::new(local_expr(i, int_ty)),
+                        rhs: Box::new(local_expr(n, int_ty)),
+                    },
+                    bool_ty,
+                    0,
+                ),
+                body: Box::new(Stmt::Seq(vec![assign(
+                    i,
+                    Expr::new(
+                        ExprKind::BinOp {
+                            op: BinOpKind::Add,
+                            lhs: Box::new(local_expr(i, int_ty)),
+                            rhs: Box::new(Expr::new(
+                                ExprKind::Cast {
+                                    value: Box::new(local_expr(k, long_ty)),
+                                    to: TypeRef::int(),
+                                },
+                                int_ty,
+                                0,
+                            )),
+                        },
+                        int_ty,
+                        0,
+                    ),
+                )])),
+            },
+        ]);
+        let mut body = body(root, types);
+        let stats = run(&mut body, &ctx());
+        assert!(stats.changed);
+        match &body.root {
+            Stmt::Seq(items) => {
+                assert_eq!(items.len(), 2, "the prefix stays put: {items:?}");
+                assert!(
+                    matches!(items.first(), Some(Stmt::VarDecl { local, .. }) if *local == i),
+                    "the int declaration stays before the loop: {items:?}"
+                );
+                let Some(Stmt::For { init, .. }) = items.get(1) else {
+                    panic!("expected a for, got {items:?}");
+                };
+                assert_eq!(init.len(), 1, "only the homogeneous suffix is promoted");
+                assert!(
+                    matches!(init.first(), Some(Stmt::VarDecl { local, .. }) if *local == k),
+                    "the long declaration is the promoted suffix: {init:?}"
+                );
+            }
             other => panic!("unexpected root: {other:?}"),
         }
     }

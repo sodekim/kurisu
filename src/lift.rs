@@ -2236,14 +2236,14 @@ impl<'a> Lifter<'a> {
                     continue;
                 }
                 let declared = self.types.resolved(info.ty);
-                let Some(crate::model::FrameType::Object(class)) =
+                let Some(crate::model::FrameType::Object(frame_ty)) =
                     frame.local(u16::try_from(slot).unwrap_or(u16::MAX))
                 else {
                     continue;
                 };
                 if !declared.is_unknown()
                     && matches!(declared, TypeRef::Class(_) | TypeRef::Array(_, _))
-                    && declared != TypeRef::Class(class.clone())
+                    && declared != *frame_ty
                 {
                     return true;
                 }
@@ -2289,7 +2289,9 @@ impl<'a> Lifter<'a> {
 
 fn frame_type_ref(ty: &crate::model::FrameType) -> Option<TypeRef> {
     match ty {
-        crate::model::FrameType::Object(class) => Some(TypeRef::Class(class.clone())),
+        // The classfile boundary already decoded the descriptor, so an array
+        // frame reaches the lattice as `TypeRef::Array` (ADR 0031 decision one).
+        crate::model::FrameType::Object(ty) => Some(ty.clone()),
         crate::model::FrameType::Null => Some(TypeRef::Class(ClassRef::new("java/lang/Object"))),
         crate::model::FrameType::Other => None,
     }
@@ -3018,7 +3020,9 @@ mod tests {
             frames: vec![StackMapFrame {
                 offset: 2,
                 locals: Vec::new(),
-                stack: vec![FrameType::Object(ClassRef::new("java/lang/String"))],
+                stack: vec![FrameType::Object(TypeRef::Class(ClassRef::new(
+                    "java/lang/String",
+                )))],
             }],
         };
         let method = method("f", "()Ljava/lang/Object;", AccessFlags::STATIC, code);
@@ -3060,7 +3064,7 @@ mod tests {
             frames: vec![StackMapFrame {
                 offset: 1,
                 locals: vec![FrameEntry {
-                    ty: FrameType::Object(ClassRef::new("java/lang/String")),
+                    ty: FrameType::Object(TypeRef::Class(ClassRef::new("java/lang/String"))),
                     slots: 1,
                 }],
                 stack: Vec::new(),
@@ -3075,6 +3079,86 @@ mod tests {
                 .iter()
                 .any(|diag| diag.code == DiagCode::DropFrame),
             "expected DropFrame, got {:?}",
+            lifted.diags
+        );
+    }
+
+    /// A frame whose reference is an array type refines a null value to the
+    /// array, not to a fake class named `[I` (ADR 0031 decision one).
+    #[test]
+    fn an_array_frame_refines_a_value_to_the_array_type() {
+        let array = TypeRef::Array(Box::new(TypeRef::int()), 1);
+        let code = CodeView {
+            max_stack: 1,
+            max_locals: 0,
+            code_len: 3,
+            instrs: vec![
+                instruction(0, Instr::AconstNull),
+                instruction(1, Instr::Goto(2)),
+                instruction(2, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: Vec::new(),
+            lvtt: Vec::new(),
+            frames: vec![StackMapFrame {
+                offset: 2,
+                locals: Vec::new(),
+                stack: vec![FrameType::Object(array.clone())],
+            }],
+        };
+        let method = method("f", "()Ljava/lang/Object;", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        assert!(lifted.diags.is_empty(), "got {:?}", lifted.diags);
+        let null = lifted
+            .values
+            .values
+            .iter()
+            .find(|value| matches!(value.op, ValueOp::Const(crate::model::Constant::Null)))
+            .expect("null constant");
+        assert_eq!(lifted.types.resolved(null.ty), array);
+    }
+
+    /// An array frame that agrees with the declared array type is evidence, not
+    /// a conflict: `declared != TypeRef::Class("[I")` used to drop it.
+    #[test]
+    fn an_array_frame_that_agrees_with_the_declaration_is_kept() {
+        let array = TypeRef::Array(Box::new(TypeRef::int()), 1);
+        let code = CodeView {
+            max_stack: 0,
+            max_locals: 1,
+            code_len: 2,
+            instrs: vec![
+                instruction(0, Instr::Goto(1)),
+                instruction(1, Instr::Return),
+            ],
+            handlers: Vec::new(),
+            lvt: vec![LocalVarEntry {
+                slot: 0,
+                name: Arc::from("a"),
+                ty: array.clone(),
+                start_pc: 0,
+                length: 2,
+            }],
+            lvtt: Vec::new(),
+            frames: vec![StackMapFrame {
+                offset: 1,
+                locals: vec![FrameEntry {
+                    ty: FrameType::Object(array),
+                    slots: 1,
+                }],
+                stack: Vec::new(),
+            }],
+        };
+        let method = method("f", "([I)V", AccessFlags::STATIC, code);
+        let class = class(method.clone());
+        let lifted = lift(&class, &method, &Budget::default()).expect("lift");
+        assert!(
+            !lifted
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::DropFrame),
+            "an agreeing array frame must be kept, got {:?}",
             lifted.diags
         );
     }

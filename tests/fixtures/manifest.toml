@@ -109,6 +109,15 @@ exit = 0
 code = ""
 
 [[case]]
+name = "ForInitHeader"
+kind = "semantic"
+src = "java/ForInitHeader/ForInitHeader.java"
+main = "demo.ForInitHeader"
+stdout = "java/ForInitHeader/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "ForEach"
 kind = "semantic"
 src = "java/ForEach/ForEach.java"
@@ -203,6 +212,26 @@ kind = "semantic"
 src = "java/ArraysVarargs/ArraysVarargs.java"
 main = "demo.ArraysVarargs"
 stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ArrayFrames"
+kind = "semantic"
+src = "java/ArrayFrames/ArrayFrames.java"
+main = "demo.ArrayFrames"
+stdout = "java/ArrayFrames/expected.txt"
+exit = 0
+code = ""
+# ADR 0031: a frame's array descriptor only leaks without a `LocalVariableTable`.
+debug = false
+
+[[case]]
+name = "NewArrayOperand"
+kind = "semantic"
+src = "java/NewArrayOperand/NewArrayOperand.java"
+main = "demo.NewArrayOperand"
+stdout = "java/NewArrayOperand/expected.txt"
 exit = 0
 code = ""
 
