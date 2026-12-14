@@ -302,12 +302,20 @@ _Avoid_: 编译单元 AST、类模型
 _Avoid_: 后处理、emit 预处理
 
 **初始化折叠 (inits)**:
-`prepare` 之后、`emit` 之前跑一次的 class-level **IR-B** 步骤，把各直接 `super` 构造器共享的前导字段存储搬回字段声明、修 `final` 覆盖、规整构造器头与 enum header；不重建实例初始化块。
+`prepare` 之后、`emit` 之前跑一次的 class-level **IR-B** 步骤，把各直接 `super` 构造器共享的前导字段存储搬回字段声明、修 `final` 覆盖、规整构造器头与 enum header；不重建实例初始化块，也不做静态上提。接口字段的顶层直存折回声明是唯一例外——接口没有静态初始化块，那是可编译性要求（[ADR 0029](docs/adr/0029-static-init-drop.md)）。
 _Avoid_: 初值恢复、构造器预处理
 
 **字段初值**:
-写在字段声明上的初始化表达式。实例字段的初值由**初始化折叠**从前导字段存储恢复；static 字段的初值来自 **ConstantValue**，不在 `<clinit>` 里重复搬运。
+写在字段声明上的初始化表达式。实例字段的初值由**初始化折叠**从前导字段存储恢复；static 字段的初值只来自 **ConstantValue**，不从 `<clinit>` 上提。无 `ConstantValue` 的 **blank `static final`** 由 `static {}` 里的赋值满足；`<clinit>` 不可打印时按**静态初始化丢弃**写默认值。
 _Avoid_: 字段默认值、常量初值
+
+**blank `static final`**:
+`static final` 且没有 `ConstantValue` 的字段；按 JLS 8.3.1.2 是合法源码，只要在 `<clinit>` 的正常完成路径上恰好赋值一次。它不是「数据缺失」，反编译器不需要为它造初值，只需要让每条 `putstatic` 变成源码里的赋值（[ADR 0029](docs/adr/0029-static-init-drop.md)）。
+_Avoid_: 空白常量、缺 ConstantValue 的常量
+
+**静态初始化丢弃 (Static Init Drop)**:
+`<clinit>` 无法打印（body 占位、渲染失败、接口无法完全折叠）时的**降级**形态：丢掉整个 `static {}`，把没有初值的 `static final` 字段写成 JVM 默认值，记 `StaticInitDropped`；类照常写出，类初始化的副作用与真值丢失。接口的折叠是**前缀**形式：能折的顶层直存折回声明，其余丢弃（[ADR 0029](docs/adr/0029-static-init-drop.md)）。
+_Avoid_: 静态初始化回退、clinit 删除
 
 **实例初始化块**:
 javac 把类体里的 `{ ... }` 与字段初值按文本顺序合并进每个直接调 `super` 的构造器；v0.1 不重建普通类的块边界，只恢复字段存储；v0.2 只为**匿名类**合成 `super` 之后的必要初始化块。
@@ -370,7 +378,7 @@ _Avoid_: 警告阈值、软限制
 _Avoid_: 绝对上限、最大限制
 
 **降级 (degraded)**:
-输出层无法表达某构造时，退到合法但语义更弱或形状更粗糙的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举、**独立回退类**、保留合成捕获成员、**访问器保留**、kept 的 `$SwitchMap` 形态），并记录诊断；不静默丢弃。
+输出层无法表达某构造时，退到合法但语义更弱或形状更粗糙的 Java 8 形态（如 `throw` 方法体、`static final` 常量替代枚举、**独立回退类**、保留合成捕获成员、**访问器保留**、kept 的 `$SwitchMap` 形态、**静态初始化丢弃**），并记录诊断；不静默丢弃。
 _Avoid_: 回退、忽略
 
 ### 语料与基线
