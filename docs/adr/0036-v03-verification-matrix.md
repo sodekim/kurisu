@@ -1,6 +1,6 @@
 # v0.3 的验证矩阵与重签纪律
 
-状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#89](https://github.com/sodekim/kurisu/issues/89)「v0.3 验证矩阵与 golden/baseline 重签」。输入是 [ADR 0019](./0019-recompile-contract.md)（整树重编译契约与 §6.1–§6.3 身份边界，v0.3 修订来自票 [#87](https://github.com/sodekim/kurisu/issues/87)）、[ADR 0024](./0024-t1-unit-golden.md)（T1 单元 golden）、[ADR 0026](./0026-t2-unit-baseline-ratchet.md)（T2 分层 ratchet）、[ADR 0027](./0027-t0-cross-classfile-fixtures.md)（T0 矩阵）、[ADR 0029](./0029-static-init-drop.md)（静态初始化丢弃）、[ADR 0030](./0030-sugar-restoration.md)（四项糖）、[ADR 0031](./0031-array-type-shape.md)（数组形态）、[ADR 0032](./0032-t2-compile-gate.md)（可编译性门）、[ADR 0033](./0033-dotted-or-flat-class-names.md)（`$` 拼写）、[ADR 0034](./0034-nested-outer-instance-levels.md)（嵌套外部实例），以及 v0.2 在 `main@cac8765` 上的矩阵实测。
+状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#89](https://github.com/sodekim/kurisu/issues/89)「v0.3 验证矩阵与 golden/baseline 重签」。输入是 [ADR 0019](./0019-recompile-contract.md)（整树重编译契约与 §6.1–§6.3 身份边界，v0.3 修订来自票 [#87](https://github.com/sodekim/kurisu/issues/87)）、[ADR 0024](./0024-t1-unit-golden.md)（T1 单元 golden）、[ADR 0026](./0026-t2-unit-baseline-ratchet.md)（T2 分层 ratchet）、[ADR 0027](./0027-t0-cross-classfile-fixtures.md)（T0 矩阵）、[ADR 0029](./0029-static-init-drop.md)（静态初始化丢弃）、[ADR 0030](./0030-sugar-restoration.md)（四项糖）、[ADR 0031](./0031-array-type-shape.md)（数组形态）、[ADR 0032](./0032-t2-compile-gate.md)（可编译性门）、[ADR 0033](./0033-dotted-or-flat-class-names.md)（`$` 拼写）、[ADR 0034](./0034-nested-outer-instance-levels.md)（嵌套外部实例），以及 v0.2 在 `main@cac8765` 上的矩阵实测。并发落定的 [#92](https://github.com/sodekim/kurisu/issues/92)（ADR 0033 §1 修订）与 [#93](https://github.com/sodekim/kurisu/issues/93)（ADR 0035 自足性）已在 §2/§3/§7 并入。
 
 > **编号说明**：本票与 [#93](https://github.com/sodekim/kurisu/issues/93) 并发落定，对方先占 0035（`0035-standalone-self-containment.md`，分支 `t3/standalone-fallback-host-private-nested-types`），本文因此取 **0036**。全局索引由 [#90](https://github.com/sodekim/kurisu/issues/90) 统一复核。
 
@@ -8,7 +8,7 @@
 
 ## 背景
 
-v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19 负）、T1 的 33 个单类 golden 目录 + 30 个单元 registry、T2 的 10 个语料单元与 `schema = 2` 基线。v0.3 要在这三块上回答一个新问题：**8 个修复族（for 初始化器、数组、`$N` 拼写、静态初始化、匿名类内层父类、lambda 体内联、两层 `this$k`、四项糖）各自凭什么算修好了，而整体又凭什么算没修坏。**
+v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19 负）、T1 的 33 个单类 golden 目录 + 30 个单元 registry、T2 的 10 个语料单元与 `schema = 2` 基线。v0.3 要在这三块上回答一个新问题：**8 个修复族（for 初始化器、数组、`$N` 拼写、静态初始化、匿名类内层父类、lambda 体内联、两层 `this$k`、四项糖）各自凭什么算修好了，而整体又凭什么算没修坏。**（并发落定的第九族「自足性」由 [#93](https://github.com/sodekim/kurisu/issues/93) 带来，验证清单按同一判据在 §2 并入。）
 
 三个事实让这件事不能只靠「多加几条用例」解决：
 
@@ -60,25 +60,41 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 | P25 | BlankStaticFinal | case · dir | 0 | blank `static final` 字段由 `static {}` 的 `putstatic` 命中（地址判据，ADR 0029 §2）；声明保留 `static final T x;`、写入留在 `static { x = …; }`；修复前写成 `= 0` 被 javac 拒（101 个类的根因） |
 | P26 | TryResourcesMulti | case · dir | 0 | 相邻两层 TWR 合并成一条 `try (A a = …; B b = …)`；**不半折**（现况的 19 条 javac 错误）；fixture 第二个方法含非资源资源的 `try`，必须保持 `try/finally` 且行为一致（ADR 0030 §4） |
 | P27 | AssertStatement | case · dir | 0 | `assert cond : msg` 与 `$assertionsDisabled` 字段、`<clinit>` store 类级原子地还原/丢弃；`--dump=body` 可见、`--dump-after` 不变（ADR 0030 §3） |
-| P28 | DollarNames | unit · dir | 0 | `$` 分段全合法 → 嵌套写（`Outer.Inner`）；任一段非法 → 整名扁平（`Outer$1Local`）；源码名自带 `$` 的顶层类（`A$B`）；声明名与文件名一律二进制简单名（ADR 0033 §1/§2） |
+| P28 | DollarNames | unit · dir | 0 | ADR 0033 §1 的三段判定：空段 → 整名扁平；有以 ASCII 数字开头的段 → 取**最后一个**作顶层边界（`Outer$1Foo$Inner` → `Outer$1Foo.Inner`）；否则全合法段嵌套、任一段非法整名扁平；源码名自带 `$` 的顶层类（`A$B`）；声明名与文件名一律二进制简单名（ADR 0033 §2） |
 | P29 | StaticInitDropped | unit · dir | 0 | `<clinit>` 折不动 → 丢掉整块、blank `static final` 写默认值、`warn[StaticInitDropped]`；含接口常量 `static {}` 无法完全折叠的形态（ADR 0029 §4）；类照常写出、整树重编译、行为门只证**可运行**（ADR 0029 §3） |
 | P30 | AnonInnerBase | unit · dir | 0 | 匿名类继承**非 static 成员类**：`new Base(args){}`；访问器 marker 按目标构造器的隐藏参数掩码裁掉；基类外层实例首参丢弃 → `super(rest)`（ADR 0015 §8 v0.3 修订 / #84） |
 | P31 | OuterLevels | unit · dir | 0 | 两层以上嵌套：`this$k` 的 `k` 是**直接宿主的实例层**（static 不推进），读点折成目标类 `X.this`、不串接；含一个静态宿主样本（`this$0`）与一个非 static 深链样本（`this$1`/`this$2`）（ADR 0034 §2/§3） |
 | P32 | OverrideShape | unit · dir | 0 | 祖先成员的只读存在性查询三态；只有 `Yes` 打 `@Override`；接口**声明**类不打；覆盖非抽象父方法、接口方法、泛型 bridge 三种形态各一条（ADR 0030 §5 / ADR 0023 §9.1） |
 | N20 | AnonInnerBaseAccessor | unit · dir | 6 | `other.new Inner(...) { }`：匿名类基类要求的外层实例不是本类词法外层 → 不进内联，档 5 `StandaloneIllegal`、`outputs` 精确集合、其余类照写（ADR 0015 §8 v0.3 修订 / #84） |
 
-矩阵因此是 **52 条（32 正例 / 20 负例）**。既有 40 条（P1–P21、N1–N19）原样保留，只加不改。
+矩阵因此是本票的 **52 条（32 正例 / 20 负例）**。既有 40 条（P1–P21、N1–N19）原样保留，只加不改。
+
+**并入两票已落定的验证面**（并发会话在本文成稿期间关闭，各自的结论已把验证面「交 #89」，此处按 §2 的同一判据并入）：
+
+- [#92](https://github.com/sodekim/kurisu/issues/92)（拼写）：ADR 0033 §1 已就地修订为**标记段边界**规则，拒绝面**只保留「整名非法 → 类级 `EmitFailed`」一条**，不新增 `NameUnspellable`。`DollarNames`（P28）的覆盖随之扩到三段判定；**T0 不加负例**（「宿主被内联/宿主缺席」在没有拒绝面之后没有可断言的对象）；拼写纯函数用例归 `model` 单测，不进矩阵。
+- [#93](https://github.com/sodekim/kurisu/issues/93)（自足性，新 ADR 0035）：独立回退不得引用只在宿主词法作用域里绑定的名字，不自足时只能内联或类级 `StandaloneIllegal`。它的六条单元用例并入矩阵：
+
+| # | 用例 | exit | 覆盖 |
+| --- | --- | --- | --- |
+| P33 | SelfContainedLocal | 0 | 局部类继承宿主 `private static` 嵌套类型、唯一使用点在方法体 → 内联 |
+| P34 | SelfContainedInlinedAnon | 0 | 使用点在**已内联的匿名类体**里（ReduceOps 形）→ 内联 |
+| P35 | SelfContainedStaticInit | 0 | `static {}` 里 `new` 的匿名类 → 内联进 `static {}` |
+| N21 | StandaloneNotSelfContained | 6 | 宿主类级签名真逃逸 + 不可内联 → 宿主与该类一起 `StandaloneIllegal` |
+| N22 | SelfContainedHostPlaceholder | 6 | 宿主方法占位 + 无使用点匿名类 → 该类失败、宿主不受影响 |
+| N23 | SelfContainedMultiUse | 6 | 匿名类多使用点 + `private` 父类型 → 该类失败 |
+
+**v0.3 矩阵因此是 58 条（35 正例 / 23 负例）**；P33–P35 / N21–N23 的用例文案以 ADR 0035 与 #93 的结论为准，本文只负责编号与容器。
 
 **四条口径**：
 
 - **每条糖的 fixture 自带「不可还原」方法**：TWR 的非资源资源、String switch 的非模式形态（含 `default-only`）与可还原形态放在同一个 fixture/unit 里，各自一段 `B|` 输出。`#88` 的「识别不到就保持脱糖，绝不半折」因此由行为 diff 直接证明，不另开用例。
-- **病态输入不新增改写种类**：`[unit.mutate]` 的七种（`omit`/`omit_all`/`duplicate`/`relocate`/`patch_major`/`truncate`/`corrupt_zip`）仍是穷举面（ADR 0027 §4）。`$` **整名非法**这条负例在 javac 8 产物上不可达——entry 级改写不改 `this_class` 的常量池名字，所以造不出「源码不可拼写」的类；该判据归 [#92](https://github.com/sodekim/kurisu/issues/92)，本矩阵不为它预留空槽。
+- **病态输入不新增改写种类**：`[unit.mutate]` 的七种（`omit`/`omit_all`/`duplicate`/`relocate`/`patch_major`/`truncate`/`corrupt_zip`）仍是穷举面（ADR 0027 §4）。`$` **整名非法**这条负例在 javac 8 产物上不可达——entry 级改写不改 `this_class` 的常量池名字，所以造不出「源码不可拼写」的类；#92 已定「拒绝面只保留整名非法」，因此矩阵本来也不需要它（见上）。
 - **降级用例的行为门只证「可运行」，不证「语义保真」**（ADR 0029 的后果：丢块必然丢副作用）。`P29` 的 fixture 必须让被丢的副作用不可观察（初始化只写无人读的字段、抛异常的分支不触发），因此它的 `stdout` 只证明「降级后整树仍能编译、能跑」。这条写进验收文档 §7 的偏差清单，防止以后被当成「丢块无害」的证据。
 - **红→绿证据在提交说明里**：fixture + 实现 + golden 同一个提交（一个族一个提交）；说明里贴两段输出——把实现回退后同一条用例的失败（T0 的退出码/重编译首行、编译门的 `errors`/`first`）与带实现后的通过。**不制造红提交**（每次提交都要能绿），**不用 `#[ignore]` 挂新增用例**（ADR 0026 §5 拒绝过这类平时不跑的开关）。
 
-### 3 T1：registry 30 → 35、单类 golden 33 → 39，以及大面积变化的四条纪律
+### 3 T1：registry 30 → 38、单类 golden 33 → 39，以及大面积变化的四条纪律
 
-**增量**：`P28`–`P32` 五个 exit 0 单元进 `tests/golden_units.rs::UNITS`（30 → **35**），每个新增单类 case 各带一份 v0.1 风格 golden（33 → **39** 个目录，`tests/golden.rs::FIXTURES` 31 → **37**）。`N20` 只进 T0 —— T1 恒为 exit 0（ADR 0024 §7）。
+**增量**：`P28`–`P32` 五个 exit 0 单元与自足性的 `P33`–`P35` 三个 exit 0 单元进 `tests/golden_units.rs::UNITS`（30 → **38**），每个新增单类 case 各带一份 v0.1 风格 golden（33 → **39** 个目录，`tests/golden.rs::FIXTURES` 31 → **37**）。`N20`–`N23` 只进 T0 —— T1 恒为 exit 0（ADR 0024 §7）。#92 对 `DollarNames` 的扩展**不新增登记**（同一 unit 多一个「独立回退的局部宿主 + 它的成员类 + 同包兄弟类引用」的形态）；#93 的 T1 golden 钉住内联形态（声明位置、匿名类体内的 `new`、捕获遮蔽降档、`static {}` 内联），断言不再出现「独立回退类引用 `Host.Private`」。
 
 > **计数勘误**：本票第一轮口头给的「单类 golden 33 → 38」把 §2 表里的 6 条单类用例（P22–P27）算成了 5 条；以本节与 §2 表为准，是 33 → 39。
 
@@ -128,15 +144,16 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 3. **重签记录**：每次签名一行（日期、commit、为何签）+ **逐族 delta 表**（`errors`/`error_files`/四桶/`stage`）。本节是 v0.3 文档的重心，对应 v0.2 文档的 §3「两次重签」。
 4. **可编译性门**：起点表（§1 首签）+ 终签表（每单元 0）+ 翻面说明（`parse → attr` 那一次的 `errors` 上升为什么不是回归）。v0.2 没有这一节。
 5. **三条率**：两列（v0.2 终值、v0.3 终值）加差值；口径指 ADR 0026 §3，不复制字段表。
-6. **验证面**：T0 矩阵 52 条（新增 12 条按族列）、T1 registry 增量（5 单元 + 6 单类 golden）、三形态与双跑的结论、每条新用例的「红→绿」指向其提交。
+6. **验证面**：T0 矩阵 58 条（本票 12 条 + #93 的 6 条，按族列）、T1 registry 增量（本票 5 单元 + 自足性 3 单元、6 个单类 golden）、三形态与双跑的结论、每条新用例的「红→绿」指向其提交。
 7. **已知边界与偏差**：沿用 v0.2 §6 的编号风格——降级用例行为门只证可运行、独立回退身份偏差（ADR 0019 §6.1–§6.3）、`asm`/`edge_javac7` 空树、#92/#93 的未决面与记账口径。
 8. **复现命令**：`tools/release_check.sh`（含 T2 段）与全量 T2 两条，逐字可粘贴。
 
-### 7 与未决票的关系
+### 7 与已决票、未决票的关系
 
-- **[#92](https://github.com/sodekim/kurisu/issues/92)（不可拼写类名的拒绝口径）**：本矩阵不预留槽位。若它选拒绝口径，加一条 exit 6 单元负例、编号顺延到 `N21`；若选照拼，`DollarNames` 不变。`$` 族在 T0 只锁 ADR 0033 已定的两种拼写，不替 #92 猜判据。
-- **[#93](https://github.com/sodekim/kurisu/issues/93)（独立回退类引用宿主 private 嵌套类型）**：同一规则，落定后再加例。它的记账不得污染 #82 的 delta —— `DollarNames`/拼写族只记「语法错消失」，不记「文件变绿」；`#93` 修好后的变化单独成族。
-- **[#90](https://github.com/sodekim/kurisu/issues/90)（规格与里程碑收敛）**：本文的 §2 表进规格 §9.2 的矩阵（P22–P32 / N20），§3 的纪律进规格 §9.3，§1/§4/§5 进 §9.4 与 §9.6，§6 的骨架由验收文档承载。规格不复制本 ADR 的字段与判据，只留指针。
+- **[#92](https://github.com/sodekim/kurisu/issues/92)（拼写）已关闭**：ADR 0033 §1 改为标记段边界，不新增拒绝面，T0 不加负例，T1 扩 `DollarNames`（见 §2 的并入段）。本矩阵为它预留的「`N21` 顺延」位置改为给自足性使用。
+- **[#93](https://github.com/sodekim/kurisu/issues/93)（自足性）已关闭**，落 ADR 0035：六条单元用例并入 P33–P35 / N21–N23，T1 registry +3。它的记账规则不变：`#82` 的拼写 delta 只记「语法错消失」，不记「文件变绿」；自足性修好后的「degraded 降 / failed 升」单独成族，不污染 #82 的 delta。
+- **[#94](https://github.com/sodekim/kurisu/issues/94) / [#95](https://github.com/sodekim/kurisu/issues/95)（#93 暴露的新票）**：同一规则——**不预留槽位**，落定后按 §2 的判据加例、编号顺延到 `N24` 起；它们的用例文案以各自结论为准。
+- **[#90](https://github.com/sodekim/kurisu/issues/90)（规格与里程碑收敛）**：本文的 §2 表进规格 §9.2 的矩阵（P22–P35 / N20–N23，共 58 条），§3 的纪律进规格 §9.3，§1/§4/§5 进 §9.4 与 §9.6，§6 的骨架由验收文档承载。规格不复制本 ADR 的字段与判据，只留指针。
 
 ### 8 已知边界与不承诺
 
@@ -145,6 +162,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 - **8 个非空单元 0 错误是终签线**，不是 T2 断言；到不了 0 的单元按 ADR 0032 §10 处置（修，或把现状签进 baseline 并在验收文档排除）。
 - **首签会暴露 6 个单元的未知编译面**（4 个 edge 变体、`asm`/`edge_javac7` 的空树自证）。那些数字是风险输入，不是承诺；写进 #90 的风险清单。
 - **`rt` 的 0 错误依赖类池与 emitter 在 13k 文件规模上的行为不变**：编译门只证明「javac 接受」，不证明行为等价（行为等价归 T0/T1）。
+- **自足性只保证同一次运行内**：跨单元悬空引用仍不检测（ADR 0035 的边界）；宿主被本次内联/缺席时的拼写错误是 javac 符号错，不是拒绝面（#92 的取舍）。
 
 ## 考虑过的选项
 
@@ -164,12 +182,13 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 - **用 T2 当唯一证据、T0 只加少量用例**。被拒。T2 不进 CI，合入门里就没有任何可编译性证据。
 - **新增单类用例不开 golden，只靠 T0 行为门**。被拒。for 头、括号、assert、TWR 都是**形状**问题，行为 diff 看不见；golden 是唯一的面。
 - **把机械谓词做成入库脚本**。被拒。谓词随 pass 死掉，入库就变成要维护的工具；提交里贴命令与结果足够审计。
+- **把 #92/#93 的验证面留在各自票里、不进矩阵**。被拒。两票的结论都写了「验证面交 #89」，矩阵是唯一事实源；漏接就会出现「决策说加例、矩阵没地方放」，下一轮施工只能靠读俩票拼。
 
 ## 后果
 
 - `corpus/baseline.toml` 与 `corpus/MANIFEST.toml` 升 `schema = 3`，由 v0.3 第一档的零修复全量运行首签（ADR 0032 §7/§8）。
-- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 6 条 `[[unit]]`（P28–P32、N20）；`tests/t0_units.rs::MATRIX` 40 → 52。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
-- `tests/golden_units.rs::UNITS` 30 → 35；`tests/golden.rs::FIXTURES` 31 → 37；`tests/golden/units/` 新增 5 个目录、`tests/golden/` 新增 6 个目录。
+- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 12 条 `[[unit]]`（P28–P35、N20–N23）；`tests/t0_units.rs::MATRIX` 40 → 58。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
+- `tests/golden_units.rs::UNITS` 30 → 38；`tests/golden.rs::FIXTURES` 31 → 37；`tests/golden/units/` 新增 8 个目录、`tests/golden/` 新增 6 个目录。
 - `tests/t2.rs` 的 `SCHEMA` 升 3 与 `CompileTable` 落地（ADR 0032 §7）。
 - `tools/release_check.sh` 增 T2 段与 `KURISU_RELEASE_SKIP_T2`；`docs/release/v0.3-acceptance.md` 按 §6 建骨架，数字由末档签名填入。
 - `docs/adr/0019` §6、`0024` §7、`0026` §6、`0027` §6 各加一句指向本文的指针；判据与字段仍以各自 ADR 为准。

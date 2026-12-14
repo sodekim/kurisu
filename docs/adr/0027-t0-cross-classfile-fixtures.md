@@ -189,7 +189,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 
 刻意不做的构造型负例：`AccessorUnresolved`（要非 javac 的访问器形状）、`EnumConstantHostUnsupported`（ADR 0021 已取代该形态）。`EnumSwitchUnresolved` 原先在此列，M4 收口补成 P19：它不需要摘 holder，只要 enum 本身走降级形态（用户静态初始化器即可），所以构造并不脆弱。
 
-> **v0.3 补充（[ADR 0036](./0036-v03-verification-matrix.md) §2）**：矩阵扩到 **52 条（32 正例 / 20 负例）**，新增 P22–P32 与 N20，既有 40 条只加不改。
+> **v0.3 补充（[ADR 0036](./0036-v03-verification-matrix.md) §2）**：矩阵扩到 **58 条（35 正例 / 23 负例）**，新增 P22–P35 与 N20–N23，既有 40 条只加不改。
 >
 > - **`StandaloneIllegal` 从上面的「刻意不做」转为可做**：票 [#84](https://github.com/sodekim/kurisu/issues/84) 把档 5 的触发面钉在「匿名类基类要求的外层实例不是本类词法外层」与「独立顶层类写不出访问器父构造器的 `super`」，两者都由 javac 8 直接产出（`other.new Inner(...) { }`），不再需要非法基类。用例是 N20 `AnonInnerBaseAccessor`。
 > - **`$` 整名非法**这条负例仍然不存在：ADR 0027 §4 的 entry 级改写不改 `this_class` 的常量池名字，造不出「源码不可拼写」的类；该判据归 [#92](https://github.com/sodekim/kurisu/issues/92)，矩阵不为它预留空槽。
