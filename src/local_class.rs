@@ -2261,6 +2261,10 @@ fn fold_captures(
         method.elided_params = 0;
         method.param_slots = Some(param_slots.clone());
     }
+    // Calls inside the local class's own methods (e.g. a `createSplit`
+    // factory calling its own constructor) carry the same capture arguments
+    // as the host body and must drop the same descriptor positions.
+    prune_capture_args_decl(decl, target, &capture_params);
     Some((FoldMode::Clean, bindings, capture_params))
 }
 
@@ -4166,6 +4170,32 @@ mod tests {
         ));
         ctor.body = Some(ctor_body);
         decl.methods.push(ctor);
+        // A method of the local class itself also constructs `new Local(...)`
+        // with the capture arguments in the original descriptor positions.
+        let mut make = method_decl(method_info("make", "()V", None));
+        let zero = crate::ir::table::TypeVarId(0);
+        make.body = Some(Body {
+            root: Stmt::Seq(vec![Stmt::Expr(Expr::new(
+                ExprKind::Invoke {
+                    kind: crate::model::InvokeKind::Special,
+                    owner: target.clone(),
+                    name: Arc::from("<init>"),
+                    desc: MethodDescriptor::parse("(Ldemo/H;Ljava/lang/String;I)V")
+                        .expect("descriptor"),
+                    args: vec![
+                        Expr::new(ExprKind::New(target.clone()), zero, 0),
+                        Expr::new(ExprKind::Local(local1), zero, 0),
+                        Expr::new(ExprKind::Const(crate::model::Constant::Int(7)), zero, 0),
+                        Expr::new(ExprKind::Local(local3), zero, 0),
+                    ],
+                },
+                zero,
+                0,
+            ))]),
+            types: TypeTable::default(),
+            vars: VarTable::default(),
+        });
+        decl.methods.push(make);
 
         let mut host_types = TypeTable::default();
         let host_int = host_types.add_resolved(TypeRef::int());
@@ -4200,6 +4230,26 @@ mod tests {
         assert_eq!(ctor.info.desc.to_string(), "(Ljava/lang/String;)V");
         assert_eq!(ctor.param_slots, Some(vec![2]));
         assert_eq!(folded.2, vec![0, 2]);
+        let make = decl
+            .methods
+            .iter()
+            .find(|method| &*method.info.name == "make")
+            .expect("make method");
+        let Stmt::Seq(stmts) = &make.body.as_ref().expect("body").root else {
+            panic!("expected a seq");
+        };
+        let Stmt::Expr(Expr {
+            kind: ExprKind::Invoke { args, .. },
+            ..
+        }) = &stmts[0]
+        else {
+            panic!("expected a constructor invoke");
+        };
+        assert_eq!(args.len(), 2, "New plus the declared argument");
+        assert!(matches!(
+            args[1].kind,
+            ExprKind::Const(crate::model::Constant::Int(7))
+        ));
     }
 
     #[test]
