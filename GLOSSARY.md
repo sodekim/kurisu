@@ -392,7 +392,7 @@ _Avoid_: 回退、忽略
 ### 语料与基线
 
 **基线 (Baseline)**:
-按**输入单元**聚合的 T2 计数快照，用来判定「不回退」；它不是 golden，不记逐类 verdict；编译面以 `[compile]` 子表只记计数与**错误族**，不做行为或身份判定，也不做绝对值判定（[ADR 0029](docs/adr/0032-t2-compile-gate.md)）。
+按**输入单元**聚合的 T2 计数快照，用来判定「不回退」；它不是 golden，不记逐类 verdict；编译面以 `[compile]` 子表只记计数与**错误族**，不做行为或身份判定，也不做绝对值判定（[ADR 0032](docs/adr/0032-t2-compile-gate.md)）。
 _Avoid_: 期望值、golden、阈值表
 
 **翻转 (Verdict Flip)**:
@@ -418,7 +418,7 @@ _Avoid_: 输出文本、日志行
 _Avoid_: 预处理、样本篡改
 
 **可编译性门 (Compile Gate)**:
-T2 对每个**输入单元**的**输出树**执行一次**整树重编译**、按**错误族**计数的验证面；只做 ratchet，不做行为或身份判定（[ADR 0029](docs/adr/0032-t2-compile-gate.md)）。
+T2 对每个**输入单元**的**输出树**执行一次**整树重编译**、按**错误族**计数的验证面；只做 ratchet，不做行为或身份判定（[ADR 0032](docs/adr/0032-t2-compile-gate.md)）。
 _Avoid_: 编译门、T2 重编译门、编译检查
 
 **错误族 (Error Family)**:
@@ -426,7 +426,7 @@ javac 诊断按 `compiler.err.*` key 归入 syntax / symbol / semantic / other �
 _Avoid_: 错误类型、错误类别、诊断族
 
 **区制 (Regime)**:
-一次**整树重编译**实际到达的 javac 阶段（`parse` / `enter` / `attr` / `flow` / `complete`）；解析族有错时语义族一条不出，所以族计数只在同一区制内可比（[ADR 0029](docs/adr/0032-t2-compile-gate.md)）。
+一次**整树重编译**实际到达的 javac 阶段（`parse` / `enter` / `attr` / `flow` / `complete`）；解析族有错时语义族一条不出，所以族计数只在同一区制内可比（[ADR 0032](docs/adr/0032-t2-compile-gate.md)）。
 _Avoid_: 阶段、停止阶段、phase
 
 **编译门依赖 (Compile Classpath)**:
