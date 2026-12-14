@@ -183,15 +183,16 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 
 ### 4.2 源码名
 
-- `ClassRef` 的源码名 = 包 + 简单名。简单名按 `$` 切分，**当且仅当**首段之后每一段都是合法 Java 标识符：全部合法 → `a.b.Outer.Inner`；任一段非法（空段、数字开头、非标识符字符）→ **整名扁平** `a.b.Outer$1Local`。规则只有一份实现（`ClassRef::source_type_name`），`NameTable`、签名渲染、类字面量都走它（ADR 0033）。
+- `ClassRef` 的源码名 = 包 + 简单名。简单名按 `$` 切分，判定顺序固定：**首段为空或首段之后有空段** → 整名扁平；否则若有**以 ASCII 数字开头的段**（javac 局部/匿名标记），取**最后一个**这样的段作顶层名边界，前缀用 `$` 连接、其余用 `.` 连接（`Outer$1Foo$Inner` → `Outer$1Foo.Inner`，`Outer$1Foo$1Bar` → 整名扁平）；否则首段之后每段都是合法标识符 → 嵌套（`a.b.Outer.Inner`），任一段非法 → 整名扁平。规则只有一份实现（`ClassRef::source_type_name`），`NameTable`、签名渲染、类字面量都走它；`NameTable` 不再单判 `is_local_like`（ADR 0033）。
 - unit-local 事实覆盖规则：根类用声明名，内联局部类用 `inner_name` 裸名，枚举常量体不打印（下一条）。
 - 整个二进制简单名不是合法标识符 → 类级 `EmitFailed`，不发明名字（ADR 0015 §4 / ADR 0019 §4）。
+- 拼写不查「本次运行写了哪些类」：名字层是 `Unit` 上的纯函数，无跨 unit 元数据；可见性（ADR 0023）与可解析性（ADR 0032 编译门）都不在拼写谓词里。整名不是合法标识符是唯一的拼写拒绝；宿主被内联/宿主缺席不新增拒绝（ADR 0033 §1）。
 - 签名与类字面量必须经 `NameTable`：签名渲染收一个 `&dyn Fn(&ClassRef) -> String`；类字面量在 `render.rs` 特判 `Constant::Class`。`Constant::java_literal` 只服务 `dump`。
 - `inner_name` 为 `None` 的匿名类没有嵌套源码名，只能扁平出现（根或独立回退类）；它出现在签名/字段里时按 §3.3 的 `is_local_like` 门判级。
 - `dump` 与诊断用点号视图（`ClassRef::source_name()`）：那是调试拼写，不是源码拼写。
 - 声明名与文件名一律二进制简单名（`TopDollar$Bar.java` / `class TopDollar$Bar`）；`top_level_simple_name` 已删除。
 - 枚举常量体（ADR 0021 §5）没有源码名，只有「常量列表里的一段类体」这个形态：`NameTable` 把 body 映射到它的宿主 enum，任何位置都不打印 `p/E$1` 这类名字。唯一可表达的引用是 static 成员 owner——javac 把「body 继承自宿主的 static 成员」的 `getstatic`/`putstatic`/`invokestatic` owner 写成 body——它打印宿主名（`E$1.B` → `E.B`、`E$1.helper()` → `E.helper()`、`E$1.counter` → `E.counter`）；实例成员走「未限定」形态（§5.4）。
-- 已知盲区（ADR 0033「已知盲区」有实测与票号）：`Outer$A$B` 段内 `$` 贪心拆成 `Outer.A.B`；`Outer$1Foo$Inner` 的扁平名在输出树里可能不存在；外部真顶层 `$` 类会被当成成员链拆开。
+- 已知盲区（ADR 0033「已知盲区」有实测与票号）：`Outer$A$B` 段内 `$` 贪心拆成 `Outer.A.B`；成员挂在**被内联**的局部/匿名宿主下时边界拼写没有可解析的顶层类（javac 符号错；不新增拒绝，真出现时靠提升宿主）；外部真顶层 `$` 类会被当成成员链拆开。
 
 ### 4.3 import
 
