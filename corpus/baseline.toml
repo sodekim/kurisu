@@ -39,29 +39,56 @@ skipped = 23
 
 [jdk8_rt.compile]
 classpath = []
-error_files = 14
-errors = 114
-first = "java/lang/Package.java:195: ';' expected"
+error_files = 3198
+errors = 35183
+first = "com/oracle/webservices/internal/api/EnvelopeStyleFeature.java:4: cannot find symbol   symbol:   class Style   location: @interface com.oracle.webservices.internal.api.EnvelopeStyle"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 5624
-other_errors = 0
-other_files = 0
-semantic_errors = 0
-semantic_files = 0
+ms = 19763
+other_errors = 2622
+other_files = 193
+semantic_errors = 9826
+semantic_files = 1091
 sources = 13003
 stage = "parse"
-symbol_errors = 0
-symbol_files = 0
-syntax_errors = 114
-syntax_files = 14
+symbol_errors = 22725
+symbol_files = 1909
+syntax_errors = 10
+syntax_files = 5
 
 [jdk8_rt.compile.codes]
-"compiler.err.expected" = 77
-"compiler.err.illegal.start.of.expr" = 24
-"compiler.err.illegal.start.of.type" = 9
-"compiler.err.not.stmt" = 1
-"compiler.err.premature.eof" = 3
+"compiler.err.already.defined" = 211
+"compiler.err.already.defined.in.clinit" = 1
+"compiler.err.array.req.but.found" = 281
+"compiler.err.cant.apply.symbol" = 20
+"compiler.err.cant.apply.symbols" = 1350
+"compiler.err.cant.assign.val.to.final.var" = 2062
+"compiler.err.cant.deref" = 54
+"compiler.err.cant.resolve" = 269
+"compiler.err.cant.resolve.args" = 2470
+"compiler.err.cant.resolve.location" = 19319
+"compiler.err.cant.resolve.location.args" = 620
+"compiler.err.cyclic.inheritance" = 1
+"compiler.err.does.not.override.abstract" = 63
+"compiler.err.doesnt.exist" = 47
+"compiler.err.foreach.not.applicable.to.type" = 7
+"compiler.err.icls.cant.have.static.decl" = 139
+"compiler.err.illegal.start.of.type" = 10
+"compiler.err.incomparable.types" = 397
+"compiler.err.mod.not.allowed.here" = 4
+"compiler.err.name.clash.same.erasure.no.override" = 29
+"compiler.err.non-static.cant.be.ref" = 55
+"compiler.err.not.def.access.class.intf.cant.access" = 2
+"compiler.err.not.def.public.cant.access" = 5
+"compiler.err.not.within.bounds" = 2
+"compiler.err.operator.cant.be.applied" = 34
+"compiler.err.operator.cant.be.applied.1" = 37
+"compiler.err.override.incompatible.ret" = 21
+"compiler.err.prob.found.req" = 7478
+"compiler.err.recursive.ctor.invocation" = 20
+"compiler.err.ref.ambiguous" = 15
+"compiler.err.report.access" = 159
+"compiler.err.type.found.req" = 1
 
 [jdk8_rt.degraded_codes]
 AccessorKept = 595
@@ -114,8 +141,8 @@ StructDepthExceeded = 36
 StructVisitExceeded = 139
 
 [jdk8_rt.timing]
-peak_rss_kb = 1626856
-total_ms = 86635
+peak_rss_kb = 1626144
+total_ms = 80664
 
 [commons_lang3]
 candidates = 369
@@ -147,7 +174,7 @@ errors = 366
 first = "org/apache/commons/lang3/AnnotationUtils$1.java:38: incompatible types: invalid method reference     incompatible types: java.lang.Object cannot be converted to java.lang.Class<?>"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 1704
+ms = 1604
 other_errors = 77
 other_files = 9
 semantic_errors = 212
@@ -197,8 +224,8 @@ CopyRejected = 5
 StructVisitExceeded = 3
 
 [commons_lang3.timing]
-peak_rss_kb = 46760
-total_ms = 1118
+peak_rss_kb = 46296
+total_ms = 1089
 
 [guava]
 candidates = 1936
@@ -225,27 +252,43 @@ skipped = 15
 
 [guava.compile]
 classpath = ["failureaccess"]
-error_files = 2
-errors = 9
-first = "com/google/common/reflect/Types$ClassOwnership$3.java:3: '{' expected"
+error_files = 321
+errors = 2187
+first = "com/google/common/base/Absent.java:13: incompatible types: com.google.common.base.Absent<java.lang.Object> cannot be converted to com.google.common.base.Optional<T>"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 802
-other_errors = 0
-other_files = 0
-semantic_errors = 0
-semantic_files = 0
+ms = 3110
+other_errors = 278
+other_files = 13
+semantic_errors = 969
+semantic_files = 136
 sources = 729
-stage = "parse"
-symbol_errors = 0
-symbol_files = 0
-syntax_errors = 9
-syntax_files = 2
+stage = "enter"
+symbol_errors = 940
+symbol_files = 172
+syntax_errors = 0
+syntax_files = 0
 
 [guava.compile.codes]
-"compiler.err.expected" = 7
-"compiler.err.not.stmt" = 1
-"compiler.err.premature.eof" = 1
+"compiler.err.already.defined" = 3
+"compiler.err.cant.apply.symbol" = 10
+"compiler.err.cant.apply.symbols" = 68
+"compiler.err.cant.assign.val.to.final.var" = 137
+"compiler.err.cant.deref" = 2
+"compiler.err.cant.resolve" = 132
+"compiler.err.cant.resolve.args" = 284
+"compiler.err.cant.resolve.location" = 469
+"compiler.err.cant.resolve.location.args" = 55
+"compiler.err.does.not.override.abstract" = 59
+"compiler.err.icls.cant.have.static.decl" = 5
+"compiler.err.incomparable.types" = 4
+"compiler.err.invalid.mref" = 3
+"compiler.err.name.clash.same.erasure.no.override" = 78
+"compiler.err.non-static.cant.be.ref" = 9
+"compiler.err.operator.cant.be.applied" = 5
+"compiler.err.operator.cant.be.applied.1" = 3
+"compiler.err.prob.found.req" = 810
+"compiler.err.report.access" = 51
 
 [guava.degraded_codes]
 AccessorKept = 97
@@ -286,8 +329,8 @@ CopyRejected = 19
 StructVisitExceeded = 7
 
 [guava.timing]
-peak_rss_kb = 125512
-total_ms = 2915
+peak_rss_kb = 125536
+total_ms = 2806
 
 [jackson_databind]
 candidates = 736
@@ -319,7 +362,7 @@ errors = 792
 first = "com/fasterxml/jackson/databind/AnnotationIntrospector.java:197: cannot find symbol   symbol:   class Typing   location: @interface com.fasterxml.jackson.databind.annotation.JsonSerialize"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 2207
+ms = 2206
 other_errors = 17
 other_files = 3
 semantic_errors = 527
@@ -374,8 +417,8 @@ CopyRejected = 1
 StructVisitExceeded = 8
 
 [jackson_databind.timing]
-peak_rss_kb = 92760
-total_ms = 2471
+peak_rss_kb = 91984
+total_ms = 2432
 
 [asm]
 candidates = 38
@@ -429,8 +472,8 @@ UnsupportedVersion = 38
 UnsupportedVersion = 38
 
 [asm.timing]
-peak_rss_kb = 8136
-total_ms = 2
+peak_rss_kb = 8044
+total_ms = 3
 
 [edge_javac8]
 candidates = 25
@@ -462,7 +505,7 @@ errors = 1
 first = "edge/Local.java:15: variable value might not have been initialized"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 603
+ms = 602
 other_errors = 1
 other_files = 1
 semantic_errors = 0
@@ -484,8 +527,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8.timing]
-peak_rss_kb = 14064
-total_ms = 44
+peak_rss_kb = 14212
+total_ms = 48
 
 [edge_javac25]
 candidates = 25
@@ -517,7 +560,7 @@ errors = 1
 first = "edge/Local.java:15: variable value might not have been initialized"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 702
+ms = 601
 other_errors = 1
 other_files = 1
 semantic_errors = 0
@@ -539,8 +582,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac25.timing]
-peak_rss_kb = 14116
-total_ms = 40
+peak_rss_kb = 13896
+total_ms = 43
 
 [edge_javac8_nodebug]
 candidates = 25
@@ -572,7 +615,7 @@ errors = 2
 first = "edge/Local.java:15: cannot find symbol   symbol:   variable p1   location: class Helper"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 701
+ms = 601
 other_errors = 0
 other_files = 0
 semantic_errors = 1
@@ -594,8 +637,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8_nodebug.timing]
-peak_rss_kb = 14064
-total_ms = 47
+peak_rss_kb = 14188
+total_ms = 37
 
 [edge_javac8_extra]
 candidates = 5
@@ -642,8 +685,8 @@ syntax_files = 0
 [edge_javac8_extra.compile.codes]
 
 [edge_javac8_extra.timing]
-peak_rss_kb = 50220
-total_ms = 565
+peak_rss_kb = 50392
+total_ms = 377
 
 [edge_javac7]
 candidates = 8
@@ -696,6 +739,6 @@ UnsupportedVersion = 8
 UnsupportedVersion = 8
 
 [edge_javac7.timing]
-peak_rss_kb = 7256
+peak_rss_kb = 7260
 total_ms = 1
 

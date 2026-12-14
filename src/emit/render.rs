@@ -96,7 +96,10 @@ fn render_class_inner(
         );
         if let Some(raw) = &class.signature {
             if let Ok(sig) = signature::parse_class(raw.as_str()) {
-                header.push_str(&signature::render_type_params(&sig.type_params));
+                header.push_str(&signature::render_type_params(
+                    &sig.type_params,
+                    &class_spelling(table),
+                ));
             }
         }
         header.push_str(" {");
@@ -154,16 +157,22 @@ fn render_class_inner(
             Ok(sig)
                 if signature::validate_class(&sig, class.super_.as_ref(), &class.interfaces) =>
             {
-                type_params = signature::render_type_params(&sig.type_params);
+                type_params =
+                    signature::render_type_params(&sig.type_params, &class_spelling(table));
                 class_params = sig.type_params.clone();
                 if !is_enum {
                     if let Some(super_) = &class.super_ {
                         if super_.as_str() != "java/lang/Object" {
-                            super_text = Some(signature::render_type(&sig.super_));
+                            super_text =
+                                Some(signature::render_type(&sig.super_, &class_spelling(table)));
                         }
                     }
                 }
-                interfaces_text = sig.interfaces.iter().map(signature::render_type).collect();
+                interfaces_text = sig
+                    .interfaces
+                    .iter()
+                    .map(|ty| signature::render_type(ty, &class_spelling(table)))
+                    .collect();
             }
             Ok(_) => diags.push(DiagError::new(
                 Stage::Emit,
@@ -537,8 +546,15 @@ fn source_simple_name(class: &ClassDecl) -> String {
     }
     match &class.inner_name {
         Some(name) => name.to_string(),
-        None => class.name.top_level_simple_name().to_string(),
+        // ADR 0033 §2: the declared name is the binary simple name.
+        None => class.name.binary_simple_name().to_string(),
     }
+}
+
+/// ADR 0033 §3: signature rendering takes the unit's spelling function as a
+/// closure, so `model` never depends on `emit`.
+fn class_spelling(table: &NameTable) -> impl Fn(&ClassRef) -> String + '_ {
+    move |class| table.class_name(class)
 }
 
 /// Java 8 local classes may be `final`/`abstract`, but never carry a
@@ -622,7 +638,7 @@ fn render_field(
     if let Some(raw) = &field.info.signature {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &field.info.desc, class_params) => {
-                rendered = signature::render_type(&sig);
+                rendered = signature::render_type(&sig, &class_spelling(table));
             }
             Ok(_) => diags.push(DiagError::new(
                 Stage::Emit,
@@ -835,7 +851,10 @@ fn method_signature(
             Ok(sig) if signature::validate_method(&sig, &visible_desc, class_params) => {
                 let mut line = pad.clone();
                 line.push_str(&method_modifiers(method, class));
-                line.push_str(&signature::render_type_params(&sig.type_params));
+                line.push_str(&signature::render_type_params(
+                    &sig.type_params,
+                    &class_spelling(table),
+                ));
                 // A constructor omits its return type; every other method,
                 // including a void one, must spell it. Otherwise a generic
                 // `void add(T)` signature becomes `add(T)`.
@@ -846,7 +865,7 @@ fn method_signature(
                         signature::TypeSig::Primitive(crate::model::Primitive::Void)
                     )
                 {
-                    line.push_str(&signature::render_type(&sig.ret));
+                    line.push_str(&signature::render_type(&sig.ret, &class_spelling(table)));
                     line.push(' ');
                 }
                 line.push_str(&name);
@@ -878,7 +897,10 @@ fn method_signature(
                         .map(|class| table.class_name(class))
                         .collect()
                 } else {
-                    sig.throws.iter().map(signature::render_type).collect()
+                    sig.throws
+                        .iter()
+                        .map(|ty| signature::render_type(ty, &class_spelling(table)))
+                        .collect()
                 };
                 if !throws.is_empty() {
                     line.push_str(" throws ");
@@ -934,7 +956,7 @@ fn render_params_with_types(
                 table.checked_type_name(param)?
             } else {
                 match types.get(signature_index) {
-                    Some(ty) => signature::render_type(ty),
+                    Some(ty) => signature::render_type(ty, &class_spelling(table)),
                     None => table.checked_type_name(param)?,
                 }
             };
@@ -944,7 +966,10 @@ fn render_params_with_types(
                 && index >= signature_offset
             {
                 if let Some(signature::TypeSig::Array(elem)) = types.get(signature_index) {
-                    text = format!("{}...", signature::render_type(elem));
+                    text = format!(
+                        "{}...",
+                        signature::render_type(elem, &class_spelling(table))
+                    );
                 } else {
                     text.push_str("...");
                 }
@@ -1211,7 +1236,7 @@ fn render_local_type(
     if let Some(raw) = body.types.get(ty).and_then(|var| var.signature.as_ref()) {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &resolved, class_params) => {
-                rendered = signature::render_type(&sig);
+                rendered = signature::render_type(&sig, &class_spelling(table));
             }
             Ok(_) => diags.push(
                 DiagError::new(
@@ -2451,6 +2476,13 @@ fn expr_text_inner(
         )
     };
     match &expr.kind {
+        ExprKind::Const(Constant::Class(ty)) => {
+            // ADR 0033 §3: a class literal is a *source type name*, so it goes
+            // through the name table, not through the constant-pool literal
+            // (`Constant::java_literal` keeps the dotted dump spelling).
+            let text = table.checked_type_name(ty)?;
+            Ok((format!("{text}.class"), PREC_ATOM))
+        }
         ExprKind::Const(constant) => {
             let text = format_constant(constant).ok_or_else(|| {
                 DiagError::new(

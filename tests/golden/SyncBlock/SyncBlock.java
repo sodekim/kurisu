@@ -44,7 +44,7 @@ public class SyncBlock {
     }
 
     void classBlock() {
-        synchronized (demo.SyncBlock.class) {
+        synchronized (SyncBlock.class) {
             this.n += 4;
         }
         return;

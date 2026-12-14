@@ -7,7 +7,7 @@ public class ArraysVarargs {
 
     static {
         boolean t0;
-        t0 = !demo.ArraysVarargs.class.desiredAssertionStatus();
+        t0 = !ArraysVarargs.class.desiredAssertionStatus();
         $assertionsDisabled = t0;
     }
 

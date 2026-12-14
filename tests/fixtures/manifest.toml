@@ -768,6 +768,34 @@ diagnostics = []
 exit = 0
 summary = "candidates=7 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# P28 (ADR 0033 §1-§3): one spelling rule for `$` class names. The unit covers
+# every print site that used to bypass `NameTable` - a class signature whose
+# type argument is the class itself (`DollarNames$1Unused`), a class literal
+# (`Proxy.class`), the declaration/file name of a top-level `$` class
+# (`A$B`), and the member chain under a standalone local host
+# (`DollarNames$1Host.Inner`). The three local hosts have no use point, so they
+# fall back to same-package top-level classes (tier 4, ADR 0015 §8) - that is
+# what makes their `$` names visible in the output at all.
+[[unit]]
+name = "DollarNames"
+unit = "units/DollarNames"
+main = "demo.DollarNamesProbe"
+stdout = "units/DollarNames/expected.txt"
+outputs = [
+    "demo/A$B.java",
+    "demo/DollarNames$1Host.java",
+    "demo/DollarNames$1Unused.java",
+    "demo/DollarNames$1User.java",
+    "demo/DollarNames.java",
+]
+diagnostics = [
+    "warn[AnonymousShapeDiverged]",
+    "warn[AnonymousShapeDiverged]",
+    "warn[AnonymousShapeDiverged]",
+]
+exit = 0
+summary = "candidates=9 files=5 failed=0 skipped=0 placeholders=0 degraded=3"
+
 [[unit]]
 name = "NoSuchPath"
 input = "{work}/missing-classes"

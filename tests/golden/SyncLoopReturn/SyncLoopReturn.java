@@ -115,7 +115,7 @@ public class SyncLoopReturn {
 
     static int classLock(int k) {
         int s = 0;
-        synchronized (demo.SyncLoopReturn.class) {
+        synchronized (SyncLoopReturn.class) {
             int i = 0;
             while (!(i >= k)) {
                 if (i != 2) {

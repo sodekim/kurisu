@@ -18,7 +18,8 @@ pub(crate) use constant::{format_constant, zero_value, Constant};
 pub(crate) use ctx::Ctx;
 pub(crate) use ctx::{BudgetKind, CodeLookup, CodeUnresolved, EnclosingInfo, Failure};
 pub(crate) use descriptor::{
-    class_name_to_type, parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
+    class_name_to_type, is_identifier, parse_field_descriptor, ClassRef, MethodDescriptor,
+    Primitive, TypeRef,
 };
 pub(crate) use nest_plan::{is_local_like, nest_plan, type_has_local_like, NestLevel, NestPlan};
 pub(crate) use signature::SignatureRef;

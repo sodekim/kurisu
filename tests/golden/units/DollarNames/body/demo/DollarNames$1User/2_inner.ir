@@ -1,0 +1,5 @@
+body inner (demo.DollarNames.1Host) -> demo.DollarNames.1Host.Inner access=-
+  seq
+    return
+      invoke virtual demo.DollarNames.1Host.make() -> demo.DollarNames.1Host.Inner  ty=demo.DollarNames.1Host.Inner  bci=1
+        local x1.0  ty=demo.DollarNames.1Host  bci=0

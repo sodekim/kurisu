@@ -1,0 +1,16 @@
+body inlineSelfReference () -> java.lang.String access=static
+  seq
+    decl x0.0 : demo.DollarNames.1Self
+      invoke special demo.DollarNames.1Self.<init>() -> void  ty=demo.DollarNames.1Self  bci=4
+        new demo.DollarNames.1Self  ty=demo.DollarNames.1Self  bci=0
+    decl x1.0 : demo.DollarNames.1Self
+      invoke special demo.DollarNames.1Self.<init>() -> void  ty=demo.DollarNames.1Self  bci=12
+        new demo.DollarNames.1Self  ty=demo.DollarNames.1Self  bci=8
+    return
+      binop add  ty=java.lang.String  bci=24
+        binop add  ty=java.lang.String  bci=24
+          invoke virtual demo.DollarNames.1Self.size() -> java.lang.Integer  ty=java.lang.Integer  bci=24
+            local x0.0  ty=demo.DollarNames.1Self  bci=23
+          const ":"  ty=java.lang.String  bci=30
+        invoke virtual demo.DollarNames.1Self.size() -> java.lang.Integer  ty=java.lang.Integer  bci=36
+          local x1.0  ty=demo.DollarNames.1Self  bci=35

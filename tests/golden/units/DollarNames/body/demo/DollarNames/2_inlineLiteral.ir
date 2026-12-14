@@ -1,0 +1,21 @@
+body inlineLiteral () -> java.lang.String access=static
+  seq
+    decl x0.0 : demo.DollarNames.1Proxy
+      invoke special demo.DollarNames.1Proxy.<init>() -> void  ty=demo.DollarNames.1Proxy  bci=4
+        new demo.DollarNames.1Proxy  ty=demo.DollarNames.1Proxy  bci=0
+    decl x1.0 : demo.DollarNames.1Proxy
+      invoke special demo.DollarNames.1Proxy.<init>() -> void  ty=demo.DollarNames.1Proxy  bci=12
+        new demo.DollarNames.1Proxy  ty=demo.DollarNames.1Proxy  bci=8
+    decl x2.0 : java.lang.Class
+      const demo.DollarNames.1Proxy.class  ty=java.lang.Class  bci=16
+    return
+      binop add  ty=java.lang.String  bci=27
+        binop add  ty=java.lang.String  bci=27
+          binop add  ty=java.lang.String  bci=27
+            invoke virtual java.lang.Class.getName() -> java.lang.String  ty=java.lang.String  bci=27
+              local x2.0  ty=java.lang.Class  bci=26
+            const ":"  ty=java.lang.String  bci=33
+          invoke virtual demo.DollarNames.1Proxy.tag() -> java.lang.String  ty=java.lang.String  bci=39
+            local x0.0  ty=demo.DollarNames.1Proxy  bci=38
+        invoke virtual demo.DollarNames.1Proxy.tag() -> java.lang.String  ty=java.lang.String  bci=46
+          local x1.0  ty=demo.DollarNames.1Proxy  bci=45

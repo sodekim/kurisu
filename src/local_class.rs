@@ -18,8 +18,8 @@ use crate::ir::unit::{CaptureBinding, ClassDecl, ClassKind, Unit};
 use crate::ir::value::LocalId;
 use crate::ir::walk::find_class_mut;
 use crate::model::{
-    is_local_like, AccessFlags, ClassFile, ClassRef, FieldInfo, ImplMethod, MethodDescriptor,
-    MethodInfo, TypeRef,
+    is_identifier, is_local_like, AccessFlags, ClassFile, ClassRef, FieldInfo, ImplMethod,
+    MethodDescriptor, MethodInfo, TypeRef,
 };
 
 /// One local or anonymous class of the output unit, already prepared into a
@@ -771,15 +771,6 @@ fn self_entry(class: &ClassFile) -> Option<&crate::model::InnerClassEntry> {
 /// a local class keeps its source name there.
 fn is_anonymous(class: &ClassFile) -> bool {
     self_entry(class).is_none_or(|entry| entry.inner_name.is_none())
-}
-
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first == '_' || first == '$' || first.is_alphabetic())
-        && chars.all(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric())
 }
 
 /// The declaration a candidate's output unit holds, anywhere in the tree:
