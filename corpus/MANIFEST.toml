@@ -26,8 +26,38 @@
 #
 # All entries are local-only. T2 fails when a unit, a file count, a tree
 # checksum or a source archive checksum does not match. It never skips.
+#
+# `schema = 3` (ADR 0032 §8): `[[deps]]` and a per-entry `compile_cp` are the
+# compile gate's third classpath. They feed `javac` only; the extraction run
+# keeps `-cp` empty, so the v0.2 and v0.3 decompile numbers stay comparable
+# (ADR 0026 §2). `source` is the local copy under `corpus/` and mirrors the
+# corpus entries; every dependency is checked by `sha256` before the gate uses
+# it, exactly like a unit's source archive.
 
-schema = 2
+schema = 3
+
+# The compile gate's dependencies, referenced by id from `compile_cp`. Each one
+# is the Maven Central artifact of the version the unit was built from.
+[[deps]]
+id = "jackson_annotations"
+url = "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.17.0/jackson-annotations-2.17.0.jar"
+source = "downloads/jackson-annotations-2.17.0.jar"
+sha256 = "8562569a001d46e84ea23802257e33c8f68b24eb47c1e0efd133a0372c512959"
+license = "Apache-2.0"
+
+[[deps]]
+id = "jackson_core"
+url = "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-core/2.17.0/jackson-core-2.17.0.jar"
+source = "downloads/jackson-core-2.17.0.jar"
+sha256 = "55be130f6a68038088a261856c4e383ce79957a0fc1a29ecb213a9efd6ef4389"
+license = "Apache-2.0"
+
+[[deps]]
+id = "failureaccess"
+url = "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar"
+source = "downloads/failureaccess-1.0.1.jar"
+sha256 = "a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26"
+license = "Apache-2.0"
 
 [[corpus]]
 id = "jdk8_rt"
@@ -38,6 +68,7 @@ subdir = "rt"
 license = "GPLv2+CE"
 attribution = "OpenJDK 8 rt.jar from Eclipse Temurin 8.0.504+1, all 19,502 .class entries."
 local_only = true
+compile_cp = []
 file_count = 19502
 source = "downloads/rt.jar"
 sha256 = "1166665601d9b1587682e2540cff6a31b0c7028211d2e07adb9ad30e1699eca3"
@@ -53,6 +84,7 @@ subdir = "libs/commons-lang3-3.14.0"
 license = "Apache-2.0"
 attribution = "Apache Commons Lang 3.14.0. The spec's 3,244-class segment is attributed to cfr_tests/src_8, but the verified research note's 3,244 are the four library jars listed here; per-jar counts match (403 + 2018 + 784 + 39)."
 local_only = true
+compile_cp = []
 file_count = 403
 source = "downloads/commons-lang3-3.14.0.jar"
 sha256 = "7b96bf3ee68949abb5bc465559ac270e0551596fa34523fddf890ec418dde13c"
@@ -68,6 +100,7 @@ subdir = "libs/guava-33.0.0-jre"
 license = "Apache-2.0"
 attribution = "Google Guava 33.0.0-jre, 2,018 classes."
 local_only = true
+compile_cp = ["failureaccess"]
 file_count = 2018
 source = "downloads/guava-33.0.0-jre.jar"
 sha256 = "f4d85c3e4d411694337cb873abea09b242b664bb013320be6105327c45991537"
@@ -83,11 +116,12 @@ subdir = "libs/jackson-databind-2.17.0"
 license = "Apache-2.0"
 attribution = "Jackson Databind 2.17.0, 784 classes."
 local_only = true
+compile_cp = ["jackson_annotations", "jackson_core"]
 file_count = 784
 source = "downloads/jackson-databind-2.17.0.jar"
 sha256 = "d0ed5b54cb1b0bbb0828e24ce752a43a006dc188b34e3a4ae3238acc7b637418"
 tree_sha256 = "11c2fcb5abaedcf011ee47beac8b15ff52472275051e516b9c66c399f10f5732"
-note = "Excludes META-INF/versions/9/module-info.class (one UnsupportedMultiRelease warn). All 784 classes are major 52; 20 package-info entries are skipped by name. Its jackson-core/annotations dependencies are absent by design: -cp is always empty and the pool's Missing negative cache covers them."
+note = "Excludes META-INF/versions/9/module-info.class (one UnsupportedMultiRelease warn). All 784 classes are major 52; 20 package-info entries are skipped by name. Its jackson-core/annotations dependencies are absent from the decompile run by design: -cp stays empty there and the pool's Missing negative cache covers them. `compile_cp` feeds the compile gate only (ADR 0032 §8)."
 
 [[corpus]]
 id = "asm"
@@ -98,6 +132,7 @@ subdir = "libs/asm-9.6"
 license = "BSD-3-Clause"
 attribution = "OW2 ASM 9.6, 39 class entries including its top-level module-info.class."
 local_only = true
+compile_cp = []
 file_count = 39
 source = "downloads/asm-9.6.jar"
 sha256 = "3c6fac2424db3d4a853b669f4e3d1d9c3c552235e19a319673f887083c2303a1"
@@ -113,6 +148,7 @@ subdir = "edge/classes/javac8"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
+compile_cp = []
 file_count = 26
 source = ""
 sha256 = ""
@@ -128,6 +164,7 @@ subdir = "edge/classes/javac25"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
+compile_cp = []
 file_count = 26
 source = ""
 sha256 = ""
@@ -143,6 +180,7 @@ subdir = "edge/classes/javac8-nodebug"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
+compile_cp = []
 file_count = 26
 source = ""
 sha256 = ""
@@ -158,6 +196,7 @@ subdir = "edge/classes/javac8-extra"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
+compile_cp = []
 file_count = 5
 source = ""
 sha256 = ""
@@ -173,6 +212,7 @@ subdir = "edge/classes/javac7"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
+compile_cp = []
 file_count = 8
 source = ""
 sha256 = ""

@@ -826,6 +826,7 @@ schema = 3
 [[deps]]
 id    = "jackson_core"          # 门实际用的 compile_cp 里引用的名字
 url   = "…"
+source = "downloads/jackson-core-2.17.0.jar"   # corpus/ 下的本地副本
 sha256 = "…"
 license = "Apache-2.0"
 
@@ -834,7 +835,7 @@ id = "jackson_databind"
 compile_cp = ["jackson_annotations", "jackson_core"]   # 其余单元为空数组
 ```
 
-- 三个 `[[deps]]`：`jackson_core`、`jackson_annotations`（供 `jackson_databind`）、`failureaccess`（供 `guava`）；每条 `id`/`url`/`sha256`/`license` 非空并逐条校验（ADR 0032 §8）。
+- 三个 `[[deps]]`：`jackson_core`、`jackson_annotations`（供 `jackson_databind`）、`failureaccess`（供 `guava`）；每条 `id`/`url`/`source`/`sha256`/`license` 非空并逐条校验（ADR 0032 §8）。`source` 与 `[[corpus]].source` 同形（`corpus/` 下的相对路径），让「门用哪个 jar」显式可读，不靠 URL 尾段猜。
 - `compile_cp` 只服务**编译门**，不进单元枚举、不改类池、不喂给解压运行。
 - `file_count`/`tree_sha256`/`sha256(source)` 三条校验不变（ADR 0026 §2）。
 
