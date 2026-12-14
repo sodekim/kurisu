@@ -112,6 +112,15 @@
 - 判据细化（实现时实测的三支）：① 首参是 `OuterThis` 且**等于**父类要求的外层类 → 丢首参；② 首参是 `OuterThis` 且**是**父类要求外层类的子类型（`class C extends A { class D extends A.B { ... } }`，javac 8 实测 `super(...)` 合法）→ 同样丢首参，判据取 `TypeHierarchy::is_subtype == Yes`，`Unknown` 不收；③ javac 删掉 `this$k` 字段、构造器只把首参转发给 `super`（jar 工具链剥无用字段后的 `final class LocalCache$EntryIterator` 形态）→ 按 ADR 0011 §6 的「零字段」修订处理，参数照常省略。**不做**的：另一个外层实例（真正的 `expr.super`）、以及 `Outer$Mid$Leaf` 这类两层以上嵌套——后者的 `this$k` 命名约定（`this$0` 是直接宿主，与深度无关）还没对齐，仍是类级失败。
 - 已知盲区只影响「按源码重编译」，不会输出非法 Java：不能表达的形态一律落在上面的拒绝档。
 
+> **v0.3 修订（#84，匿名类与访问器构造器）**：本节的判据从「实参形状 + `this$k` 名字」收敛成一条**目标构造器隐藏参数掩码**，并推广到匿名类。
+>
+> 1. **外部实例字段按类型识别**：`this$k` 字段的判据是「`desc` == 宿主链上的某一层、`final` + `synthetic`」，名字 `this$k` 不参与。`k` 是 enclosing-type 链长（`static` 断链归零、同名冲突继续加 `$`），只作注记；`OuterThis.level` 是宿主链下标（0 = 最外层），两者不是一回事。本节第 1 条「`level` 对应 `this$k` 的 `k`」作废。
+> 2. **两层以上**：`Outer$Mid$Leaf extends Outer$Mid$Base` 与单层同判据——首参是 `OuterThis` 且类型等于目标类要求的外层实例、或 `TypeHierarchy::is_subtype == Yes` 的子类型 → `super(rest)`。本节「两层以上仍是类级失败」作废。
+> 3. **访问器 marker 按形状识别**：`super`/`this`/`new` 的尾部形参是 local/anonymous-like 的 `$<数字>` 名、实参是 `null`、且 `top_level(marker) == top_level(target)` → 裁掉形参与实参。删掉「目标必须是非 static 成员类」与「输入不是 local/anonymous」两个闸门：javac 的 marker 类名取**最外层类**（`Pattern$1` 的 marker 就是 `Pattern$1`，`ProcessBuilder$Redirect$1` 的是 `ProcessBuilder$1`），不是目标类自己。裁剪时在构造器上记 `accessor_trimmed`。
+> 4. **匿名类**：`nest` 只负责裁 marker；匿名类的可见实参表由 `local_class` 决定——`new Base(可见实参) { ... }`，本类外层实例一律省略。首参不是本类外层实例（`o.new Inner(...) { }`）→ 不进内联，落 ADR 0015 §8 档 5。
+> 5. **失败口径**：独立回退类的构造器头曾裁掉 marker（父类构造器是访问器构造器）→ 档 5 `StandaloneIllegal`，不把 marker 类型改写成 `Object`（`super` 位置没有接受 marker 的源码构造器）；`expr.super(...)` 与头不可打印（phi、不可渲染实参）仍为 `CtorUnrepresentable`。
+> 6. **归因更正**：本节 ③ 写「javac 删掉 `this$k` 字段」；本仓库实测的 javac 8（Temurin `1.8.0_504`）与 `javac 25 --release 8` 在等价 fixture 上都写 `this$0` + `putfield`。该形态仍须支持（guava `LocalCache$EntryIterator`），但来源应归给非本仓库 javac 8 的工具链。
+
 ### 8 enum 构造器
 
 - **简单 enum**（ADR 0004 §5.4 的判定，`prepare` 同时看构造器头）：构造器省略前导 `(String, int)` header（`elided_params = 2`、`enum_header = true`），丢掉 `super(Enum)` 整条，`this(...)` 委托丢掉前两个实参。head 不是 `Enum.<init>(String,int)`、或 header 参数在别处被引用（非 javac 产物）→ `prepare` 直接按复杂枚举输出，不拒绝。

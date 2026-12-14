@@ -103,6 +103,8 @@
 
 > **v0.2 修订（#64 修复回合，M1b）**：两条内联形态的补丁。① 基类是**非静态成员类**时，外部实例实参在 `new Inner(args) { ... }` 里是隐式的：字节码 `super(outer, args)` 的第一个实参丢弃，只写出 `args`。② 基类是**局部/匿名类**时没有内联形态——宿主拼不出它的源码名（它是另一份同包独立 `.java`）——按 §8 档 4 独立回退，并由 §7 的传递提升把基类一起提升；这一档记 `AnonymousShapeDiverged`，不是 `StandaloneIllegal`。
 
+> **v0.3 修订（#84，访问器构造器与限定外层实例）**：匿名类的 `new Base(args)` 实参分两步取：① `nest` 已按目标构造器的隐藏参数掩码裁掉访问器 marker；② 基类是**非静态成员类**时，再丢掉「本类外层实例」首参。首参的判定与 ADR 0012 §7 同源——它必须绑定到本类的词法外层实例（构造器首参，调用点实参是宿主 `this`/其子类型），且类型等于基类要求的外层类或 `Verdict::Yes` 子类型；不是（`o.new Inner(...) { }`）→ 不进内联，档 5 `StandaloneIllegal`。基类构造器是访问器构造器、而该类又不能内联时，同样档 5——独立顶层类写不出私有父构造器的 `super`。
+
 ### 7 独立回退类：固定形态
 
 > **v0.2 修订（[ADR 0022](./0022-cross-classfile-synthetic-members.md)）**：「按引用点保留对应 `access$` 方法」不可行——javac 8 拒绝用户声明的 `access$NNN`（与它合成的访问器硬冲突）。ADR 0022 §4 改为保留调用 + 改名为 `$access$NNN` 的 helper；owner 不在输出单元时方法级 `AccessorUnresolved`。
@@ -135,6 +137,8 @@
 - 独立回退类本身仍按本表递归：它的方法里的局部/匿名类可以内联，也可以再回退。
 - 档 2 的退出码 4 来自宿主方法占位；如果宿主方法本来就被丢弃（synthetic/access$ 等）而没有占位，独立类是死代码，退出 0。
 - `CaptureDiverged` 只表示源码形状保留合成成员，不表示失败；`LocalAnonEscaped`/`AnonymousShapeDiverged`/`LocalClassInLambda` 同理。
+
+> **v0.3 修订（#84）**：档 5 的触发面增加两条：① 独立回退类的构造器头曾裁掉访问器 marker（基类构造器私有，独立顶层类写不出 `super`）；② 匿名类基类要求的外层实例不是本类外层实例（`o.new Inner(...) { }`）。两条都落 `StandaloneIllegal`，不新增档位，也不把 marker 改写成 `Object`。
 
 ### 9 失败口径、诊断与退出码
 
