@@ -2,7 +2,7 @@
 
 状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#89](https://github.com/sodekim/kurisu/issues/89)「v0.3 验证矩阵与 golden/baseline 重签」。输入是 [ADR 0019](./0019-recompile-contract.md)（整树重编译契约与 §6.1–§6.3 身份边界，v0.3 修订来自票 [#87](https://github.com/sodekim/kurisu/issues/87)）、[ADR 0024](./0024-t1-unit-golden.md)（T1 单元 golden）、[ADR 0026](./0026-t2-unit-baseline-ratchet.md)（T2 分层 ratchet）、[ADR 0027](./0027-t0-cross-classfile-fixtures.md)（T0 矩阵）、[ADR 0029](./0029-static-init-drop.md)（静态初始化丢弃）、[ADR 0030](./0030-sugar-restoration.md)（四项糖）、[ADR 0031](./0031-array-type-shape.md)（数组形态）、[ADR 0032](./0032-t2-compile-gate.md)（可编译性门）、[ADR 0033](./0033-dotted-or-flat-class-names.md)（`$` 拼写）、[ADR 0034](./0034-nested-outer-instance-levels.md)（嵌套外部实例），以及 v0.2 在 `main@cac8765` 上的矩阵实测。并发落定的 [#92](https://github.com/sodekim/kurisu/issues/92)（ADR 0033 §1 修订）与 [#93](https://github.com/sodekim/kurisu/issues/93)（ADR 0035 自足性）已在 §2/§3/§7 并入。
 
-> **编号说明**：本票与 [#93](https://github.com/sodekim/kurisu/issues/93) 并发落定，对方先占 0035（`0035-standalone-self-containment.md`，分支 `t3/standalone-fallback-host-private-nested-types`），本文因此取 **0036**。全局索引由 [#90](https://github.com/sodekim/kurisu/issues/90) 统一复核。
+> **编号说明**：本票与 [#93](https://github.com/sodekim/kurisu/issues/93) 并发落定，对方先占 0035（[独立回退类的自足性](./0035-standalone-self-containment.md)），本文因此取 **0036**。全局索引由 [#90](https://github.com/sodekim/kurisu/issues/90) 统一复核。
 
 本文只定**证据的组织方式**：哪些修复族用什么容器证明、T0/T1 的增量、`schema = 3` 什么时候签、大面积 golden 变化怎么评审、三条率怎么算「不回退」、哪些门进 CI、验收文档长什么样。判据、字段与产物形态分别属于上面各篇 ADR，本文不重开。
 
@@ -72,7 +72,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 **并入两票已落定的验证面**（并发会话在本文成稿期间关闭，各自的结论已把验证面「交 #89」，此处按 §2 的同一判据并入）：
 
 - [#92](https://github.com/sodekim/kurisu/issues/92)（拼写）：ADR 0033 §1 已就地修订为**标记段边界**规则，拒绝面**只保留「整名非法 → 类级 `EmitFailed`」一条**，不新增 `NameUnspellable`。`DollarNames`（P28）的覆盖随之扩到三段判定；**T0 不加负例**（「宿主被内联/宿主缺席」在没有拒绝面之后没有可断言的对象）；拼写纯函数用例归 `model` 单测，不进矩阵。
-- [#93](https://github.com/sodekim/kurisu/issues/93)（自足性，新 ADR 0035）：独立回退不得引用只在宿主词法作用域里绑定的名字，不自足时只能内联或类级 `StandaloneIllegal`。它的六条单元用例并入矩阵：
+- [#93](https://github.com/sodekim/kurisu/issues/93)（自足性，[ADR 0035](./0035-standalone-self-containment.md)）：独立回退不得引用只在宿主词法作用域里绑定的名字，不自足时只能内联或类级 `StandaloneIllegal`。它的六条单元用例并入矩阵：
 
 | # | 用例 | exit | 覆盖 |
 | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 | N22 | SelfContainedHostPlaceholder | 6 | 宿主方法占位 + 无使用点匿名类 → 该类失败、宿主不受影响 |
 | N23 | SelfContainedMultiUse | 6 | 匿名类多使用点 + `private` 父类型 → 该类失败 |
 
-**v0.3 矩阵因此是 58 条（35 正例 / 23 负例）**；P33–P35 / N21–N23 的用例文案以 ADR 0035 与 #93 的结论为准，本文只负责编号与容器。
+**v0.3 矩阵因此是 58 条（35 正例 / 23 负例）**；P33–P35 / N21–N23 的用例文案以 [ADR 0035](./0035-standalone-self-containment.md) 与 #93 的结论为准，本文只负责编号与容器。
 
 **四条口径**：
 
@@ -151,7 +151,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 ### 7 与已决票、未决票的关系
 
 - **[#92](https://github.com/sodekim/kurisu/issues/92)（拼写）已关闭**：ADR 0033 §1 改为标记段边界，不新增拒绝面，T0 不加负例，T1 扩 `DollarNames`（见 §2 的并入段）。本矩阵为它预留的「`N21` 顺延」位置改为给自足性使用。
-- **[#93](https://github.com/sodekim/kurisu/issues/93)（自足性）已关闭**，落 ADR 0035：六条单元用例并入 P33–P35 / N21–N23，T1 registry +3。它的记账规则不变：`#82` 的拼写 delta 只记「语法错消失」，不记「文件变绿」；自足性修好后的「degraded 降 / failed 升」单独成族，不污染 #82 的 delta。
+- **[#93](https://github.com/sodekim/kurisu/issues/93)（自足性）已关闭**，落 [ADR 0035](./0035-standalone-self-containment.md)：六条单元用例并入 P33–P35 / N21–N23，T1 registry +3。它的记账规则不变：`#82` 的拼写 delta 只记「语法错消失」，不记「文件变绿」；自足性修好后的「degraded 降 / failed 升」单独成族，不污染 #82 的 delta。
 - **[#94](https://github.com/sodekim/kurisu/issues/94) / [#95](https://github.com/sodekim/kurisu/issues/95)（#93 暴露的新票）**：同一规则——**不预留槽位**，落定后按 §2 的判据加例、编号顺延到 `N24` 起；它们的用例文案以各自结论为准。
 - **[#90](https://github.com/sodekim/kurisu/issues/90)（规格与里程碑收敛）**：本文的 §2 表进规格 §9.2 的矩阵（P22–P35 / N20–N23，共 58 条），§3 的纪律进规格 §9.3，§1/§4/§5 进 §9.4 与 §9.6，§6 的骨架由验收文档承载。规格不复制本 ADR 的字段与判据，只留指针。
 
@@ -162,7 +162,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 - **8 个非空单元 0 错误是终签线**，不是 T2 断言；到不了 0 的单元按 ADR 0032 §10 处置（修，或把现状签进 baseline 并在验收文档排除）。
 - **首签会暴露 6 个单元的未知编译面**（4 个 edge 变体、`asm`/`edge_javac7` 的空树自证）。那些数字是风险输入，不是承诺；写进 #90 的风险清单。
 - **`rt` 的 0 错误依赖类池与 emitter 在 13k 文件规模上的行为不变**：编译门只证明「javac 接受」，不证明行为等价（行为等价归 T0/T1）。
-- **自足性只保证同一次运行内**：跨单元悬空引用仍不检测（ADR 0035 的边界）；宿主被本次内联/缺席时的拼写错误是 javac 符号错，不是拒绝面（#92 的取舍）。
+- **自足性只保证同一次运行内**：跨单元悬空引用仍不检测（[ADR 0035](./0035-standalone-self-containment.md) 的边界）；宿主被本次内联/缺席时的拼写错误是 javac 符号错，不是拒绝面（#92 的取舍）。
 
 ## 考虑过的选项
 
