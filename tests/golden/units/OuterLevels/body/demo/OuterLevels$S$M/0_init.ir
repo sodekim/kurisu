@@ -1,0 +1,7 @@
+body <init> (demo.OuterLevels.S) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.OuterLevels.S.M.m : int
+      local x0.0  ty=demo.OuterLevels.S.M  bci=9
+      const 3  ty=int  bci=10
+    return

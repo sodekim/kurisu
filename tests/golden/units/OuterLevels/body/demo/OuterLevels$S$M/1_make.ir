@@ -1,0 +1,5 @@
+body make () -> demo.OuterLevels.S.M.N access=-
+  seq
+    return
+      invoke special demo.OuterLevels.S.M.N.<init>() -> void  ty=demo.OuterLevels.S.M.N  bci=5
+        new demo.OuterLevels.S.M.N  ty=demo.OuterLevels.S.M.N  bci=0

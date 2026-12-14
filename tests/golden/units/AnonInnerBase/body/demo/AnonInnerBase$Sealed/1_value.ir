@@ -1,0 +1,10 @@
+body value () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=13
+        binop mul  ty=int  bci=5
+          fieldget virtual demo.AnonInnerBase.Sealed.seed : int  ty=int  bci=1
+            local x0.0  ty=demo.AnonInnerBase.Sealed  bci=0
+          const 2  ty=int  bci=4
+        fieldget virtual demo.AnonInnerBase.base : int  ty=int  bci=10
+          outer-this 0  ty=demo.AnonInnerBase  bci=7

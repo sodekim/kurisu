@@ -27,7 +27,8 @@ use serde::Deserialize;
 mod support;
 use support::units::{self, materialize_mutated, Mutation, Unit, Variant};
 
-/// The 21 positive + 19 negative rows of ADR 0027 §6, in declaration order.
+/// The 24 positive + 20 negative rows of ADR 0027 §6 / ADR 0036 §2, in
+/// declaration order.
 const MATRIX: &[&str] = &[
     // Positive (exit 0/4).
     "FoldLocal",
@@ -52,6 +53,8 @@ const MATRIX: &[&str] = &[
     "InnerSuper",
     "CompareWide",
     "StaticInitDropped",
+    "AnonInnerBase",
+    "OuterLevels",
     // Negative / abnormal (exit 2/3/6/7).
     "NoSuchPath",
     "EmptyUnit",
@@ -72,6 +75,7 @@ const MATRIX: &[&str] = &[
     "DirNoOut",
     "DirDump",
     "CpNoValue",
+    "AnonInnerBaseAccessor",
 ];
 
 /// The summary keys, in the one order the contract fixes (ADR 0017 §3).

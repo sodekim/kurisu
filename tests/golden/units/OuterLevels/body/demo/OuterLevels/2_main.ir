@@ -1,0 +1,22 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x2.0 : int
+      invoke virtual demo.OuterLevels.S.M.N.f() -> int  ty=int  bci=16
+        invoke virtual demo.OuterLevels.S.M.make() -> demo.OuterLevels.S.M.N  ty=demo.OuterLevels.S.M.N  bci=13
+          invoke virtual demo.OuterLevels.S.make() -> demo.OuterLevels.S.M  ty=demo.OuterLevels.S.M  bci=10
+            invoke special demo.OuterLevels.S.<init>() -> void  ty=demo.OuterLevels.S  bci=7
+              new demo.OuterLevels.S  ty=demo.OuterLevels.S  bci=3
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=39
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=int  bci=38
+          local x2.0  ty=int  bci=16
+          invoke virtual demo.OuterLevels.B.C.D.g() -> int  ty=int  bci=35
+            invoke virtual demo.OuterLevels.B.C.make() -> demo.OuterLevels.B.C.D  ty=demo.OuterLevels.B.C.D  bci=32
+              invoke virtual demo.OuterLevels.B.make() -> demo.OuterLevels.B.C  ty=demo.OuterLevels.B.C  bci=29
+                invoke virtual demo.OuterLevels.b() -> demo.OuterLevels.B  ty=demo.OuterLevels.B  bci=26
+                  invoke special demo.OuterLevels.<init>() -> void  ty=demo.OuterLevels  bci=23
+                    new demo.OuterLevels  ty=demo.OuterLevels  bci=19
+    return

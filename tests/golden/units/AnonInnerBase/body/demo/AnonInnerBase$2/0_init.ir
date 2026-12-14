@@ -1,0 +1,12 @@
+body <init> (demo.AnonInnerBase, int, int) -> void access=-
+  seq
+    ctor-call super
+      local x1.0  ty=demo.AnonInnerBase  bci=11
+      local x2.0  ty=int  bci=12
+    assign field virtual demo.AnonInnerBase.2.this$0 : demo.AnonInnerBase
+      local x0.0  ty=demo.AnonInnerBase.2  bci=0
+      local x1.0  ty=demo.AnonInnerBase  bci=1
+    assign field virtual demo.AnonInnerBase.2.val$k : int
+      local x0.0  ty=demo.AnonInnerBase.2  bci=5
+      local x3.0  ty=int  bci=6
+    return

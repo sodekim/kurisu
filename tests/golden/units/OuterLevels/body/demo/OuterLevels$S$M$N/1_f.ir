@@ -1,0 +1,8 @@
+body f () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=17
+        fieldget virtual demo.OuterLevels.S.M.m : int  ty=int  bci=4
+          outer-this 2  ty=demo.OuterLevels.S.M  bci=1
+        fieldget virtual demo.OuterLevels.S.s : int  ty=int  bci=14
+          outer-this 1  ty=demo.OuterLevels.S  bci=11

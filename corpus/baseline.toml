@@ -16,24 +16,24 @@ schema = 3
 
 [jdk8_rt]
 candidates = 19124
-class_failures = 209
+class_failures = 136
 classes = 19502
-decompiled = 18902
-degraded = 1204
-failed = 222
-fallback_dispatcher = 2035
-fallback_duplication = 290
-fallback_none = 150202
+decompiled = 18975
+degraded = 1208
+failed = 149
+fallback_dispatcher = 2057
+fallback_duplication = 292
+fallback_none = 150954
 files = 13003
-folded = 5899
+folded = 5972
 holders = 355
 in_scope = 19111
-methods = 152527
+methods = 153303
 out_of_scope = 13
 panics = 0
 parse_failures = 0
 parsed = 19502
-placeholders = 4797
+placeholders = 4822
 rev = "temurin-8.0.504+1 (jdk8u504-b01)"
 skipped = 23
 
@@ -44,7 +44,7 @@ errors = 114
 first = "java/lang/Package.java:195: ';' expected"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 6221
+ms = 5624
 other_errors = 0
 other_files = 0
 semantic_errors = 0
@@ -64,58 +64,58 @@ syntax_files = 14
 "compiler.err.premature.eof" = 3
 
 [jdk8_rt.degraded_codes]
-AccessorKept = 588
-AnonymousShapeDiverged = 553
-CaptureDiverged = 12
-LocalAnonEscaped = 125
+AccessorKept = 595
+AnonymousShapeDiverged = 554
+CaptureDiverged = 13
+LocalAnonEscaped = 120
 LocalClassHostFailed = 92
 LocalClassInLambda = 1
 StaticInitDropped = 18
 
 [jdk8_rt.diag_codes]
-AccessorKept = 725
+AccessorKept = 736
 AccessorUnresolved = 26
-AnonymousShapeDiverged = 553
-CaptureDiverged = 12
+AnonymousShapeDiverged = 554
+CaptureDiverged = 13
 CoalesceFailed = 339
-CopyBudgetExceeded = 2061
-CopyRejected = 270
-CtorUnrepresentable = 80
+CopyBudgetExceeded = 2078
+CopyRejected = 274
+CtorUnrepresentable = 29
 DropFrame = 5
 EmitFailed = 3
 EnumSwitchUnresolved = 134
-LocalAnonEscaped = 125
+LocalAnonEscaped = 120
 LocalClassHostFailed = 92
 LocalClassInLambda = 1
-StandaloneIllegal = 1
+StandaloneIllegal = 31
 StaticInitDropped = 18
-StructDepthExceeded = 42
+StructDepthExceeded = 43
 StructDispatchUnsound = 782
-StructVisitExceeded = 155
-SugarDiverged = 26
+StructVisitExceeded = 156
+SugarDiverged = 5
 SyncUnpaired = 121
 TryOverlap = 2
-TypeWidened = 1436
-Unrepresentable = 3918
+TypeWidened = 1438
+Unrepresentable = 3957
 UnsupportedBytecode = 191
 UnsupportedEntry = 23
 UnsupportedVersion = 13
 
 [jdk8_rt.failure_codes]
-CtorUnrepresentable = 193
+CtorUnrepresentable = 90
 EmitFailed = 15
-StandaloneIllegal = 1
+StandaloneIllegal = 31
 UnsupportedVersion = 13
 
 [jdk8_rt.reasons]
-CopyBudgetExceeded = 1627
-CopyRejected = 234
+CopyBudgetExceeded = 1644
+CopyRejected = 238
 StructDepthExceeded = 36
-StructVisitExceeded = 138
+StructVisitExceeded = 139
 
 [jdk8_rt.timing]
-peak_rss_kb = 1627360
-total_ms = 96208
+peak_rss_kb = 1626856
+total_ms = 86635
 
 [commons_lang3]
 candidates = 369
@@ -143,14 +143,14 @@ skipped = 18
 [commons_lang3.compile]
 classpath = []
 error_files = 75
-errors = 374
+errors = 366
 first = "org/apache/commons/lang3/AnnotationUtils$1.java:38: incompatible types: invalid method reference     incompatible types: java.lang.Object cannot be converted to java.lang.Class<?>"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 2006
+ms = 1704
 other_errors = 77
 other_files = 9
-semantic_errors = 220
+semantic_errors = 212
 semantic_files = 39
 sources = 237
 stage = "enter"
@@ -160,7 +160,7 @@ syntax_errors = 0
 syntax_files = 0
 
 [commons_lang3.compile.codes]
-"compiler.err.cant.apply.symbol" = 9
+"compiler.err.cant.apply.symbol" = 1
 "compiler.err.cant.apply.symbols" = 10
 "compiler.err.cant.assign.val.to.final.var" = 32
 "compiler.err.cant.resolve.args" = 19
@@ -197,29 +197,29 @@ CopyRejected = 5
 StructVisitExceeded = 3
 
 [commons_lang3.timing]
-peak_rss_kb = 46420
-total_ms = 1351
+peak_rss_kb = 46760
+total_ms = 1118
 
 [guava]
 candidates = 1936
-class_failures = 90
+class_failures = 20
 classes = 2018
-decompiled = 1846
-degraded = 183
-failed = 90
-fallback_dispatcher = 91
+decompiled = 1916
+degraded = 198
+failed = 20
+fallback_dispatcher = 95
 fallback_duplication = 12
-fallback_none = 14793
-files = 718
-folded = 1128
+fallback_none = 15375
+files = 729
+folded = 1187
 holders = 67
 in_scope = 1936
-methods = 14896
+methods = 15482
 out_of_scope = 0
 panics = 0
 parse_failures = 0
 parsed = 2018
-placeholders = 272
+placeholders = 277
 rev = "33.0.0-jre"
 skipped = 15
 
@@ -230,12 +230,12 @@ errors = 9
 first = "com/google/common/reflect/Types$ClassOwnership$3.java:3: '{' expected"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 902
+ms = 802
 other_errors = 0
 other_files = 0
 semantic_errors = 0
 semantic_files = 0
-sources = 718
+sources = 729
 stage = "parse"
 symbol_errors = 0
 symbol_files = 0
@@ -248,50 +248,46 @@ syntax_files = 2
 "compiler.err.premature.eof" = 1
 
 [guava.degraded_codes]
-AccessorKept = 93
-AnonymousShapeDiverged = 81
-LocalAnonEscaped = 26
+AccessorKept = 97
+AnonymousShapeDiverged = 92
+LocalAnonEscaped = 24
 LocalClassHostFailed = 4
-LocalClassInLambda = 3
+LocalClassInLambda = 4
 
 [guava.diag_codes]
-AccessorKept = 127
+AccessorKept = 140
 AccessorUnresolved = 23
-AnonymousShapeDiverged = 81
+AnonymousShapeDiverged = 92
 CoalesceFailed = 39
 CopyBudgetExceeded = 74
 CopyRejected = 19
-CtorUnrepresentable = 21
 EmitFailed = 4
 EnumSwitchUnresolved = 35
-LocalAnonEscaped = 26
+LocalAnonEscaped = 24
 LocalClassHostFailed = 4
-LocalClassInLambda = 3
-LocalClassUnhosted = 2
-StandaloneIllegal = 2
-StructDispatchUnsound = 40
-StructVisitExceeded = 3
-SugarDiverged = 4
+LocalClassInLambda = 4
+StandaloneIllegal = 18
+StructDispatchUnsound = 44
+StructVisitExceeded = 7
 SyncUnpaired = 4
 TryOverlap = 1
 TypeWidened = 33
-Unrepresentable = 230
+Unrepresentable = 232
 UnsupportedBytecode = 12
 UnsupportedEntry = 15
 
 [guava.failure_codes]
-CtorUnrepresentable = 77
-LocalClassUnhosted = 11
-StandaloneIllegal = 2
+LocalClassUnhosted = 2
+StandaloneIllegal = 18
 
 [guava.reasons]
 CopyBudgetExceeded = 69
 CopyRejected = 19
-StructVisitExceeded = 3
+StructVisitExceeded = 7
 
 [guava.timing]
-peak_rss_kb = 125016
-total_ms = 3181
+peak_rss_kb = 125512
+total_ms = 2915
 
 [jackson_databind]
 candidates = 736
@@ -323,7 +319,7 @@ errors = 792
 first = "com/fasterxml/jackson/databind/AnnotationIntrospector.java:197: cannot find symbol   symbol:   class Typing   location: @interface com.fasterxml.jackson.databind.annotation.JsonSerialize"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 2506
+ms = 2207
 other_errors = 17
 other_files = 3
 semantic_errors = 527
@@ -378,8 +374,8 @@ CopyRejected = 1
 StructVisitExceeded = 8
 
 [jackson_databind.timing]
-peak_rss_kb = 92488
-total_ms = 2576
+peak_rss_kb = 92760
+total_ms = 2471
 
 [asm]
 candidates = 38
@@ -433,7 +429,7 @@ UnsupportedVersion = 38
 UnsupportedVersion = 38
 
 [asm.timing]
-peak_rss_kb = 8116
+peak_rss_kb = 8136
 total_ms = 2
 
 [edge_javac8]
@@ -466,7 +462,7 @@ errors = 1
 first = "edge/Local.java:15: variable value might not have been initialized"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 703
+ms = 603
 other_errors = 1
 other_files = 1
 semantic_errors = 0
@@ -489,7 +485,7 @@ UnsupportedBytecode = 1
 
 [edge_javac8.timing]
 peak_rss_kb = 14064
-total_ms = 51
+total_ms = 44
 
 [edge_javac25]
 candidates = 25
@@ -543,8 +539,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac25.timing]
-peak_rss_kb = 14132
-total_ms = 49
+peak_rss_kb = 14116
+total_ms = 40
 
 [edge_javac8_nodebug]
 candidates = 25
@@ -576,7 +572,7 @@ errors = 2
 first = "edge/Local.java:15: cannot find symbol   symbol:   variable p1   location: class Helper"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 702
+ms = 701
 other_errors = 0
 other_files = 0
 semantic_errors = 1
@@ -598,8 +594,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8_nodebug.timing]
-peak_rss_kb = 14192
-total_ms = 44
+peak_rss_kb = 14064
+total_ms = 47
 
 [edge_javac8_extra]
 candidates = 5
@@ -646,8 +642,8 @@ syntax_files = 0
 [edge_javac8_extra.compile.codes]
 
 [edge_javac8_extra.timing]
-peak_rss_kb = 50308
-total_ms = 428
+peak_rss_kb = 50220
+total_ms = 565
 
 [edge_javac7]
 candidates = 8
@@ -700,6 +696,6 @@ UnsupportedVersion = 8
 UnsupportedVersion = 8
 
 [edge_javac7.timing]
-peak_rss_kb = 7312
+peak_rss_kb = 7256
 total_ms = 1
 

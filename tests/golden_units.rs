@@ -61,6 +61,10 @@ const UNITS: &[&str] = &[
     "CompareWide",
     // M2: static initializer drop and the interface prefix fold (ADR 0029).
     "StaticInitDropped",
+    // M2: nested external instances - anonymous classes over a member base and
+    // two-level `this$k` folding (ADR 0034).
+    "AnonInnerBase",
+    "OuterLevels",
 ];
 
 fn repository_root() -> PathBuf {

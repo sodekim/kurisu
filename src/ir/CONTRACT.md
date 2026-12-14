@@ -36,7 +36,7 @@ main ───────► 全部
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。构造器另先提取 `CtorHead`（§3.2/§3.5）。
-- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；把被省略的外部实例参数的使用点改写成 `OuterThis`（`this(...)` 的首个实参丢弃），并在 `super`/`this`/`new` 调用点丢掉访问器构造器的标记参数；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md) 与 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md) §7）。
+- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；把被省略的外部实例参数的使用点改写成 `OuterThis`（`this(...)` 的首个实参丢弃），并在 `super`/`this`/`new` 调用点丢掉访问器构造器的隐藏参数掩码（尾部的标记形参 + `null` 实参 + 同 top-level）；外部实例字段按 `desc == 直接宿主 + final + synthetic` 识别，`this$k` 的名字只作注记，`OuterThis.level` 是宿主链索引（ADR 0034 §1–§3）；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md) 与 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md) §7）。
 - `analysis`：支配/后支配、自然循环/SCC、def-use、有界复制的 IR-A 图变换 `split`（`Cfg` + `ValueArena` → 新图，由 `structure` 驱动调用，§3.6）；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
@@ -159,7 +159,7 @@ pub enum ValueOp {
     LocalGet(LocalId),
     LocalPut(LocalId),              // 局部写：args = [value]；v0.1 的语句落位节点
     Caught,                         // 处理器入口栈上的异常对象；只被 astore 的 LocalPut 消费
-    OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
+    OuterThis { level: u32 },       // 外部实例：level 是宿主链索引，0 = 顶层类（不是 this$k 的 k）
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     ArrayLoad,
@@ -293,7 +293,7 @@ impl EffectMask {
 - `FieldPut.desc` 来自常量池的字段引用，是结构事实；`ArrayStore` 不存元素类型，元素目标类型由 `args[0].ty` 求（ADR 0002 §13 的 cast 目标表），节点上再存一份就是第二个事实源。
 - `MonitorEnter`/`MonitorExit` 的 `ty` 解析为 void；`convert` 只做直译产出 `Stmt::MonitorEnter`/`MonitorExit`，`Stmt::Synchronized` 仍由 IR-B pass 合成（§5.4 不变量 8），配对、优先级与回退归 [#9](https://github.com/sodekim/kurisu/issues/9)。锁操作数有 1 次 enter + 1..n 次 exit（`uses >= 2`），按 ADR 0002 §3 必然物化成临时变量，所以配对的锁身份是 `ExprKind::Local(LocalId)` 相等。
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
-- `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
+- `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链**索引**（0 = 最外层类，`n` = 链上第 `n` 层），**不是** `this$k` 的 `k`：后者是直接宿主的**实例层**（`static` 层级不推进），只作注释与诊断（ADR 0034 §1）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
 - **数组描述符只作身份，`TypeRef::Class` 不含描述符**（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策一）：数组是 `TypeRef::Array(Box<TypeRef>, u8)` 的一等形态。描述符在 `classfile` 边界解码一次（`model::descriptor::class_name_to_type`），`FrameType::Object` 携带的是解码后的 `TypeRef`；`ClassRef` → 类型的每一处转换都必须走这条单一路径，不得把 `ClassRef` 直接包成 `TypeRef::Class`（含 `Invoke.owner` 当接收者类型用的场合）。解码失败降 `TypeRef::Unknown`，不 `unwrap`、不新增码。
 
