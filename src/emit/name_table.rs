@@ -57,6 +57,11 @@ impl NameTable {
     /// everything else is [`ClassRef::source_type_name`]. There is exactly one
     /// spelling rule, and this is the only place a render path should ask.
     pub(crate) fn class_name(&self, class: &ClassRef) -> String {
+        debug_assert!(
+            !class.as_str().contains('['),
+            "a ClassRef must not carry a descriptor: {}",
+            class.as_str()
+        );
         if class == &self.root {
             // ADR 0033 §2: the root is declared under its binary simple name.
             return class.binary_simple_name().to_string();
