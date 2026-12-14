@@ -206,6 +206,8 @@ pub enum DiagCode {
     // v0.2 enum constant bodies (spec §7.5; ADR 0021 §6).
     EnumConstantBodyUnsupported,
     EnumConstantBodyUnhosted,
+    // v0.3 static initialization (spec §7.5; ADR 0029 §3).
+    StaticInitDropped,
 }
 
 impl DiagCode {
@@ -262,6 +264,7 @@ impl DiagCode {
             DiagCode::EnumSwitchUnresolved => "EnumSwitchUnresolved",
             DiagCode::EnumConstantBodyUnsupported => "EnumConstantBodyUnsupported",
             DiagCode::EnumConstantBodyUnhosted => "EnumConstantBodyUnhosted",
+            DiagCode::StaticInitDropped => "StaticInitDropped",
         }
     }
 
@@ -307,6 +310,10 @@ impl DiagCode {
                 | DiagCode::LocalClassInLambda
                 | DiagCode::AccessorKept
                 | DiagCode::EnumSwitchKept
+                // ADR 0029 §3: the class is written, but its static
+                // initializer was dropped and its blank finals carry the JVM
+                // default instead of the value `static {}` would have given.
+                | DiagCode::StaticInitDropped
         )
     }
 
@@ -352,6 +359,9 @@ pub enum Stage {
     Types,
     Pool,
     Pass,
+    /// `prepare`'s class-level decisions (ADR 0029 §3); the static-initializer
+    /// drop is the first one that needs a stage of its own.
+    Prepare,
     Inits,
     Emit,
 }
@@ -370,6 +380,7 @@ impl Stage {
             Stage::Types => "types",
             Stage::Pool => "pool",
             Stage::Pass => "pass",
+            Stage::Prepare => "prepare",
             Stage::Inits => "inits",
             Stage::Emit => "emit",
         }
@@ -1882,6 +1893,21 @@ mod tests {
         }
     }
 
+    /// v0.3 adds exactly one code (spec §7.5, ADR 0029): a degraded static
+    /// initializer drop is a warning, contributes nothing to the exit code and
+    /// belongs to `prepare`, `inits` or `emit` depending on who dropped it.
+    #[test]
+    fn static_init_dropped_is_warn_degraded_and_names_three_stages() {
+        let code = DiagCode::StaticInitDropped;
+        assert_eq!(code.as_str(), "StaticInitDropped");
+        assert!(!code.is_error(), "a degraded code is never an error");
+        assert!(code.is_degraded(), "it enters CandidateReport.degraded");
+        assert_eq!(code.exit_code(), 0, "it contributes no exit code");
+        assert_eq!(Stage::Prepare.as_str(), "prepare");
+        assert_eq!(Stage::Inits.as_str(), "inits");
+        assert_eq!(Stage::Emit.as_str(), "emit");
+    }
+
     /// `Stage` ordering is part of the contract: `Input` first, `Pool` right
     /// before `Pass` (spec §4.1, CONTRACT §7).
     #[test]
@@ -1898,6 +1924,7 @@ mod tests {
             Stage::Types,
             Stage::Pool,
             Stage::Pass,
+            Stage::Prepare,
             Stage::Inits,
             Stage::Emit,
         ];
