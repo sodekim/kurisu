@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Release acceptance checks (#39): release build + CLI exit-code matrix.
-# Local-only: uses the extracted corpus/edge classes for the 4/5 cases.
+# Release acceptance checks (#39, spec §9.6): release build + CLI exit-code
+# matrix + the full T2 corpus run, which carries the whole-tree `javac` gate
+# (v0.3's head-line metric, ADR 0032).
+#
+# Local-only: uses the extracted corpus/edge classes for the 4/5 cases and the
+# local-only corpus for T2. The T2 step runs by default; `KURISU_RELEASE_SKIP_T2=1`
+# is the only way to skip it, and the script then ends with a loud warning.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,6 +45,15 @@ run_code() {
   fi
 }
 
+# The version is read from the crate manifest: `.mise.toml` and `Cargo.toml`
+# are the only version sources (spec §9.6), so this assertion can never drift
+# into the hard-coded value it used to be.
+VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+if [ -z "$VERSION" ]; then
+  echo "cannot read the version from Cargo.toml" >&2
+  exit 1
+fi
+
 if [ ! -f "corpus/edge/classes/javac8/edge/Enums.class" ]; then
   echo "missing corpus/edge classes; run python corpus/edge/generate.py first" >&2
   exit 1
@@ -49,10 +63,10 @@ run_code 0 "--help" --help
 run_code 0 "--help short-circuits other args" --help --nope
 run_code 0 "--version" --version
 run_code 0 "--version short-circuits other args" --version ignored
-if [ "$("$BIN" --version)" = "kurisu 0.1.0" ]; then
-  record 0 "--version text"
+if [ "$("$BIN" --version)" = "kurisu $VERSION" ]; then
+  record 0 "--version text (kurisu $VERSION)"
 else
-  record 1 "--version text"
+  record 1 "--version text (got '$("$BIN" --version)', expected 'kurisu $VERSION')"
 fi
 run_code 2 "no arguments"
 run_code 2 "unknown option" --nope
@@ -115,5 +129,24 @@ else
   record 1 "product code has no unwrap/expect"
 fi
 
+# The full T2 run, with the whole-tree `javac 8` gate (spec §9.4). It compares
+# against `corpus/baseline.toml` and never writes it: `KURISU_T2_UPDATE` is
+# reserved for a reviewed, separate signature commit (ADR 0026 §6).
+if [ "${KURISU_RELEASE_SKIP_T2:-0}" = "1" ]; then
+  :
+elif cargo test --release --test t2 -- --ignored --nocapture; then
+  record 0 "T2 full corpus run (including the compile gate)"
+else
+  record 1 "T2 full corpus run (including the compile gate)"
+fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
+if [ "${KURISU_RELEASE_SKIP_T2:-0}" = "1" ]; then
+  printf '\n'
+  printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n'
+  printf '!! T2 SKIPPED: KURISU_RELEASE_SKIP_T2=1                                  !!\n'
+  printf '!! The compile gate (v0.3 headline metric) did NOT run. This run proves   !!\n'
+  printf '!! the CLI exit-code matrix only; it is not a release acceptance.        !!\n'
+  printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n'
+fi
 [ "$fail" -eq 0 ]
