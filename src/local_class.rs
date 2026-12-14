@@ -479,7 +479,10 @@ fn place_one(
             illegal,
         );
     }
-    if kind == ClassKind::Local && has_static_members(&class) {
+    // Java 8 local and anonymous class bodies may not declare static members
+    // or a static initializer (except constant variables); such a class has no
+    // inline source form, whichever kind it is (ADR 0015 §7).
+    if has_static_members(&class) {
         return standalone(
             candidate,
             outcome,
@@ -868,14 +871,13 @@ fn anonymous_shape(class: &ClassFile, name: &ClassRef, call_sites: &[Vec<Expr>])
 }
 
 fn has_static_members(class: &ClassFile) -> bool {
-    class
-        .methods
+    class.methods.iter().any(|method| {
+        &*method.name == "<clinit>"
+            || (method.flags.contains(AccessFlags::STATIC) && &*method.name != "<clinit>")
+    }) || class
+        .fields
         .iter()
-        .any(|method| method.flags.contains(AccessFlags::STATIC) && &*method.name != "<clinit>")
-        || class
-            .fields
-            .iter()
-            .any(|field| field.flags.contains(AccessFlags::STATIC) && field.constant.is_none())
+        .any(|field| field.flags.contains(AccessFlags::STATIC) && field.constant.is_none())
 }
 
 /// ADR 0015 §8 (#94): the escape scope is two layers — `unit.root` and the
@@ -4014,6 +4016,33 @@ mod tests {
         });
         let forbidden = BTreeSet::from(["cap$32768_1".to_string()]);
         assert_eq!(unique_local_name(&body, 0x8000, &forbidden), "cap$32768_2");
+    }
+
+    #[test]
+    fn static_members_and_a_static_initializer_disqualify_inline_shape() {
+        let plain = class_with_super_head("()V");
+        assert!(!has_static_members(&plain));
+
+        let mut with_field = class_with_super_head("()V");
+        with_field.fields.push(Arc::new(FieldInfo {
+            flags: AccessFlags::STATIC | AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            name: Arc::from("$assertionsDisabled"),
+            desc: TypeRef::boolean(),
+            signature: None,
+            constant: None,
+        }));
+        assert!(has_static_members(&with_field));
+
+        let mut with_clinit = class_with_super_head("()V");
+        with_clinit.methods.push(Arc::new(MethodInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from("<clinit>"),
+            desc: MethodDescriptor::parse("()V").expect("descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: None,
+        }));
+        assert!(has_static_members(&with_clinit));
     }
 
     #[test]
