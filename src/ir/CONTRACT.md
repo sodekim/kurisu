@@ -295,6 +295,7 @@ impl EffectMask {
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
 - `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
+- **数组描述符只作身份，`TypeRef::Class` 不含描述符**（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策一）：数组是 `TypeRef::Array(Box<TypeRef>, u8)` 的一等形态。描述符在 `classfile` 边界解码一次（`model::descriptor::class_name_to_type`），`FrameType::Object` 携带的是解码后的 `TypeRef`；`ClassRef` → 类型的每一处转换都必须走这条单一路径，不得把 `ClassRef` 直接包成 `TypeRef::Class`（含 `Invoke.owner` 当接收者类型用的场合）。解码失败降 `TypeRef::Unknown`，不 `unwrap`、不新增码。
 
 `ValueOp::Cmp { kind }` 是 `lcmp`/`fcmpl`/`fcmpg`/`dcmpl`/`dcmpg` 的符号结果：`args = [lhs, rhs]`、`ty` 解析为 `int`、`PURE`。它**只**服务于紧随其后的 `if<cond>`：`lift` 在 `condition_value` 里把 `cmp` + `if<cond>` 折回一个源码比较（`BinOp`，必要时包一层 `UnOp(Not)`），谓词按 `CmpKind` 的 NaN 语义选（`cmpg` 的 NaN 是 `1`、`cmpl` 是 `-1`）。折完之后 `Cmp` 节点 `uses == 0`，按 §3.4 不变量 7 作为死 `PURE` 值丢弃；**任何仍有 use 的 `Cmp` 都是方法级 `UnsupportedBytecode`（"comparison result escapes a branch"）**，绝不进 IR-B——源码里没有 `-1/0/1` 这个表达式的对应物。
 
@@ -697,7 +698,7 @@ pub struct BlockResult {
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
 16. `Stmt::For.init` 只有两种合法形态，互斥：① 全是 `VarDecl`，且两两 `resolved` 的 `TypeRef` 相等（JLS 8 §14.4 的「一个类型 + 一个 declarator 列表」；`TypeVarId` 相等不代表文本相等）；② 完全不含 `VarDecl`（`StatementExpressionList`）。混排或两种类型非法。
 17. `Stmt::For.init` 允许为空（`for (; cond; update)`）；`loop_form` 实际不产生空 `init`。`Stmt::For.update` 不含 `VarDecl`（JLS 8 §14.14.1 的 `ForUpdate` 是 `StatementExpressionList`）。
-18. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；运行在它之后的 pass 必须保持 16/17 两条。
+18. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；**循环之后对该变量的写也算引用**（`used_after` 数读与写），拿不准就保持 `while`；运行在它之后的 pass 必须保持 16/17 两条。
 
 ### 5.5 IR-B v0.2 局部/匿名类增量
 
