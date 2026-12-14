@@ -390,9 +390,10 @@ v0.3 只**去掉一个类级失败面**：`<clinit>` 占位／渲染失败不再
 
 | 动作 | 码 | 严重度 | 归属 stage | ADR |
 | --- | --- | --- | --- | --- |
-| **新增 1 个** | `StaticInitDropped` | warn（degraded） | `Prepare`（`prepare` 丢块）／`Emit`（`render` 渲染失败） | 0029 |
+| **新增 1 个** | `StaticInitDropped` | warn（degraded） | `Prepare`（`prepare` 丢块）／`Inits`（接口前缀折叠不完整）／`Emit`（`render` 渲染失败） | 0029 |
 
 - 总数 **51 → 52**，其余 51 个码的**名字、严重度、stage 归属、退出码贡献全部不变**；无删除、无重命名、无 severity 迁移。
+- `Stage` 因此多一个成员 `Prepare`（`as_str` 为 `prepare`），排在 `Pass` 与 `Inits` 之间：`prepare` 的类级决策此前没有名字，丢块需要一个不说谎的落点。接口前缀折叠发生在 `inits`，所以用既有 `Stage::Inits`，不是 `Prepare`——上表这一行的三个归属就是「谁丢的谁记」。
 - **不为糖新增码**（ADR 0030 §0），不为数组新增码（ADR 0031 决策三），不为拼写新增拒绝码（ADR 0033 §1 的 #92 修订），不为自足性新增 degraded 码（ADR 0035 §4），不为逃逸收窄新增码（#94）。
 - 编译门的四桶与退出码（0/1 代码信号，2/3/4 harness 事故）**不是产品 `DiagCode`**，两者不得互相解释（ADR 0032 §4）。
 

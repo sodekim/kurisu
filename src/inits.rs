@@ -5,7 +5,10 @@
 //! members and before `emit` prints them. It never rebuilds instance
 //! initializer blocks: only the leading param-free `this.field = expr` prefix
 //! shared by every directly-super-calling constructor is promoted to
-//! `FieldDecl.init`; every other statement stays where javac copied it.
+//! `FieldDecl.init`; every other statement stays where javac copied it. An
+//! interface has no static initializer block, so its leading top-level field
+//! stores fold back into the declarations; when the prefix stops, the rest is
+//! dropped and the untouched fields get the JVM default (ADR 0029 §4).
 
 use std::sync::Arc;
 
@@ -40,7 +43,7 @@ fn fold_class_inner(class: &mut ClassDecl, diags: &mut Vec<DiagError>) -> Result
     if class.flags.contains(AccessFlags::INTERFACE)
         && !class.flags.contains(AccessFlags::ANNOTATION)
     {
-        promote_interface_static_init(class)?;
+        promote_interface_static_init(class, diags);
     }
 
     // A constant body's classfile carries `ACC_ENUM`, but it is not an enum
@@ -144,34 +147,33 @@ fn fold_expr_local_classes(expr: &mut Expr, diags: &mut Vec<DiagError>) -> Resul
     Ok(())
 }
 
-/// Interface fields cannot be assigned from a `static {}` block (JLS 9.3.1:
-/// interface bodies have no static initializer). javac's `<clinit>` for a
-/// non-constant field is a top-level store to the field; move each store back
-/// to its declaration. Anything else is left as a class-level emit failure,
-/// never as an illegal interface initializer.
-fn promote_interface_static_init(class: &mut ClassDecl) -> Result<(), DiagError> {
+/// Interface field stores cannot stay in a `static {}` block (JLS 9.3.1: an
+/// interface body has no initializer). Fold the **leading run** of top-level
+/// direct stores back to their declarations; when the run stops, drop the rest
+/// and give every field without an initializer the JVM default (ADR 0029 §4).
+/// An interface static initializer never fails the class: after this function
+/// `static_init` is always `None`.
+fn promote_interface_static_init(class: &mut ClassDecl, diags: &mut Vec<DiagError>) {
     let Some(body) = class.static_init.take() else {
-        return Ok(());
+        return;
     };
-    let fail = |message: String| {
-        Err(DiagError::new(
-            Stage::Inits,
-            DiagCode::EmitFailed,
-            format!(
-                "interface {} static initializer cannot be folded: {message}",
-                class.name.source_name()
-            ),
-        ))
-    };
-    let stmts: Vec<Stmt> = match body.root {
+    let types = Arc::new(body.types.clone());
+    let stmts = match body.root {
         Stmt::Seq(stmts) => stmts,
-        Stmt::Assign { .. } => vec![body.root],
         Stmt::Return(None) | Stmt::Empty => Vec::new(),
-        _ => return fail("not a top-level field store sequence".to_string()),
+        other => vec![other],
     };
-    for stmt in stmts {
+    // The terminal `return` and empty statements neither fold nor count as
+    // dropped work; a `<clinit>` always ends with one of them.
+    let stmts: Vec<Stmt> = stmts
+        .into_iter()
+        .filter(|stmt| !matches!(stmt, Stmt::Return(None) | Stmt::Empty))
+        .collect();
+    let total = stmts.len();
+    let mut stop: Option<String> = None;
+    let mut dropped = 0;
+    for (index, stmt) in stmts.into_iter().enumerate() {
         match stmt {
-            Stmt::Return(None) | Stmt::Empty => {}
             Stmt::Assign {
                 target:
                     LValue::Field {
@@ -189,20 +191,57 @@ fn promote_interface_static_init(class: &mut ClassDecl) -> Result<(), DiagError>
                     .iter_mut()
                     .find(|field| field.info.name == name && field.info.desc == desc)
                 else {
-                    return fail(format!("field {name} is not declared"));
+                    stop = Some(format!("field {name} is not declared"));
+                    dropped = total - index;
+                    break;
                 };
                 if field.init.is_some() {
-                    return fail(format!("field {name} already has an initializer"));
+                    // A hand-written `ConstantValue` plus a store stops the
+                    // fold: the constant stays, the store is dropped.
+                    stop = Some(format!("field {name} already has an initializer"));
+                    dropped = total - index;
+                    break;
                 }
                 field.init = Some(FieldInit {
                     expr: value,
-                    types: std::sync::Arc::new(body.types.clone()),
+                    types: types.clone(),
                 });
             }
-            _ => return fail("statement is not a direct field store".to_string()),
+            _ => {
+                stop = Some("statement is not a direct field store".to_string());
+                dropped = total - index;
+                break;
+            }
         }
     }
-    Ok(())
+    let Some(reason) = stop else {
+        return;
+    };
+    let mut defaulted = 0;
+    for field in &mut class.fields {
+        // An interface body only has static fields, and a blank one is not
+        // legal Java: every field left without an initializer gets the default.
+        if field.info.flags.contains(AccessFlags::STATIC) && field.init.is_none() {
+            let mut types = TypeTable::default();
+            let ty = types.add_resolved(field.info.desc.clone());
+            field.init = Some(FieldInit {
+                expr: Expr::new(ExprKind::Const(zero_value(&field.info.desc)), ty, 0),
+                types: Arc::new(types),
+            });
+            defaulted += 1;
+        }
+    }
+    diags.push(
+        DiagError::new(
+            Stage::Inits,
+            DiagCode::StaticInitDropped,
+            format!(
+                "interface {} static initializer could not be folded completely ({reason}); dropped {dropped} statement(s) and default-initialized {defaulted} field(s)",
+                class.name.source_name()
+            ),
+        )
+        .for_class(class.name.clone()),
+    );
 }
 
 fn is_ctor(method: &MethodDecl) -> bool {
@@ -1429,6 +1468,35 @@ mod tests {
         )
     }
 
+    fn static_store(name: &str, value: Expr) -> Stmt {
+        Stmt::Assign {
+            op: None,
+            target: LValue::Field {
+                target: None,
+                owner: class_ref("demo/T"),
+                name: Arc::from(name),
+                desc: TypeRef::int(),
+                is_static: true,
+            },
+            value,
+        }
+    }
+
+    fn interface(fields: Vec<FieldDecl>, static_init: Option<Body>) -> ClassDecl {
+        let mut decl = class(fields, Vec::new());
+        decl.flags = AccessFlags::PUBLIC | AccessFlags::INTERFACE;
+        decl.super_ = None;
+        decl.static_init = static_init;
+        decl
+    }
+
+    fn int_init(field: &FieldDecl) -> Option<i32> {
+        match field.init.as_ref().map(|init| &init.expr.kind) {
+            Some(ExprKind::Const(Constant::Int(value))) => Some(*value),
+            _ => None,
+        }
+    }
+
     fn this_store(name: &str, value: Expr) -> Stmt {
         Stmt::Assign {
             op: None,
@@ -1469,6 +1537,146 @@ mod tests {
 
     fn field_of(name: &str, flags: AccessFlags) -> FieldDecl {
         field(name, flags)
+    }
+
+    /// The complete fold: every statement is a top-level store to this
+    /// interface's own field, so each value moves back to its declaration and
+    /// the block disappears without a diagnostic (spec §6.1).
+    #[test]
+    fn interface_stores_fold_back_to_their_declarations() {
+        let mut decl = interface(
+            vec![
+                field_of("A", AccessFlags::STATIC | AccessFlags::FINAL),
+                field_of("B", AccessFlags::STATIC | AccessFlags::FINAL),
+            ],
+            Some(body(vec![
+                static_store("A", int_const(1)),
+                static_store("B", int_const(2)),
+                ret(),
+            ])),
+        );
+        let mut diags = Vec::new();
+        promote_interface_static_init(&mut decl, &mut diags);
+        assert!(decl.static_init.is_none(), "the block never survives");
+        assert_eq!(int_init(&decl.fields[0]), Some(1));
+        assert_eq!(int_init(&decl.fields[1]), Some(2));
+        assert!(diags.is_empty(), "a complete fold is not a degradation");
+    }
+
+    /// Prefix folding stops at the first statement it cannot fold. Statements
+    /// before it keep their real values; the dropped rest leaves the untouched
+    /// finals on the JVM default, and exactly one degraded code says why
+    /// (ADR 0029 §4).
+    #[test]
+    fn a_prefix_fold_stops_at_the_first_unfoldable_statement() {
+        let mut decl = interface(
+            vec![
+                field_of("A", AccessFlags::STATIC | AccessFlags::FINAL),
+                field_of("B", AccessFlags::STATIC | AccessFlags::FINAL),
+                field_of("C", AccessFlags::STATIC | AccessFlags::FINAL),
+            ],
+            Some(body(vec![
+                static_store("A", int_const(1)),
+                Stmt::If {
+                    cond: int_const(1),
+                    then_: Box::new(static_store("B", int_const(2))),
+                    else_: None,
+                },
+                static_store("C", int_const(3)),
+                ret(),
+            ])),
+        );
+        let mut diags = Vec::new();
+        promote_interface_static_init(&mut decl, &mut diags);
+        assert!(decl.static_init.is_none(), "the block never survives");
+        assert_eq!(
+            int_init(&decl.fields[0]),
+            Some(1),
+            "the folded prefix holds"
+        );
+        assert_eq!(
+            int_init(&decl.fields[1]),
+            Some(0),
+            "the dropped store's target defaults"
+        );
+        assert_eq!(
+            int_init(&decl.fields[2]),
+            Some(0),
+            "later stores are dropped too"
+        );
+        assert_eq!(diags.len(), 1, "one root cause, one diagnostic");
+        assert_eq!(diags[0].code, DiagCode::StaticInitDropped);
+        assert_eq!(diags[0].stage, Stage::Inits);
+        assert_eq!(diags[0].owner(), Some(&class_ref("demo/T")));
+        assert!(
+            diags[0].message.contains("2"),
+            "the message counts the defaulted fields: {}",
+            diags[0].message
+        );
+    }
+
+    /// A store to another class is not a prefix fold target. The fold stops at
+    /// that statement, so the interface's own field keeps its default.
+    #[test]
+    fn a_store_to_another_class_stops_the_fold() {
+        let mut other = static_store("A", int_const(1));
+        if let Stmt::Assign {
+            target: LValue::Field { owner, .. },
+            ..
+        } = &mut other
+        {
+            *owner = class_ref("demo/Other");
+        }
+        let mut decl = interface(
+            vec![field_of("A", AccessFlags::STATIC | AccessFlags::FINAL)],
+            Some(body(vec![other, ret()])),
+        );
+        let mut diags = Vec::new();
+        promote_interface_static_init(&mut decl, &mut diags);
+        assert_eq!(int_init(&decl.fields[0]), Some(0));
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, DiagCode::StaticInitDropped);
+    }
+
+    /// A field that already has an initializer (hand-written `ConstantValue`
+    /// plus store) stops the fold: the constant stays, the remaining statements
+    /// are dropped (ADR 0029 §4).
+    #[test]
+    fn a_field_with_an_initializer_stops_the_fold() {
+        let mut decl = interface(
+            vec![field_of("A", AccessFlags::STATIC | AccessFlags::FINAL)],
+            Some(body(vec![static_store("A", int_const(1))])),
+        );
+        decl.fields[0].init = Some(FieldInit {
+            expr: int_const(9),
+            types: Arc::new(TypeTable::default()),
+        });
+        let mut diags = Vec::new();
+        promote_interface_static_init(&mut decl, &mut diags);
+        assert_eq!(int_init(&decl.fields[0]), Some(9), "the constant is kept");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, DiagCode::StaticInitDropped);
+    }
+
+    /// A body that is not a store sequence folds nothing: everything defaults
+    /// and the same single degraded code is recorded. `inits` never returns a
+    /// class-level failure for an interface static initializer.
+    #[test]
+    fn a_non_sequence_interface_body_drops_the_whole_block() {
+        let mut decl = interface(
+            vec![field_of("A", AccessFlags::STATIC | AccessFlags::FINAL)],
+            Some(body(vec![Stmt::If {
+                cond: int_const(1),
+                then_: Box::new(Stmt::Empty),
+                else_: None,
+            }])),
+        );
+        let mut diags = Vec::new();
+        promote_interface_static_init(&mut decl, &mut diags);
+        assert_eq!(int_init(&decl.fields[0]), Some(0));
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, DiagCode::StaticInitDropped);
+        assert_eq!(diags[0].stage, Stage::Inits);
     }
 
     /// A constant body prints no constructor: its residual `<init>` becomes the

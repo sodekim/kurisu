@@ -667,6 +667,8 @@ pub enum ExprKind {
 
 `Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。`ClassDecl` 的 `FieldDecl.init: Option<FieldInit>` 承载声明初值（static 来自 `ConstantValue`，实例来自 `inits` 恢复），`FieldInit { expr, types }` 自带 `TypeTable`，避免类级表达式带悬空的 `TypeVarId`；规则见 ADR 0012 §3–§5。
 
+`ClassDecl.static_init: Option<Body>` 仍是 `<clinit>` 的整体：**不做静态上提**（不把赋值搬回字段声明），也**不引入** `StaticInitPlan` 节点。`prepare` 在打印不出来时把它整块置 `None`，`inits` 只把接口的顶层直存折回声明，`emit` 在渲染失败时把它当没有处理。块被丢弃后，没有初值的 `static final` 由 `prepare`/`inits`/`render` 补 JVM 默认值（`model::zero_value` 是唯一映射），写检测是 `<clinit>` 的 `putstatic` 地址扫描（ADR 0029 §1–§5）。
+
 ### 5.3 BlockResult
 
 ```rust
@@ -698,6 +700,7 @@ pub struct BlockResult {
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
 16. `Stmt::For.init` 只有两种合法形态，互斥：① 全是 `VarDecl`，且两两 `resolved` 的 `TypeRef` 相等（JLS 8 §14.4 的「一个类型 + 一个 declarator 列表」；`TypeVarId` 相等不代表文本相等）；② 完全不含 `VarDecl`（`StatementExpressionList`）。混排或两种类型非法。
 17. `Stmt::For.init` 允许为空（`for (; cond; update)`）；`loop_form` 实际不产生空 `init`。`Stmt::For.update` 不含 `VarDecl`（JLS 8 §14.14.1 的 `ForUpdate` 是 `StatementExpressionList`）。
+18. `ClassDecl.static_init` 可整块丢弃；丢弃后 `static final` 且 `init.is_none()` 的字段必须补上 JVM 默认值（非 `final` 静态字段保持无初值）。接口在 `inits` 之后 `static_init` 恒为 `None`。不新增计划节点：块的「有/无」加一份局部写入集已经表达全部状态（ADR 0029 §5）。
 18. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；**循环之后对该变量的写也算引用**（`used_after` 数读与写），拿不准就保持 `while`；运行在它之后的 pass 必须保持 16/17 两条。
 
 ### 5.5 IR-B v0.2 局部/匿名类增量
@@ -888,7 +891,8 @@ pub struct DiagError {
 }
 
 pub enum Stage {
-    Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit,
+    Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Prepare,
+    Inits, Emit,
 }
 
 pub enum DiagCode {
@@ -915,6 +919,8 @@ pub enum DiagCode {
     Unrepresentable,
     CtorUnrepresentable,
     EmitFailed,
+    // v0.3 静态初始化（spec §7.5；ADR 0029 §3）
+    StaticInitDropped,
     // v0.2 输入单元与类池（spec §7.5）
     MisplacedClass,
     DuplicateClass,
@@ -1054,6 +1060,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | `CoalesceFailed` | warn | 0 |
 | `TypeWidened` | warn | 0 |
 | `SugarDiverged` | warn | 0 |
+| `StaticInitDropped` | warn（degraded） | 0，计 degraded，不计类级失败 |
 | `NestUnresolved` | error | 4 |
 | `CtorUnrepresentable` | error | 5 |
 | `MisplacedClass` | warn | 0 |
@@ -1073,7 +1080,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 
 ### 7.3 v0.2 输入与池的落点
 
-- `Stage::Input` 承载单元级与条目级诊断（输入识别、枚举、跳过、`-cp` 校验）；`Stage::Pool` 承载池诊断。`Stage` 顺序为 `Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit`，与严重度/退出码无关，只影响 dump 与调试显示。
+- `Stage::Input` 承载单元级与条目级诊断（输入识别、枚举、跳过、`-cp` 校验）；`Stage::Pool` 承载池诊断。`Stage` 顺序为 `Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Prepare, Inits, Emit`，与严重度/退出码无关，只影响 dump 与调试显示。`Prepare` 承载 `prepare` 的类级决策（v0.3 起：静态初始化丢弃）。
 - 池诊断按 `(code, name)` 去重排序后并入该输出单元的诊断；元数据探测本身不产生诊断（ADR 0016 §9）。
 - 预算字段的作用域是**输出单元**：`PoolCursor` 每个输出单元新建一次；`Unavailable` 只在该单元内负缓存，`Absent`/`Failed` 是 run 级负缓存且不淘汰。
 - 批次退出码（0/4/6/7、`7 > 6 > 4 > 0`）与 summary 行由批次层聚合，不改 `Output::exit_code()` 对单类的语义；M0 的过渡实现只做 0/4/5。

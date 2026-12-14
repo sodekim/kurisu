@@ -723,6 +723,22 @@ diagnostics = []
 exit = 0
 summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# P29 (ADR 0029 §4): an interface has no `static {}` form, so its field stores
+# must fold back into the declarations. The prefix folds while the statements
+# are top-level stores to the interface's own fields; a store to another class
+# stops it. The rest is dropped, the untouched fields get the JVM default and
+# one warn[StaticInitDropped] explains it. The probe prints only the folded
+# value: the behaviour gate proves "still compiles and runs" (ADR 0027 §3).
+[[unit]]
+name = "StaticInitDropped"
+unit = "units/StaticInitDropped"
+main = "demo.StaticInitDroppedProbe"
+stdout = "units/StaticInitDropped/expected.txt"
+outputs = ["demo/Constants.java", "demo/Sink.java", "demo/StaticInitDropped.java"]
+diagnostics = ["warn[StaticInitDropped]"]
+exit = 0
+summary = "candidates=3 files=3 failed=0 skipped=0 placeholders=0 degraded=1"
+
 [[unit]]
 name = "NoSuchPath"
 input = "{work}/missing-classes"
