@@ -12,6 +12,7 @@ class LambdaPromote$1Sub extends demo.LambdaPromote$1Base {
         return;
     }
 
+    @Override
     int value() {
         return super.value() * 2;
     }

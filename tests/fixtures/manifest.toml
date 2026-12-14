@@ -795,6 +795,20 @@ diagnostics = []
 exit = 0
 summary = "candidates=7 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
+# P32 (ADR 0030 §5, ADR 0023 §9.1): `@Override` is synthesized from a
+# read-only ancestor-member existence query. Only Yes prints; an interface
+# declaration class never prints it; the fixture covers a concrete parent
+# method, an interface method, a generic-bridge covariant return, and the
+# same-name/static/private non-override shapes.
+[[unit]]
+name = "OverrideShape"
+unit = "units/OverrideShape"
+main = "demo.OverrideShapeProbe"
+stdout = "units/OverrideShape/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=8 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
 # P28 (ADR 0033 §1-§3): one spelling rule for `$` class names. The unit covers
 # every print site that used to bypass `NameTable` - a class signature whose
 # type argument is the class itself (`DollarNames$1Unused`), a class literal

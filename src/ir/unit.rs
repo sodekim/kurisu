@@ -124,6 +124,10 @@ pub(crate) struct MethodDecl {
     /// A kept synthetic accessor constructor: its last parameter prints as
     /// `Object` and the call sites pass `null` (ADR 0015 §7).
     pub accessor_marker: bool,
+    /// Print one `@Override` line before the modifiers. This is the only
+    /// switch for the annotation and never participates in expression, type
+    /// or call-target decisions (ADR 0030 §5).
+    pub override_annotation: bool,
     pub stub: Option<DiagCode>,
 }
 
@@ -156,6 +160,7 @@ impl PartialEq for MethodDecl {
             && self.elided_params == other.elided_params
             && self.enum_header == other.enum_header
             && self.accessor_marker == other.accessor_marker
+            && self.override_annotation == other.override_annotation
             && self.stub == other.stub
     }
 }

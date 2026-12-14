@@ -5,6 +5,7 @@ public class SelfContainedStaticInit {
 
     static {
         HOLDER = new demo.SelfContainedStaticInit.Box() {
+                @Override
                 public int value() {
                     return 5 + new demo.SelfContainedStaticInit.Secret(null).secret();
                 }

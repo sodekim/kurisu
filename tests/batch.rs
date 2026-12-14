@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use kurisu::{decompile_unit, DiagCode, Options, UnitVerdict};
+use kurisu::{decompile_unit, decompile_with, Artifact, DiagCode, Options, UnitVerdict};
 
 mod support;
 
@@ -109,6 +109,56 @@ public class Shapes {
 
 fn compile_shapes(work: &Path) -> PathBuf {
     compile(work, &[("demo/Shapes.java", SHAPES)])
+}
+
+/// ADR 0030 §5 / R15: `decompile_methods` computes the `@Override` boolean on
+/// both entries. A single-class input with `-cp` and the batch root/member
+/// path must print it through the same `MethodDecl.override_annotation` field.
+#[test]
+fn override_annotation_is_computed_on_single_and_batch_entries() {
+    let work = work_dir("override-entries");
+    let classes = compile(
+        &work,
+        &[
+            (
+                "demo/Base.java",
+                "package demo; public class Base { public int value() { return 1; } }\n",
+            ),
+            (
+                "demo/Child.java",
+                "package demo; public class Child extends Base { @Override public int value() { return 2; } }\n",
+            ),
+        ],
+    );
+    let bytes = fs::read(classes.join("demo/Child.class")).expect("read Child.class");
+    let options = Options {
+        classpath: vec![classes.clone()],
+        ..Options::default()
+    };
+    let single = decompile_with(&bytes, &options).expect("single-class decompile");
+    let Artifact::Source { text, .. } = single.artifact else {
+        panic!("expected a source artifact");
+    };
+    assert!(
+        text.contains("@Override\n    public int value()")
+            || text.contains("@Override\n    int value()"),
+        "single-class entry must print @Override:\n{text}"
+    );
+
+    let out = work.join("out");
+    let options = Options {
+        out: Some(out.clone()),
+        classpath: vec![classes],
+        ..Options::default()
+    };
+    decompile_unit(&work.join("classes"), &options).expect("batch decompile");
+    let child = fs::read_to_string(out.join("demo/Child.java")).expect("Child.java");
+    assert!(
+        child.contains("@Override"),
+        "batch child must print @Override:\n{child}"
+    );
+    let base = fs::read_to_string(out.join("demo/Base.java")).expect("Base.java");
+    assert!(!base.contains("@Override"), "Base has no override:\n{base}");
 }
 
 fn summary_line(stderr: &str) -> &str {

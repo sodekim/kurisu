@@ -43,10 +43,11 @@ pub(crate) fn prepare(
     nest: &NestPlan,
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
+    overrides: &BTreeMap<MethodId, bool>,
 ) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
-    let mut input = prepare_root(class, nest, synth, bodies, false, &mut diags)?;
+    let mut input = prepare_root(class, nest, synth, bodies, overrides, false, &mut diags)?;
     let mut refused = normalize_enum_values(class, bodies, false, &mut input)?;
     refused.extend(close_references(class, &mut input, &mut diags)?);
     if !refused.is_empty() {
@@ -322,24 +323,27 @@ pub(crate) struct MemberDecl<'a> {
     pub(crate) nest: &'a NestPlan,
     pub(crate) bodies: &'a [Option<Body>],
     pub(crate) stubs: &'a [Option<DiagCode>],
+    pub(crate) overrides: &'a BTreeMap<MethodId, bool>,
 }
 
 /// Batch assembly: one top-level root plus every member class of the input
 /// unit folded into its `inner`. Never synthesises a host shell (ADR 0015 §1);
 /// a member whose host is absent never reaches this function.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_unit(
     class: &ClassFile,
     nest: &NestPlan,
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
+    overrides: &BTreeMap<MethodId, bool>,
     members: &[MemberDecl<'_>],
     plan: &UnitPlan,
 ) -> Result<PreparedUnit, DiagError> {
     let mut diags = Vec::new();
     let mut rejected = BTreeMap::new();
     let promoted = plan.is_promoted_enum(&class.this_class);
-    let mut root = prepare_root(class, nest, synth, bodies, promoted, &mut diags)?;
+    let mut root = prepare_root(class, nest, synth, bodies, overrides, promoted, &mut diags)?;
     let mut refused = normalize_enum_values(class, bodies, false, &mut root)?;
     refused.extend(close_references(class, &mut root, &mut diags)?);
     if !refused.is_empty() {
@@ -374,6 +378,7 @@ pub(crate) fn prepare_unit(
             enum_mode,
             &static_writes,
             &referenced,
+            member.overrides,
             &mut diags,
         )?;
         apply_stubs_to(&mut decl, member.stubs);
@@ -421,6 +426,7 @@ pub(crate) fn prepare_local_decl(
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
+    overrides: &BTreeMap<MethodId, bool>,
 ) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     let mut diags = Vec::new();
     let static_writes = collect_static_writes(class);
@@ -434,6 +440,7 @@ pub(crate) fn prepare_local_decl(
         enum_mode,
         &static_writes,
         &referenced,
+        overrides,
         &mut diags,
     )?;
     apply_stubs_to(&mut decl, stubs);
@@ -476,6 +483,7 @@ fn prepare_root(
     nest: &NestPlan,
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
+    overrides: &BTreeMap<MethodId, bool>,
     promoted: bool,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
@@ -498,6 +506,7 @@ fn prepare_root(
         enum_mode,
         &static_writes,
         &referenced,
+        overrides,
         diags,
     )
 }
@@ -605,6 +614,7 @@ fn prepare_input_class(
     enum_mode: EnumMode,
     static_writes: &BTreeSet<(String, String)>,
     referenced: &BTreeSet<(String, String)>,
+    overrides: &BTreeMap<MethodId, bool>,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
     // Every diagnostic `prepare` records for this class belongs to it, and so
@@ -619,6 +629,7 @@ fn prepare_input_class(
         enum_mode,
         static_writes,
         referenced,
+        overrides,
         diags,
     );
     for diag in &mut diags[start..] {
@@ -636,6 +647,7 @@ fn prepare_input_class_inner(
     enum_mode: EnumMode,
     static_writes: &BTreeSet<(String, String)>,
     referenced: &BTreeSet<(String, String)>,
+    overrides: &BTreeMap<MethodId, bool>,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
     // ADR 0033 §1: a binary simple name that is not a Java identifier has no
@@ -740,6 +752,10 @@ fn prepare_input_class_inner(
         } else {
             0
         };
+        let override_annotation = overrides
+            .get(&MethodId(index as u16))
+            .copied()
+            .unwrap_or(false);
         match synth.decision(&class.this_class, method) {
             MethodDecision::Declare => methods.push(MethodDecl {
                 id: MethodId(index as u16),
@@ -748,6 +764,7 @@ fn prepare_input_class_inner(
                 elided_params,
                 enum_header: header_ctor,
                 accessor_marker: false,
+                override_annotation,
                 stub: None,
             }),
             MethodDecision::Drop => {
@@ -778,6 +795,7 @@ fn prepare_input_class_inner(
                     elided_params,
                     enum_header: header_ctor,
                     accessor_marker: true,
+                    override_annotation,
                     stub: None,
                 });
             }
@@ -800,6 +818,7 @@ fn prepare_input_class_inner(
                     elided_params: 0,
                     enum_header: false,
                     accessor_marker: false,
+                    override_annotation,
                     stub: None,
                 });
             }
@@ -1422,6 +1441,7 @@ fn apply_unit_refs(
             elided_params: 0,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub: Some(DiagCode::Unrepresentable),
         });
     }
@@ -1465,6 +1485,7 @@ fn apply_unit_refs(
             elided_params: elided,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub: Some(DiagCode::Unrepresentable),
         });
     }
@@ -1870,6 +1891,7 @@ pub(crate) fn prepare_enum_body_decl(
     synth: &SyntheticPlan,
     bodies: &[Option<Body>],
     stubs: &[Option<DiagCode>],
+    overrides: &BTreeMap<MethodId, bool>,
 ) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     if class
         .methods
@@ -1896,6 +1918,7 @@ pub(crate) fn prepare_enum_body_decl(
         EnumMode::NotEnum,
         &static_writes,
         &referenced,
+        overrides,
         &mut diags,
     )?;
     decl.kind = ClassKind::EnumConstantBody;
@@ -2742,7 +2765,13 @@ mod tests {
     fn only_an_unspellable_binary_simple_name_fails_the_class() {
         let mut class = sample_class(Vec::new(), Vec::new());
         class.this_class = ClassRef::new("demo/Foo-Bar");
-        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[]) {
+        let error = match prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        ) {
             Err(error) => error,
             Ok(_) => panic!("no source spelling exists, so the class must fail"),
         };
@@ -2750,8 +2779,14 @@ mod tests {
 
         let mut spellable = sample_class(Vec::new(), Vec::new());
         spellable.this_class = ClassRef::new("demo/A$B");
-        let prepared = prepare(&spellable, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("A$B is a legal identifier");
+        let prepared = prepare(
+            &spellable,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("A$B is a legal identifier");
         assert_eq!(prepared.unit.root.name.as_str(), "demo/A$B");
     }
 
@@ -2789,8 +2824,14 @@ mod tests {
             vars: VarTable::default(),
         };
         let bodies = vec![Some(body), None];
-        let prepared =
-            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let prepared = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare");
         let refused = prepared
             .rejected
             .get(&class.this_class)
@@ -2888,8 +2929,14 @@ mod tests {
     fn a_refused_constructor_keeps_its_head() {
         let class = class_with_super(Some("demo/Base"));
         let bodies = vec![Some(constructor_body_calling_dropped_accessor(true)), None];
-        let prepared =
-            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let prepared = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare");
         let refused = prepared
             .rejected
             .get(&class.this_class)
@@ -2942,7 +2989,13 @@ mod tests {
     fn a_refused_constructor_without_a_head_fails_the_class() {
         let class = class_with_super(Some("demo/Base"));
         let bodies = vec![Some(constructor_body_calling_dropped_accessor(false)), None];
-        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies) {
+        let error = match prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        ) {
             Ok(_) => panic!("a constructor without a head cannot be written"),
             Err(error) => error,
         };
@@ -2955,8 +3008,14 @@ mod tests {
     fn a_refused_object_constructor_needs_no_head() {
         let class = class_with_super(None);
         let bodies = vec![Some(constructor_body_calling_dropped_accessor(false)), None];
-        let prepared =
-            prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies).expect("prepare");
+        let prepared = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare");
         let ctor = &prepared.unit.root.methods[0];
         assert_eq!(ctor.stub, Some(DiagCode::Unrepresentable));
         assert!(ctor.body.is_none(), "the headless body is replaced");
@@ -2970,9 +3029,15 @@ mod tests {
         let bodies = vec![Some(constructor_body_calling_dropped_accessor(true)), None];
         // `prepare` refuses the body and keeps the head; corrupt that head into
         // a local the body never names, so render cannot print it.
-        let mut unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let mut unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         let ctor = &mut unit.root.methods[0];
         assert_eq!(ctor.stub, Some(DiagCode::Unrepresentable));
         if let Some(body) = ctor.body.as_mut() {
@@ -3031,9 +3096,15 @@ mod tests {
             vars: VarTable::default(),
         };
         let bodies = vec![Some(static_init), None];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("a dangling static initializer is degraded, not fatal")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("a dangling static initializer is degraded, not fatal")
+        .unit;
         assert!(unit.root.static_init.is_none(), "the block is dropped");
         let dropped: Vec<&DiagError> = unit
             .diags
@@ -3071,9 +3142,15 @@ mod tests {
             ])],
         );
         let bodies = vec![None];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("a placeholder static initializer is degraded, not fatal")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("a placeholder static initializer is degraded, not fatal")
+        .unit;
         assert!(unit.root.static_init.is_none());
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
         assert!(unit.root.fields[1].init.is_none());
@@ -3116,9 +3193,15 @@ mod tests {
                 method("<init>", "(ILdemo/T$1;)V", AccessFlags::SYNTHETIC),
             ],
         );
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         let ctors: Vec<_> = unit
             .root
             .methods
@@ -3142,9 +3225,15 @@ mod tests {
             ],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(7));
         assert!(unit.root.fields[1].init.is_none());
         assert!(unit.diags.is_empty());
@@ -3168,9 +3257,15 @@ mod tests {
             code: None,
         });
         let class = sample_class(vec![field], vec![method]);
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         let output = emit(&unit, &class).expect("emit");
         assert!(output.source.contains("static int BAD;"));
         assert!(output.source.contains("public abstract void m();"));
@@ -3192,9 +3287,15 @@ mod tests {
             ))),
         });
         let class = sample_class(vec![field], Vec::new());
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         match &unit.root.fields[0].init {
             Some(FieldInit { expr, .. }) => {
                 assert!(matches!(expr.kind, ExprKind::Const(Constant::Null)))
@@ -3217,9 +3318,15 @@ mod tests {
             )],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert!(unit.root.fields[0].init.is_none());
     }
 
@@ -3240,9 +3347,15 @@ mod tests {
             ],
         );
         let bodies = vec![Some(putstatic_body("flow", 3)), None];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert!(unit.root.static_init.is_some());
         assert!(unit
             .root
@@ -3265,9 +3378,15 @@ mod tests {
         );
         // The IR body still claims the store; only the classfile decides.
         let bodies = vec![Some(putstatic_body("MISSING", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
         assert!(unit
             .diags
@@ -3285,9 +3404,15 @@ mod tests {
             constant: Some(Constant::Int(1)),
         });
         let class = sample_class(vec![field], Vec::new());
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &[],
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         match &unit.root.fields[0].init {
             Some(FieldInit { expr, .. }) => {
                 assert!(matches!(
@@ -3310,9 +3435,15 @@ mod tests {
             vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("COMPUTED", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert!(unit.root.fields[0].init.is_none());
         assert!(unit.root.static_init.is_some());
         assert!(unit.diags.is_empty());
@@ -3329,9 +3460,15 @@ mod tests {
             vec![clinit_with_writes(&[("X", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("X", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert!(unit.root.fields[0].init.is_none());
         assert!(unit.root.static_init.is_some());
         assert!(unit
@@ -3354,9 +3491,15 @@ mod tests {
             vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
         );
         let bodies = vec![Some(try_putstatic_body("COMPUTED", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert!(unit.root.fields[0].init.is_none());
         assert!(unit.root.static_init.is_some());
         assert!(unit.diags.is_empty());
@@ -3380,9 +3523,15 @@ mod tests {
         );
         // The IR body still claims the store; only the classfile decides.
         let bodies = vec![Some(putstatic_body("MISSING", 3))];
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
-            .expect("prepare")
-            .unit;
+        let unit = prepare(
+            &class,
+            &NestPlan::default(),
+            &SyntheticPlan::new(),
+            &bodies,
+            &BTreeMap::new(),
+        )
+        .expect("prepare")
+        .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
         assert!(unit
             .diags

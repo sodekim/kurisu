@@ -68,6 +68,10 @@ pub(crate) trait Ctx {
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags>;
     fn field(&self, owner: &ClassRef, name: &str, desc: &TypeRef) -> Option<FieldInfo>;
     fn method(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> Option<MethodInfo>;
+    /// Owned snapshot of every method named `name` declared by `owner`, with
+    /// `code` stripped. Read-only: it serves only `@Override` existence
+    /// queries and never produces a binding (ADR 0016 §5, ADR 0023 §9.1).
+    fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo>;
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
@@ -134,6 +138,21 @@ impl Ctx for crate::model::ClassFile {
         }
         self.method_info(name, desc)
             .map(|method| (**method).clone())
+    }
+
+    fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo> {
+        if owner != &self.this_class {
+            return Vec::new();
+        }
+        self.methods
+            .iter()
+            .filter(|method| &*method.name == name)
+            .map(|method| {
+                let mut info = (**method).clone();
+                info.code = None;
+                info
+            })
+            .collect()
     }
 
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo> {

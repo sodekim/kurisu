@@ -6,6 +6,7 @@ public class RunnableDog implements demo.Marker {
         return;
     }
 
+    @Override
     public String label() {
         return "runnable-dog";
     }

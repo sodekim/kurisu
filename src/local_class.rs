@@ -3825,6 +3825,7 @@ mod tests {
             elided_params: 0,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub: None,
         }
     }
@@ -3980,6 +3981,7 @@ mod tests {
             elided_params: 0,
             enum_header: false,
             accessor_marker: false,
+            override_annotation: false,
             stub: None,
         });
         let (mut used, fields) = collect_decl_names(&decl);

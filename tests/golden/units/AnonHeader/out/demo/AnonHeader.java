@@ -9,6 +9,7 @@ public class AnonHeader {
     static int run(int k) {
         int sum = 0;
         for (int i = new demo.AnonHeader.Base() {
+        @Override
         public int value() {
             return k;
         }

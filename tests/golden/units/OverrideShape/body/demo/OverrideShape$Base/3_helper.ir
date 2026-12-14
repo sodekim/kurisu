@@ -1,0 +1,4 @@
+body helper () -> int access=static
+  seq
+    return
+      const 5  ty=int  bci=0

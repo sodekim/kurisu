@@ -476,6 +476,23 @@ impl Ctx for PoolView<'_> {
         })
     }
 
+    fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo> {
+        self.with_meta(owner, |meta| {
+            Some(
+                meta.methods
+                    .iter()
+                    .filter(|method| &*method.name == name)
+                    .map(|method| {
+                        let mut info = (**method).clone();
+                        info.code = None;
+                        info
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+    }
+
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo> {
         self.method(owner, "<init>", desc)
     }
@@ -1056,5 +1073,28 @@ mod tests {
         assert_eq!(view.package_of(&this_class), "demo");
         assert_eq!(view.source_level(), 52);
         assert!(view.diagnostics().is_empty());
+
+        let own = view.methods_named(&this_class, "m");
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].desc, value);
+        assert!(
+            own[0].code.is_none(),
+            "methods_named strips code for this too"
+        );
+        let sibling = view.methods_named(&base_class, "value");
+        assert_eq!(sibling.len(), 1);
+        assert_eq!(sibling[0].name.as_ref(), "value");
+        assert!(sibling[0].code.is_none());
+        assert!(view
+            .methods_named(&ClassRef::new("demo/Absent"), "value")
+            .is_empty());
+
+        let this_only = <crate::model::ClassFile as Ctx>::methods_named(&class, &this_class, "m");
+        assert_eq!(this_only.len(), 1);
+        assert!(this_only[0].code.is_none());
+        assert!(
+            <crate::model::ClassFile as Ctx>::methods_named(&class, &base_class, "value")
+                .is_empty()
+        );
     }
 }

@@ -6,6 +6,7 @@ public class RunnableCat implements demo.Marker {
         return;
     }
 
+    @Override
     public String label() {
         return "runnable-cat";
     }
