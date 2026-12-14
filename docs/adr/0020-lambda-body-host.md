@@ -1,6 +1,6 @@
 # v0.2 lambda 体宿主的局部/匿名类：独立回退与未来内联契约
 
-状态：已接受（v0.2 规划，2026-12-11）。本 ADR 落定 [map #41](https://github.com/sodekim/kurisu/issues/41) 的票 [#57](https://github.com/sodekim/kurisu/issues/57)：`EnclosingMethod` 指向 `Outer.lambda$...` 的局部/匿名类，v0.2 是否/如何内联进 lambda 体。事实底座来自研究 [#44](https://github.com/sodekim/kurisu/issues/44)（[`docs/research/local-anon.md`](../research/local-anon.md) §2.6/§3.8）与 `temurin-8.0.504+1` 的 javac 8 / `javap` 实测。
+状态：已接受（v0.2 规划，2026-12-11；v0.3 复核，2026-12-14）。**v0.3 复核（[#85](https://github.com/sodekim/kurisu/issues/85)）结论不变——继续不内联；识别优先级与未来内联契约按 §1/§2/§5 的 v0.3 修订块更新，其余段落保持 v0.2 原文。** 本 ADR 落定 [map #41](https://github.com/sodekim/kurisu/issues/41) 的票 [#57](https://github.com/sodekim/kurisu/issues/57)：`EnclosingMethod` 指向 `Outer.lambda$...` 的局部/匿名类，v0.2 是否/如何内联进 lambda 体。事实底座来自研究 [#44](https://github.com/sodekim/kurisu/issues/44)（[`docs/research/local-anon.md`](../research/local-anon.md) §2.6/§3.8）与 `temurin-8.0.504+1` 的 javac 8 / `javap` 实测。
 
 [ADR 0015](./0015-output-unit-local-anon.md) §3 已经定了 v0.2 的大前提：**lambda 体宿主不内联**，按“宿主不可用”走独立回退或类级失败；`lambda$... -> LambdaBody` 映射另开票。本文补上这条边界剩下的四件事：识别映射、捕获变量在 lambda body 变量空间中的来源、宿主不可用/捕获不一致时的回退、以及它与 ADR 0015 形态阶梯的衔接。本文不重开 ADR 0015 的其余档位，也不把内联实现带进 v0.2；§5 只是一份留给后续内联票的契约。
 
@@ -36,6 +36,12 @@
 - 这是**降级**，不是类级失败：独立回退不计入类级失败率，但单独计入 degraded。
 - 内联实现不属于 v0.2；§5 只记录契约，供后续票使用。
 
+> **v0.3 修订（[#85](https://github.com/sodekim/kurisu/issues/85)，2026-12-14）**：复核结论不变——v0.3 仍不内联，档 4 就是最终形态。事实输入是 [#76](https://github.com/sodekim/kurisu/issues/76) 的三家参考实现实验（[`docs/research/v03-lambda-nested-this.md`](../research/v03-lambda-nested-this.md) §5.1/§6.1）：只有「声明与 `new` 同体、且 `new` 不在兄弟匿名类方法里」的干净形态能被 CFR/Vineflower 内联到可编译；而同一形态的独立回退本来就可编译，内联只改形态，不增加写出的类。`new` 落在同一 lambda 的匿名类方法里时三家全部不可编译或丢类，kurisu 的独立回退是唯一实测可编译的输出。v0.3 不设内联比例，也不给 `LocalClassInLambda` 设下降目标。
+>
+> 形态零改动：保留 `this$k`/`val$x` 字段与构造参数，不折叠捕获——独立顶层类没有词法外层，折叠等于删掉字段却给不出取值来源。唯一改动是诊断 message 的措辞去掉版本号。
+>
+> tier-2 不开例外：`LambdaBody.anon = Some` 的 lambda 体与普通 lambda 同规则，统一档 4；§5 的 tier-2 选项继续留给未来。
+
 ### 2 识别：`lambda$... -> LambdaBody` 映射
 
 - **键**：`HostMethod { owner: ClassRef, name: Arc<str>, desc: MethodDescriptor }`，即合成方法的 owner、名字与描述符。`EnclosingMethod` 的 `class_index` + `NameAndType` 正好给出这三项。
@@ -55,6 +61,8 @@
 - 宿主类必须在输入单元、同包；宿主类缺席/只在 `-cp`/跨包仍走 ADR 0015 §3/§9 的 `LocalClassUnhosted`，不因为“lambda”升级成另一档。
 
 > **v0.2 修订（#64 修复回合，M1b）**：映射的**记录点**改为 `batch::roots` 的 `UnitPlan.lambda_hosts: BTreeSet<ImplMethod>`（`ImplMethod { owner, name, desc }`，`desc` 是渲染后的文本；键不区分句柄 kind，`EnclosingMethod` 也没地方存它）。它在 `batch::roots::plan` 里从每个可尝试类的 `invokedynamic` bootstrap 方法句柄一次收集，随后剥掉 `MethodInfo.code`，所以单元计划不保留方法体（ADR 0016 §2 的「池里只有元数据」同样适用于计划）。`local_class` 用 `EnclosingMethod` 的类/名/描述符查这个集合，未命中再走 `lambda$` 前缀兜底。上面「记录点/建映射」描述的 `HostMethod → LambdaBodyRef` 映射是未来内联（§5）的契约，v0.2 不建；宿主判定因此不依赖 `LambdaBody` 是否产出，site 被拒或 body 失败时仍能命中。
+
+> **v0.3 修订（[#85](https://github.com/sodekim/kurisu/issues/85)）**：v0.3 只有档 4 识别，没有映射；判定顺序是**前缀优先、集合其次**，不是上一段的「未命中再走前缀兜底」。前缀不是兜底，而是与输出层丢弃规则同源的**保守判据**：`SyntheticFamily::LambdaImpl` 丢弃一切「`ACC_SYNTHETIC`/`BRIDGE` + 名字以 `lambda$` 开头」的方法（`src/model/synthetic.rs`），这种方法是不会出现在输出里的宿主，内联进去必然不可编译；前缀多判只会多走档 4，输出仍可编译。集合（`UnitPlan.lambda_hosts`）覆盖「impl 方法不叫 `lambda$`」的非 javac 输入，前缀未命中时仍能命中。对 javac 8 输入两条谓词等价，落点相同（档 4 + `LocalClassInLambda`），不新增诊断。§2 前文描写的「先查映射」属于未来内联路径，不改变档 4 的识别。
 
 ### 3 独立回退形态与捕获
 
@@ -106,6 +114,13 @@
 - **tier-2 例外**：tier-2 匿名类的 lambda body 在输出里是方法体，未来可以选择把它当普通宿主内联；v0.2 不利用这一点，统一独立。这个选择留给内联票，本文不预设。
 - 内联实现不改变 ADR 0015 的其余档位；lambda 宿主只是“宿主 body 是 lambda 体”的一个特例。
 
+> **v0.3 修订（[#85](https://github.com/sodekim/kurisu/issues/85)，来自 [#76](https://github.com/sodekim/kurisu/issues/76) 的实验）**：上面第 4、5 条之外还有两条硬约束，未来内联必须一起满足，否则回档 4：
+>
+> 1. **声明放在 lambda body 的 block 层**：所有使用点的最低公共 block 必须落在 `LambdaBody.body` 的语句树里，且不能是「会被一起内联进同一 lambda body 的兄弟匿名类」的方法体。CFR 把 `class InLambda` 放进 `LH$1.run`、Vineflower 把声明排到 `anon.run()` 之后，都是这条的反例——使用点在匿名类方法里时，声明要么越出作用域，要么晚于使用。
+> 2. **「`new` 在兄弟匿名类方法里」的形态不内联**：同一 lambda body 里的声明与 `new` 不同体时，三家参考实现全部不可编译或丢类；这个形态只能走档 4。它不是「再修一点就能内联」的缺陷，而是参考实现都没有建立的宿主模型。
+>
+> 身份记录与变量空间仍按本节原文；v0.3 不为此给 `LambdaBody`/`ExprKind::Lambda` 加 `HostMethod`——没有消费者。
+
 ### 6 T1/T0 fixture 清单
 
 T1 只放 javac 8 源码 fixture；ASM 才能造出的形状放 T0/单元，交给 [#53](https://github.com/sodekim/kurisu/issues/53)，不混进 T1 golden。
@@ -151,6 +166,7 @@ T1 只放 javac 8 源码 fixture；ASM 才能造出的形状放 T0/单元，交�
 ## 考虑过的选项
 
 - **v0.2 直接内联进 lambda 体。** 被拒（ADR 0015 §3 已定）。宿主方法不是输出方法，捕获值在 lambda body 变量空间，兄弟类互相引用；映射和整组内联未验证。v0.2 的成功线不值得赌这条路径。
+- **v0.3 内联「声明与 `new` 同体」的干净形态（[#85](https://github.com/sodekim/kurisu/issues/85)，2026-12-14）。** 被拒。CFR/Vineflower 能把它内联到可编译，但同一形态的独立回退本来就可编译，内联的收益是形态而不是可编译性；v0.3 只修与不可编译/缺类直接相关的根因，语料里 `LocalClassInLambda` 只有个位数的类。内联还要引入 `HostMethod → LambdaBody` 映射、整组判定与插入点，与 v0.3 的目标零交集。
 - **只把 tier-2 匿名类回退的 lambda body 当普通宿主内联。** 被拒用于 v0.2。它的 body 确实是输出里的方法体，但识别、插入、整组判定都要新做；统一独立更可审计，tier-2 例外留给内联票。
 - **只用 `lambda$` 名字启发式识别。** 被拒作主判据。嵌套 lambda 是 `lambda$null$N`，初始化器是 `lambda$new$N`/`lambda$static$N`，名字不编码外层方法；映射必须按 impl handle。谓词只作未命中兜底。
 - **只信映射，未命中就类级失败。** 被拒。lambda site 被拒/body 失败时映射没有项，但这些类的独立形态仍可编译；失败会白白丢掉类。谓词兜底保留覆盖。
@@ -173,7 +189,7 @@ T1 只放 javac 8 源码 fixture；ASM 才能造出的形状放 T0/单元，交�
 
 ## 后续
 
-- 内联实现（post-v0.2）：按 §5 建映射、折叠捕获、整组插入；tier-2 是否例外届时另定。
+- 内联实现（post-v0.2）：按 §5 建映射、折叠捕获、整组插入；tier-2 是否例外届时另定。**v0.3 复核（[#85](https://github.com/sodekim/kurisu/issues/85)）后不做**，排到 v0.4+；§5 的 v0.3 修订约束届时一并生效。
 - T1/T0 接线：P0/P1 由 [#52](https://github.com/sodekim/kurisu/issues/52) 的目录 golden 承载，19–21 由 [#53](https://github.com/sodekim/kurisu/issues/53) 的跨 classfile fixture 矩阵承载。
 - `access$`/`$SwitchMap` 的跨 classfile 解析仍由 [#48](https://github.com/sodekim/kurisu/issues/48) 接；独立形态的泛型/基类捕获合法性仍按 ADR 0015 §7，不在本文重开。
 - 本文不新建跟进票；契约留在 ADR，等 v0.2 验收后再决定内联票的排期。
