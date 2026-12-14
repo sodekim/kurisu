@@ -4,6 +4,8 @@
 
 固定前提：ADR 0014 的输入单元与 `-cp` 语义、ADR 0015 的输出单元划分与形状阶梯（含独立回退类的原二进制名）、ADR 0017 的退出码矩阵、Java 8 / major 52、单类输入保持 v0.1 行为。`access$` 保留与 `$SwitchMap` 消费归 [#48](https://github.com/sodekim/kurisu/issues/48)，不在本文范围。
 
+> **v0.3 修订（[#87](https://github.com/sodekim/kurisu/issues/87)）**：§6 由「偏差是独立回退的固有后果、只声明不设门」升级为**三级偏差、逐级门位置与永久接受边界**（§6.1），并把「哪些用例必须声明 identity」定成 T0 清单期规则（§6.2）与不支持面（§6.3）。口径来自 `temurin-8.0.504+1` 上对独立回退类的逐位实测；§1–§5、§7–§10 的契约不变。
+
 ## 背景
 
 v0.2 的输出树要能被 `javac 8` 整体重编译并运行 diff。票 #56 已经证明布局、宿主折叠与 `-cp` 传递本身成立，但留下四个未定项：
@@ -123,11 +125,40 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 
 - **硬门只有行为**：fixture 输出以 `B|` 前缀标识行为行；harness 只 diff `B|`。
 - **未声明前缀不得出现**：`N|`（二进制名）、`R|`（反射身份）等行默认视为 fixture 违规，直接失败；避免 fixture 无意间把身份混进行为门，也避免用白名单掩盖真实回归。
-- **identity fixture 组**：需要覆盖偏差时，manifest 用专门的 identity 声明描述**重编译后**的期望（例如：回退类是顶层、`isAnonymousClass()==false`、`getEnclosingClass()==null`、`getSimpleName()` 等于回退名、`this$0` 不是 synthetic），**不与原 jar 的同一行对比**。原 jar 的身份不是期望值。
+- **identity fixture 组**：需要覆盖偏差时，manifest 用专门的 identity 声明描述**重编译后**的期望（例如：回退类是顶层、`isAnonymousClass()==false`、`getEnclosingClass()==null`、`getSimpleName()` 等于回退名、`this$0` 不是 synthetic），**不与原 jar 的同一行对比**。原 jar 的身份不是期望值。声明面规则见 §6.2。
 - **T1**：只锁输出 `.java` 文本与输出文件集（文件名 = 顶层简单名，回退名在源层锁定）；v0.1 的 T1 不做重编译，v0.2 保持。
 - **T2**：不重编译；独立回退与 `CaptureDiverged` 已按 degraded 计数（ADR 0015 §9），不新增身份指标。
 - **不新增产品诊断**：身份偏差是独立回退的固有后果，`degraded` 已经表达；再加一个原因码只会变成噪声。
 - **T3** 不变。
+
+### 6.1 偏差三级与接受边界
+
+按「偏差能被谁观察到」分三级，每级的门位置固定（`temurin-8.0.504+1` 实测，对照对象是原 javac 产物与重编译后的独立回退类）：
+
+| 级 | 内容 | 实测 | 门 |
+| --- | --- | --- | --- |
+| 反射身份级 | `getSimpleName`、`getCanonicalName`、`isAnonymousClass`、`isLocalClass`、`getEnclosingClass`、`getEnclosingMethod`、`Field.isSynthetic`（`this$k`） | 匿名 `""` → 回退名（`Outer$2`）；局部 `Local` → `Outer$1Local`；`anonymous`/`local` → `false`；`getEnclosingClass`/`getEnclosingMethod` → `null`；`this$k` 的 `synthetic` → `false`；`getName` 不变 | 不进硬门；写进 identity 声明组（§6.2） |
+| 结构级 | `InnerClasses` 自条目、host 侧条目、`SourceFile` | 回退类**没有** `InnerClasses` 属性；host 的 `InnerClasses` 不再列它；`SourceFile` 指向自己的 `.java` | 进后置断言（§4 第 3 层，无 `EnclosingMethod` + `SourceFile` 指向自己） |
+| 编号级（R4） | 内联类的 `$N`、回退名 | 同一 `javac` 调用里已声明顶层 `Outer$1.java` 时，host 里的匿名类让到 `Outer$2`，不覆盖（跳号，不是改写）；回退名恒定 | 不锁类集合，不设门 |
+
+**归级判据**：能被运行中的 Java 代码观察到（反射返回值）→ 反射身份级；只能在 classfile 属性里看到 → 结构级；只影响「名字 ↔ 类内容」的对应 → 编号级。新增一种偏差先按这条判据归级，再决定门的位置。
+
+**为什么不在源码层修**：javac 只从**词法嵌套**产出 `EnclosingMethod` 与 `InnerClasses` 自条目；把回退类写成嵌套会让二进制名多一层前缀（`p.Outer$Outer$2`），改名比偏差更糟；`ACC_SYNTHETIC` 无法在源码里声明；`SourceFile` 由被编译的文件决定。因此这是表达能力的边界，不是工程不足。反过来说，内联形态的身份是逐位忠实的（`Outer$1`、`Outer$1Local` 的反射输出与原产物 diff 为空），偏差只发生在 standalone 上。
+
+**接受边界**：v0.3 不新增任何为身份服务的产品工作；standalone 面的变化只经既有 degraded 码报告（`AnonymousShapeDiverged`、`LocalAnonEscaped`、`LocalClassHostFailed`、`LocalClassInLambda`），不设目标、不设 ratchet；v0.4 同样不承诺还原匿名/局部身份。偏差的唯一收敛路径是内联率提升，不单独为之投入。
+
+### 6.2 声明耦合
+
+T0 的单元用例，凡 `diagnostics` 里出现 §6.1 的四个 standalone 码之一，**必须**声明 `identity` 组；由 `validate_cases` 在清单期断言，违者是矩阵错误而不是运行时失败。identity 组钉 `N|`、`top`、`anonymous`、`local`、`simple`，有 `this$k` 时加 `outer` 与 `outerSynthetic`。
+
+**不钉**：`canonical`（与 `N|` 同源，纯冗余）、类 `modifiers`（两态皆 0，且随 javac 版本敏感）、类 `isSynthetic`（两态皆 false，无信息）、默认 `serialVersionUID`（实测两边相同，但钉它等于承诺 Java 序列化兼容这一无关面）。
+
+### 6.3 不支持面
+
+- **按名字反查** javac 生成的匿名/局部类（`Class.forName("p.Outer$N")`、扫描 `Outer$*`）：编号可重排，无保证。
+- **依赖 `getEnclosingClass`/`getEnclosingMethod`/`getSimpleName` 的反射框架**：对 standalone 形态行为不同（见 §6.1 的表）。
+- **重编译后类集合与输入逐名一致**：不承诺（§4）。
+- **Java 序列化兼容**：默认 `serialVersionUID` 在实测形态里相同，但这不是契约；跨版本反序列化不在支持面。
 
 ### 7 同 run 目标路径唯一性
 
@@ -142,6 +173,8 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **ADR 0014**：输入单元、`-cp` 惰性链与“单元覆盖 `-cp`”不变；本文只规定重编译侧怎么复刻这个语义（§3）。
 - **ADR 0015**：§7 的名字、可见性、成员保留、访问器规则不变；本文补上名字与 javac 编号的协作、稳定性定义与后置断言。§2 的“默认内联、独立只作回退”、§8 的形态阶梯、§9 的 degraded 计数不变。
 - **ADR 0017**：退出码矩阵、优先级、写失败隔离与汇总不变；§5 的覆盖策略由本文 §7 扩展一条“同 run 目标路径唯一”，不新增诊断码（复用 `WriteFailed`）。
+- **ADR 0027**：§5 的 identity 组声明面不变；「哪些用例必须声明 identity」的判定由本文 §6.2 给出，ADR 0027 §5 只留指针。
+- **ADR 0015 §7 / ADR 0022**：回退类的名字、可见性、成员保留、`$access$NNN` 规则不变；本文 §6.1 只补上这些形态在 javac 产物里的**身份后果**与接受边界。
 - **#56 原型结论的修正**：`-cp` 顺序问题（输出根在依赖之前）只属于单文件增量编译；整树契约下 javac 侧顺序无关，运行时侧顺序才有语义。
 
 ### 9 落点
@@ -159,6 +192,8 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **#53** 消费：整树编译门、类集与回退断言、identity fixture 协议、输入单元不入 cp 的断言。
 - **#52** 消费：文件集即源层清单，回退名在 T1 锁定；不锁编译后类集。
 - **#54** 消费：调用契约与用户文档；退出码表不变。
+- **#89（v0.3 验证矩阵）消费**：§6.2 的声明耦合规则与四个 standalone 码的绑定；矩阵条数不变，只补 identity 声明。
+- **#90（v0.3 规格）消费**：§6.1–§6.3 的「已知偏差」章节正文。
 - 本文不毕业新票；#48 的 `access$`/`$SwitchMap` 规则不变。
 
 ## 考虑过的选项
@@ -177,12 +212,19 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 - **不引入 `-proc:none`/空 sourcepath。** 被拒。依赖 jar 的处理器与隐式源会让编译不 hermetic；`-implicit:none` 单独还不够（实测仍可退出 0 且少一个类）。
 - **同 run 目标路径重复不处理（沿用“覆盖”）。** 被拒。Windows/macOS 上会静默丢类，重编译门只能看到“少了一个类”，根因难查；一次 run 内自相覆盖没有正当场景。
 - **把类型/包同 FQN 也纳入产品检测。** 被拒。文件系统上不冲突，javac 会拒绝；这种组合只可能来自分开编译后合并的输入，v0.2 不做额外扫描。
+- **把独立回退类写成嵌套类，去骗 `EnclosingMethod`/`InnerClasses`。** 被拒。嵌套会让二进制名多一层前缀（`p.Outer$Outer$2`），改名比偏差更糟，而且回退类恰好靠原名与整树协作（§4）。
+- **为身份偏差单开一个 ADR。** 被拒。本文 §6 本来就是它的唯一家，新编号会让口径分裂成两处；`0029` 起留给 v0.3 规格文档。
+- **在 harness 里从输出树自动派生 `N|` 期望（枚举 `$` 文件）。** 被拒。要把 probe 协议扩成“参数化枚举”，收益不成比例；清单期的声明耦合规则（§6.2）已能阻止新形态静默无声明。
+- **把 `canonical`、类 `modifiers`、类 `isSynthetic`、默认 SUID 也钉进 identity 组。** 被拒。前两项冗余或版本敏感，后两项是对无关面的承诺；钉多一位就多一条未来 javac 变化时的误报源。
+- **v0.3 为身份做专门工作（给多使用点匿名类找内联形态，压 standalone 数）。** 被拒。会推翻 ADR 0015 §2/§6“复制类体会改变身份，不做”，且 v0.3 的主题是可编译性；只吃 #75/#76 等修复的副产品，不设目标。
 
 ## 后果
 
 - 用户与验证层都必须**整树一次**编译；文档要明确写出“按文件/按 root 增量不支持”。大输出树依赖 `@argfile`。
 - 重编译命令从“用户自由拼”变成一组契约位；验证门成为唯一执行点，产品不新增开关或文件。
 - 独立回退类保留原名，回退名在源层稳定；内联类编号允许漂移，identity fixture 把这种偏差写成期望而不是回归。
+- 身份偏差是**永久接受**的边界（§6.1）：三级划分给每一级定了门的位置，反射身份级只声明不设门；`.java` 层不提供任何“恢复匿名身份”的手段，唯一的收敛路径是内联率提升。
+- 声明耦合（§6.2）把“新 standalone 形态悄悄没有身份断言”变成清单期错误；钉的位限于 5 + 条件 2，不锁 javac 的合成面。
 - 同 run 目标路径冲突从“静默覆盖”变成 `WriteFailed`（7）：Windows 上仅大小写不同的类会变红，而不是丢一个类。
 - ADR 0017 的退出码与汇总不变；`WriteFailed` 多一个触发点，`failed` 计数覆盖被冲突挡下的输出单元。
 - 输出树不完整（退出 6/7）时重编译必然失败，这是契约的一部分；不要用输入单元加入 `-cp` 来绕过。

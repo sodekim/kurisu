@@ -129,7 +129,8 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 ### 5 行为行、身份组与诊断/汇总的断言粒度
 
 - **行为行**：fixture 输出中以 `B|` 开头的行是**重编译门唯一参与 diff 的表面**。原输入运行与重编译运行的 `B|` 序列都必须与 `stdout` 文件逐行相等（顺序敏感）。`N|`（二进制名）与 `R|`（反射身份）只在用例声明 `identity` 时合法；否则任一 `N|`/`R|` 行即用例违规（防「用白名单掩盖真实回归」）。
-- **身份组**：本矩阵只有一条，`AccessorKept`。期望的是**重编译后**的事实，不与原输入的同一行比较：回退类是顶层、`isAnonymousClass()==false`、`getEnclosingClass()==null`、`getSimpleName()` 等于回退名、`this$0` 不是 synthetic。不为每种回退形态复制一份 identity（身份偏差是独立回退的固有后果，ADR 0019 §6）。
+- **身份组**：期望的是**重编译后**的事实，不与原输入的同一行比较：回退类是顶层、`isAnonymousClass()==false`、`getEnclosingClass()==null`、`getSimpleName()` 等于回退名、`this$0` 不是 synthetic。不为每种回退形态复制一份 identity（身份偏差是独立回退的固有后果，ADR 0019 §6）。
+  > **v0.3 修订（[#87](https://github.com/sodekim/kurisu/issues/87)）**：上句被取代。身份组按**形态**声明，不再只有 `AccessorKept` 一条；「哪些用例必须声明 identity」由 [ADR 0019](./0019-recompile-contract.md) §6.2 的声明耦合规则决定（`diagnostics` 出现四个 standalone 码之一 ⇒ 必须声明），由 `validate_cases` 在清单期断言。钉的位与不钉的面同在 §6.2；矩阵条数不变。
 - **诊断多重集**：T0 只锁 `severity[Code]` 的出现次数（同一码出现几次写几项）。`stage`、`subject`、`message` 与行序都不进 T0：v0.2 新码的 stage 名与 subject 形状由实现决定，文本行序又受「同类内方法级 + 类级诊断如何交织」影响，而 ADR 0017 §4 真正要守的是**码、严重度、跨类顺序**。跨类顺序与 subject 由批次聚合层的单测在结构化诊断上断言，不比文本。
 - **汇总**：T0 断言 stderr 末行是 summary、键名与顺序固定；字段取值由 `summary` 字段声明时精确比较，缺省时只断言形状。原因是计数值取决于尚未存在的 fixture 组成与 v0.2 实现（例如匿名类编号、折叠后 `files` 与 `candidates` 的差），本票不写死猜测值；实现票首跑后填入，属于评审项。
 - 单文件 v0.1 case 的断言完全不变：仍是 `stdout` 文本、`code` 命中、exit 4/5 的旧口径，不引入 `B|`。
