@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use bitflags::bitflags;
 
-pub(crate) use constant::{format_constant, Constant};
+pub(crate) use constant::{format_constant, zero_value, Constant};
 pub(crate) use ctx::Ctx;
 pub(crate) use ctx::{BudgetKind, CodeLookup, CodeUnresolved, EnclosingInfo, Failure};
 pub(crate) use descriptor::{

@@ -14,7 +14,7 @@ use crate::ir::body::{Expr, ExprKind, LValue, Stmt};
 use crate::ir::table::TypeTable;
 use crate::ir::unit::{ClassDecl, ClassKind, FieldInit, MethodDecl, Unit};
 use crate::ir::value::{CtorTarget, LocalId};
-use crate::model::{AccessFlags, ClassRef, Constant, Primitive, TypeRef};
+use crate::model::{zero_value, AccessFlags, ClassRef, Constant, TypeRef};
 
 pub(crate) fn fold(unit: &mut Unit) -> Result<(), DiagError> {
     fold_class(&mut unit.root, &mut unit.diags)
@@ -638,20 +638,6 @@ fn zero_assignment(
             is_static: false,
         },
         value: Expr::new(ExprKind::Const(zero_value(desc)), value_ty, 0),
-    }
-}
-
-fn zero_value(desc: &TypeRef) -> Constant {
-    match desc {
-        TypeRef::Primitive(Primitive::Boolean) => Constant::Boolean(false),
-        TypeRef::Primitive(Primitive::Char) => Constant::Char('\0'),
-        TypeRef::Primitive(Primitive::Long) => Constant::Long(0),
-        TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
-        TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
-        TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
-            Constant::Null
-        }
     }
 }
 

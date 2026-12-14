@@ -16,8 +16,9 @@ use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, Me
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::ir::walk::find_class_mut;
 use crate::model::{
-    AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind, MethodDecision,
-    MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan, TypeRef, UnitPlan,
+    zero_value, AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind,
+    MethodDecision, MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan,
+    TypeRef, UnitPlan,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -2273,20 +2274,6 @@ fn coerce_field_constant(desc: &TypeRef, constant: &Constant) -> Constant {
             Constant::Boolean(*value != 0)
         }
         _ => constant.clone(),
-    }
-}
-
-fn zero_value(desc: &TypeRef) -> Constant {
-    match desc {
-        TypeRef::Primitive(Primitive::Boolean) => Constant::Boolean(false),
-        TypeRef::Primitive(Primitive::Char) => Constant::Char('\0'),
-        TypeRef::Primitive(Primitive::Long) => Constant::Long(0),
-        TypeRef::Primitive(Primitive::Float) => Constant::Float(0.0),
-        TypeRef::Primitive(Primitive::Double) => Constant::Double(0.0),
-        TypeRef::Primitive(_) => Constant::Int(0),
-        TypeRef::Class(_) | TypeRef::Array(_, _) | TypeRef::Intersection(_) | TypeRef::Unknown => {
-            Constant::Null
-        }
     }
 }
 
