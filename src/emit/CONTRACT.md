@@ -172,18 +172,18 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - **内联局部类**：`Stmt::LocalClass` 放在宿主 body 的最低公共 block；类名 = `InnerClasses.inner_name`；`NameTable` 注册它，引用打印简单名。
 - **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
 - **捕获**：`ClassDecl.captures` 按 `ExprKind::Capture` 下标解析；`this$k` 捕获渲染为 `Outer.this`（`OuterThis`），其余源表达式沿用外层 body 的类型/变量空间。
-- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0029 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。
+- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0033 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。
 - 局部/匿名类不进入 `inner`；成员类仍按 §3.3 折叠。宿主写失败时依赖它的独立回退类不写（ADR 0019 §7）。
 
 ## 4. 名字解析
 
 ### 4.1 两遍
 
-`emit` 先遍历 `Unit` 收集所有类型引用（`ClassRef`、`TypeRef`、`Signature` 内的类型、`Constant::Class`、`FieldDecl.init.expr` 与 `FieldInit.types` 的已解 `TypeVar`），建 `NameTable`，再打印。`NameTable` 是纯函数，输入只有 `Unit`；`emit::render` 收到的 `Ctx` 形参不参与名字解析（ADR 0029）。
+`emit` 先遍历 `Unit` 收集所有类型引用（`ClassRef`、`TypeRef`、`Signature` 内的类型、`Constant::Class`、`FieldDecl.init.expr` 与 `FieldInit.types` 的已解 `TypeVar`），建 `NameTable`，再打印。`NameTable` 是纯函数，输入只有 `Unit`；`emit::render` 收到的 `Ctx` 形参不参与名字解析（ADR 0033）。
 
 ### 4.2 源码名
 
-- `ClassRef` 的源码名 = 包 + 简单名。简单名按 `$` 切分，**当且仅当**首段之后每一段都是合法 Java 标识符：全部合法 → `a.b.Outer.Inner`；任一段非法（空段、数字开头、非标识符字符）→ **整名扁平** `a.b.Outer$1Local`。规则只有一份实现（`ClassRef::source_type_name`），`NameTable`、签名渲染、类字面量都走它（ADR 0029）。
+- `ClassRef` 的源码名 = 包 + 简单名。简单名按 `$` 切分，**当且仅当**首段之后每一段都是合法 Java 标识符：全部合法 → `a.b.Outer.Inner`；任一段非法（空段、数字开头、非标识符字符）→ **整名扁平** `a.b.Outer$1Local`。规则只有一份实现（`ClassRef::source_type_name`），`NameTable`、签名渲染、类字面量都走它（ADR 0033）。
 - unit-local 事实覆盖规则：根类用声明名，内联局部类用 `inner_name` 裸名，枚举常量体不打印（下一条）。
 - 整个二进制简单名不是合法标识符 → 类级 `EmitFailed`，不发明名字（ADR 0015 §4 / ADR 0019 §4）。
 - 签名与类字面量必须经 `NameTable`：签名渲染收一个 `&dyn Fn(&ClassRef) -> String`；类字面量在 `render.rs` 特判 `Constant::Class`。`Constant::java_literal` 只服务 `dump`。
@@ -191,7 +191,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - `dump` 与诊断用点号视图（`ClassRef::source_name()`）：那是调试拼写，不是源码拼写。
 - 声明名与文件名一律二进制简单名（`TopDollar$Bar.java` / `class TopDollar$Bar`）；`top_level_simple_name` 已删除。
 - 枚举常量体（ADR 0021 §5）没有源码名，只有「常量列表里的一段类体」这个形态：`NameTable` 把 body 映射到它的宿主 enum，任何位置都不打印 `p/E$1` 这类名字。唯一可表达的引用是 static 成员 owner——javac 把「body 继承自宿主的 static 成员」的 `getstatic`/`putstatic`/`invokestatic` owner 写成 body——它打印宿主名（`E$1.B` → `E.B`、`E$1.helper()` → `E.helper()`、`E$1.counter` → `E.counter`）；实例成员走「未限定」形态（§5.4）。
-- 已知盲区（ADR 0029「已知盲区」有实测与票号）：`Outer$A$B` 段内 `$` 贪心拆成 `Outer.A.B`；`Outer$1Foo$Inner` 的扁平名在输出树里可能不存在；外部真顶层 `$` 类会被当成成员链拆开。
+- 已知盲区（ADR 0033「已知盲区」有实测与票号）：`Outer$A$B` 段内 `$` 贪心拆成 `Outer.A.B`；`Outer$1Foo$Inner` 的扁平名在输出树里可能不存在；外部真顶层 `$` 类会被当成成员链拆开。
 
 ### 4.3 import
 
