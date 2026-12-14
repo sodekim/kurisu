@@ -1114,8 +1114,8 @@ fn compile_gate(
     compile_table(entry, unit, &classpath, &report)
 }
 
-/// The compile face of one unit, after the eight identities of ADR 0032 §7
-/// held. `exit` is deliberately absent: it is `errors`' shadow and an
+/// The compile face of one unit, after the seven identities of ADR 0032 §7
+/// and the `jdk` pin of §10 held. `exit` is deliberately absent: it is `errors`' shadow and an
 /// equality on it would only add a red to the next `stage` flip.
 fn compile_table(
     entry: &CorpusEntry,
