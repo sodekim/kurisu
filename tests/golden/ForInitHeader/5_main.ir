@@ -1,0 +1,25 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=11
+          binop add  ty=java.lang.String  bci=11
+            binop add  ty=java.lang.String  bci=11
+              binop add  ty=java.lang.String  bci=11
+                binop add  ty=java.lang.String  bci=11
+                  binop add  ty=java.lang.String  bci=11
+                    invoke static demo.ForInitHeader.sameType(int) -> int  ty=int  bci=11
+                      const 5  ty=int  bci=10
+                    const " "  ty=java.lang.String  bci=17
+                  invoke static demo.ForInitHeader.mixedType(int) -> int  ty=int  bci=23
+                    const 5  ty=int  bci=22
+                const " "  ty=java.lang.String  bci=29
+              invoke static demo.ForInitHeader.writeAfter(int) -> int  ty=int  bci=35
+                const 3  ty=int  bci=34
+            const " "  ty=java.lang.String  bci=41
+          invoke static demo.ForInitHeader.unsure(int) -> int  ty=int  bci=48
+            const 9  ty=int  bci=46
+    return

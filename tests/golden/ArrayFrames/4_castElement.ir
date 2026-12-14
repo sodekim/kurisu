@@ -1,0 +1,9 @@
+body castElement (java.lang.Object) -> int access=static
+  seq
+    decl x1.0 : int[]
+      cast int[]  ty=int[]  bci=4
+        cast int[]  ty=int[]  bci=1
+          local x0.0  ty=java.lang.Object  bci=0
+    return
+      length  ty=int  bci=9
+        local x1.0  ty=int[]  bci=8

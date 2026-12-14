@@ -1,0 +1,25 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x2.0 : byte[]
+      arrayinit byte[]  ty=byte[]  bci=1
+        const 7  ty=byte  bci=5
+    decl x1.0 : byte[]
+      local x2.0  ty=byte[]  bci=1
+    expr
+      invoke static demo.NewArrayOperand.store(byte[]) -> void  ty=void  bci=10
+        local x1.0  ty=byte[]  bci=9
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=13
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=54
+        local x3.0  ty=java.io.PrintStream  bci=13
+        binop add  ty=java.lang.String  bci=23
+          binop add  ty=java.lang.String  bci=23
+            binop add  ty=java.lang.String  bci=23
+              binop add  ty=java.lang.String  bci=23
+                invoke static demo.NewArrayOperand.read() -> int  ty=int  bci=23
+                const " "  ty=java.lang.String  bci=29
+              invoke static demo.NewArrayOperand.initializer() -> int  ty=int  bci=34
+            const " "  ty=java.lang.String  bci=40
+          invoke static demo.NewArrayOperand.length() -> int  ty=int  bci=45
+    return

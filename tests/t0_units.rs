@@ -27,8 +27,9 @@ use serde::Deserialize;
 mod support;
 use support::units::{self, materialize_mutated, Mutation, Unit, Variant};
 
-/// The 24 positive + 20 negative rows of ADR 0027 §6 / ADR 0036 §2, in
-/// declaration order.
+/// The 29 positive + 23 negative rows of ADR 0027 §6 / ADR 0036 §2, in
+/// declaration order (52 units; the six single-class [[case]] rows P22-P27
+/// complete the 58 numbered matrix entries).
 const MATRIX: &[&str] = &[
     // Positive (exit 0/4).
     "FoldLocal",
@@ -253,11 +254,21 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                 "{name}: a behaviour case needs a unit fixture"
             );
         }
-        if case.identity.is_some() {
-            assert_eq!(
-                name, "AccessorKept",
-                "{name}: the identity group is AccessorKept's (ADR 0027 §5)"
+        // Declaration coupling (ADR 0019 §6.2): a case whose diagnostics name
+        // a standalone fallback shape must declare an identity group.
+        let standalone = case
+            .diagnostics
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|entry| is_standalone_diag(entry));
+        if standalone {
+            assert!(
+                case.identity.is_some(),
+                "{name}: a standalone fallback diagnostic requires an identity group (ADR 0019 §6.2)"
             );
+        }
+        if case.identity.is_some() {
             assert!(
                 case.stdout.is_some(),
                 "{name}: the identity group rides on a behaviour case"
@@ -285,6 +296,7 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                 "{name}: {} holds only `N|`/`R|` identity lines",
                 path.display()
             );
+            validate_identity_group(name, &text, &path);
         }
         if let Some(summary) = &case.summary {
             assert!(
@@ -293,6 +305,80 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                  `candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n> degraded=<n>`"
             );
         }
+    }
+}
+
+/// The four standalone fallback codes of ADR 0019 §6.1: naming any of them in
+/// `diagnostics` couples the case to an identity group (ADR 0019 §6.2).
+const STANDALONE_CODES: [&str; 4] = [
+    "AnonymousShapeDiverged",
+    "LocalAnonEscaped",
+    "LocalClassHostFailed",
+    "LocalClassInLambda",
+];
+
+fn is_standalone_diag(entry: &str) -> bool {
+    let Some(open) = entry.find('[') else {
+        return false;
+    };
+    let Some(code) = entry
+        .get(open + 1..)
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return false;
+    };
+    STANDALONE_CODES.contains(&code)
+}
+
+/// The identity group pins `N|`, `top`, `anonymous`, `local`, `simple`, and
+/// adds `outer`/`outerSynthetic` together when the fallback class keeps a
+/// `this$k` field (ADR 0019 §6.2).
+fn validate_identity_group(name: &str, text: &str, path: &Path) {
+    assert!(
+        text.lines().any(|line| line.starts_with("N|")),
+        "{name}: {} must pin an `N|` line",
+        path.display()
+    );
+    let mut keys = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("R|") {
+            let Some((key, value)) = rest.split_once('=') else {
+                panic!("{name}: {}: `R|` line has no `=`: {line:?}", path.display());
+            };
+            assert!(
+                !value.is_empty(),
+                "{name}: {}: empty value in {line:?}",
+                path.display()
+            );
+            assert!(
+                keys.insert(key.to_string()),
+                "{name}: {}: duplicate `R|{key}`",
+                path.display()
+            );
+        }
+    }
+    for required in ["top", "anonymous", "local", "simple"] {
+        assert!(
+            keys.contains(required),
+            "{name}: {} must pin `R|{required}=`",
+            path.display()
+        );
+    }
+    assert_eq!(
+        keys.contains("outer"),
+        keys.contains("outerSynthetic"),
+        "{name}: {} pins `outer` and `outerSynthetic` together",
+        path.display()
+    );
+    for key in &keys {
+        assert!(
+            matches!(
+                key.as_str(),
+                "top" | "anonymous" | "local" | "simple" | "outer" | "outerSynthetic"
+            ),
+            "{name}: {} pins an unpinned identity field {key:?}",
+            path.display()
+        );
     }
 }
 

@@ -1,0 +1,76 @@
+body <clinit> () -> void access=static
+  seq
+    decl x1.0 : boolean
+    assign field static demo.BlankStaticFinal.DIRECT : int
+      const 1  ty=int  bci=0
+    if
+      cond
+        binop le  ty=boolean  bci=7
+          invoke static demo.BlankStaticFinal.probe() -> int  ty=int  bci=4
+          const 0  ty=int  bci=7
+      then
+        seq
+          assign field static demo.BlankStaticFinal.VIA_IF : int
+            const 3  ty=int  bci=17
+      else
+        seq
+          assign field static demo.BlankStaticFinal.VIA_IF : int
+            const 2  ty=int  bci=10
+    try
+      body
+        seq
+          assign field static demo.BlankStaticFinal.VIA_TRY : int
+            invoke static demo.BlankStaticFinal.compute(int) -> int  ty=int  bci=22
+              const 4  ty=int  bci=21
+      finally:
+        seq
+          expr
+            invoke static demo.BlankStaticFinal.touch() -> void  ty=void  bci=35
+    decl x0.1 : int
+      const 0  ty=int  bci=40
+    while
+      cond
+        binop le  ty=boolean  bci=44
+          local x0.1  ty=int  bci=42
+          const 2  ty=int  bci=43
+      body
+        seq
+          assign x0.1 op=add
+            const 1  ty=int  bci=56
+    assign field static demo.BlankStaticFinal.VIA_LOOP : int
+      binop add  ty=int  bci=49
+        const 5  ty=int  bci=47
+        local x0.1  ty=int  bci=48
+    assign field static demo.BlankStaticFinal.VIA_AFTER_THROW : int
+      const 6  ty=int  bci=62
+    if
+      cond
+        binop ge  ty=boolean  bci=70
+          fieldget static demo.BlankStaticFinal.VIA_AFTER_THROW : int  ty=int  bci=67
+          const 0  ty=int  bci=70
+      then
+        seq
+          assign field static demo.BlankStaticFinal.WIDE : long
+            const 7L  ty=long  bci=83
+          assign field static demo.BlankStaticFinal.TEXT : java.lang.String
+            invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=107
+              invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=104
+                invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=98
+                  invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=93
+                    new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=89
+                  const "t"  ty=java.lang.String  bci=96
+                fieldget static demo.BlankStaticFinal.DIRECT : int  ty=int  bci=101
+          assign x1.0
+            binop eq  ty=boolean  bci=120
+              invoke virtual java.lang.String.length() -> int  ty=int  bci=116
+                fieldget static demo.BlankStaticFinal.TEXT : java.lang.String  ty=java.lang.String  bci=113
+              const 2  ty=int  bci=119
+          assign field static demo.BlankStaticFinal.FLAG : boolean
+            local x1.0  ty=boolean  bci=128
+          return
+      else
+        seq
+          throw
+            invoke special java.lang.IllegalStateException.<init>(java.lang.String) -> void  ty=java.lang.IllegalStateException  bci=79
+              new java.lang.IllegalStateException  ty=java.lang.IllegalStateException  bci=73
+              const "unreachable"  ty=java.lang.String  bci=77

@@ -1,0 +1,35 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=6
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        fieldget static demo.BlankStaticFinal.DIRECT : int  ty=int  bci=3
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=15
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=9
+        fieldget static demo.BlankStaticFinal.VIA_IF : int  ty=int  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=24
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=18
+        fieldget static demo.BlankStaticFinal.VIA_TRY : int  ty=int  bci=21
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=33
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=27
+        fieldget static demo.BlankStaticFinal.VIA_LOOP : int  ty=int  bci=30
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=42
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+        fieldget static demo.BlankStaticFinal.VIA_AFTER_THROW : int  ty=int  bci=39
+    expr
+      invoke virtual java.io.PrintStream.println(long) -> void  ty=void  bci=51
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=45
+        fieldget static demo.BlankStaticFinal.WIDE : long  ty=long  bci=48
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=60
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=54
+        fieldget static demo.BlankStaticFinal.TEXT : java.lang.String  ty=java.lang.String  bci=57
+    expr
+      invoke virtual java.io.PrintStream.println(boolean) -> void  ty=void  bci=69
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=63
+        fieldget static demo.BlankStaticFinal.FLAG : boolean  ty=boolean  bci=66
+    return
