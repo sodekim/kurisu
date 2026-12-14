@@ -48,10 +48,26 @@ MatchOps$1MatchSink.java:3: error: cannot find symbol
 
 原 classfile 能编译，只因为这两个名字都绑在 `ReduceOps` 的词法作用域里：`private` 嵌套类型按 JLS 6.6.1 只在**声明它的最外层类的 body** 内可见；类型变量只在声明它的方法/类体内可见。独立顶层类的词法作用域是它自己。
 
-### 3 语料边界
+### 3 语料边界与 8 例逃逸的成因
 
 - 本 ADR 只复测 rt（guava 的 jar 不在本 worktree 的 `corpus/downloads/`，未复测；[#82](https://github.com/sodekim/kurisu/issues/82) 的 guava delta 里没有 private 嵌套访问的阻塞项）。
-- 8 个 `LocalAnonEscaped` 的**逃逸成因**没有逐例查清：`class_level_escape` 的 `class_in_stmt` 分支把「body 里某个局部类的 class-level 签名提到它」也算逃逸，但那个局部类若最终内联，这条引用本来在同一个 body 里可见；其中 1 例（`WindowsComboBoxUI$1`，宿主 `createUI`/`<clinit>` 形态）的触发点与现有分支对不上。逃逸判定的作用域与这 8 例的重判另开票，不阻塞本文的处置口径（逃逸为真时内联不可达，落残余档）。
+- **8 例 `LocalAnonEscaped` 全是判据过宽（[#94](https://github.com/sodekim/kurisu/issues/94)），没有一例是真逃逸。** 逐例命中点都是某个**折叠成员类**保留下来的访问器构造器的**末位 marker 参数**（`marker=true`，target 恰在末位）：
+
+  | 目标 | 命中点 |
+  | --- | --- |
+  | `WindowsComboBoxUI$1` | `WindowsComboBoxRenderer(WindowsComboBoxUI$1)` |
+  | `JAXPValidatorComponent$1` | `SAX2XNI(…, JAXPValidatorComponent$1)`、`XNI2SAX(…, JAXPValidatorComponent$1)` |
+  | `PrefixArray$1` | `NamespaceEntry(PrefixArray$1)`、`PrefixEntry(PrefixArray$1)` |
+  | `NimbusStyle$1` | `RuntimeState(NimbusStyle, int, String, NimbusStyle$1)`、`Values(NimbusStyle$1)` |
+  | `RevocationChecker$1` | `RevocationProperties(RevocationChecker$1)` |
+  | `FilePane$1` | `Handler(FilePane, FilePane$1)`、`DetailsTableRowSorter$SorterModelWrapper(…, FilePane$1)` |
+  | `DialogCallbackHandler$1` | `ConfirmationInfo(DialogCallbackHandler$1)` |
+  | `LoaderHandler$1` | `Loader(URL[], ClassLoader, LoaderHandler$1)` |
+
+  marker 类型是 javac 为私有构造器合成的标记（标记类恰好是外层类的第一个匿名类），`render_params` 把它印成 `Object`、调用点传 `null`，所以宿主的打印面从来不出现 `$1`。`WindowsComboBoxUI$1` 此前「触发点对不上」的疑问因此有解：命中在成员类 `WindowsComboBoxRenderer` 的 marker 上，与它的 `<clinit>` 字段初始化器无关。
+- **15 行复现**（javac 8）：`static final Runnable R = new Runnable(){…};` + `static class Box { private Box(int v){} }` + 外层 `new Box(1)` → javac 生成 `Box(int, M$1)`，marker 类型就是那个真实匿名类；`main@a6f3287` 的二进制对它报 `LocalAnonEscaped`。
+- **收窄后的预演测量**（`main@a6f3287` + 临时判据，未提交的构建；rt 全量）：files 12,980 → 12,904、failed 322 → 321、degraded 1,176 → 1,138；`LocalAnonEscaped` 124 → **0**、`StandaloneIllegal` 1 → 0、`AnonymousShapeDiverged` 549 → 588、`LocalClassHostFailed` 92 → 101、`CaptureDiverged` 12 → 15。8 例在收窄后的**当前代码**落点：4 例直接内联、2 例档 4、2 例档 2；其中 `WindowsComboBoxUI$1` 在决策 §3 第 2 条（`<clinit>` 是语句位）落成后应归档 0/1。
+- **结论**：收窄后的档 3 在 javac 8 产物上**没有可构造的真实触发面**——访问器 marker 是 javac 唯一能把局部/匿名类型名写进别类类级签名的合成签名，而它不打印。档 3 与 `LocalAnonEscaped` 保留为防御判据，T0 不为它造正例（[ADR 0015](./0015-output-unit-local-anon.md) §8 的 v0.3 修订）。
 
 ## 决策
 
@@ -65,6 +81,7 @@ MatchOps$1MatchSink.java:3: error: cannot find symbol
 判定（§1 只落第 1 类）：
 
 - 扫描面 = **打印面**：声明头（`extends`/`implements`）、字段类型、方法参数/返回类型、这些类型里的泛型实参，以及 body 里经 `NameTable` 打印出来的每个类型名（`new`、`checkcast`、类字面量、静态成员访问、`catch`）。
+  - **参数面不是描述符面**（[#94](https://github.com/sodekim/kurisu/issues/94)）：`render_params` 只从 `elided_params` 往后印（被还原的外层实例前导参数不打印），保留下来的访问器构造器的末位 marker 参数印成 `Object`（调用点传 `null`，ADR 0015 §7）。这两处**不算**依赖；同一个打印面口径也用于 ADR 0015 §8 档 3 与 §7 的传递提升，一个字面判据只该有一个答案。
 - 判据：每个 `TypeRef::Class` 沿 `enclosing` 链查 `InnerClasses.inner_class_access_flags`，链上任一层含 `ACC_PRIVATE` → 不自足。观察作用域等价于「同包顶层类」：`private` 恒非法；`protected` 同包合法。
 - 元数据不可得（外部类）→ **视为可打印**（fail-open）。原字节码能编译的唯一解释是它当初在宿主词法作用域里，而「宿主作用域」与「同包顶层作用域」的差异集只有宿主链上的 `private`（以及跨包 `protected`，语料 0 例、登记为已知盲区）。
 - 落点：`local_class::illegal_standalone` 增加一条 type-access 判据（`host_meta` 已经在那里），与现有的 `bad_super` 同一层；不新增 `DiagCode`。
@@ -125,6 +142,7 @@ MatchOps$1MatchSink.java:3: error: cannot find symbol
 ## 与既有 ADR 的关系
 
 - **[ADR 0015](./0015-output-unit-local-anon.md) §7/§8**：独立回退形态新增「自足」前置。§7 的「保留合成捕获成员/访问器调用」不变；§8 的档 4 不再是「形态不合法也能兜底」的档——不自足且内联不成立 → 档 5。§5 的字段初始化器规则按本文 §3 收窄。§9 的 `StandaloneIllegal` 触发面加两条（`private` 嵌套类型、宿主类型变量）。
+- **[ADR 0015](./0015-output-unit-local-anon.md) §8 档 3 与 §7 传递提升**：两处判据沿用本文 §1 的**打印面**（[#94](https://github.com/sodekim/kurisu/issues/94)）——marker 参数与被 `elided_params` 丢掉的前导参数不算依赖，body 内局部类的类级签名不算逃逸。
 - **[ADR 0015](./0015-output-unit-local-anon.md) §4**：插入点的 LCA/首引用规则不变，只把「引用」的判定扩到类体内部（仍以宿主方法体的语句为锚点）。
 - **[ADR 0022](./0022-cross-classfile-synthetic-members.md) §4**：「绝不放宽成员可见性换取内联」的**类型**版本：`private` 嵌套类型的可见性也是 API 面，独立回退类不能靠放宽它来编译。
 - **[ADR 0020](./0020-lambda-body-host.md) #17**：时间线修订（§5）；擦除的目标形态不变。
@@ -148,11 +166,11 @@ MatchOps$1MatchSink.java:3: error: cannot find symbol
 - rt 的 72 个文件迁出独立档：能内联的进宿主 `.java`、`degraded` 下降；不能内联的转类级失败、`failed` 上升（322 起算，具体数由实现票与 T2 记）。
 - 影响面**超出这 72 个**：凡「使用点在类体内 / 静态块里 / 无使用点」的 local/anon，档位都会变；T2 的 `AnonymousShapeDiverged`/`LocalAnonEscaped`/`LocalClassHostFailed` 构成会整体移动，T1 golden 需要重签（归 [#89](https://github.com/sodekim/kurisu/issues/89) 与实现票）。
 - `local_class` 多一条 type-access 判据 + 两处内联可达性规则；`place_one` 的判定顺序从「先形态后合法性」改成「先独立合法性」。
-- 两张 child ticket 接走本文不定的两个边界：逃逸判定的作用域（含 8 例重判）、内联捕获折叠的遮蔽（改名还是保留合成成员）。
+- 本文不定的两个边界各有归属：逃逸判定的作用域（含 8 例重判）已由 [#94](https://github.com/sodekim/kurisu/issues/94) 收口（§3）；内联捕获折叠的遮蔽（改名还是保留合成成员）仍归 [#95](https://github.com/sodekim/kurisu/issues/95)。
 - 规格 [#90](https://github.com/sodekim/kurisu/issues/90) 以本文为「独立回退形态与失败口径」章节的锚点。
 
 ## 来源
 
-- 票 [#93](https://github.com/sodekim/kurisu/issues/93)；map [#73](https://github.com/sodekim/kurisu/issues/73)；[#82](https://github.com/sodekim/kurisu/issues/82) 的 resolution 与 [ADR 0033](./0033-dotted-or-flat-class-names.md)（本票的前置）；[#84](https://github.com/sodekim/kurisu/issues/84)、[#85](https://github.com/sodekim/kurisu/issues/85)、[#87](https://github.com/sodekim/kurisu/issues/87) 的独立回退边界。
+- 票 [#93](https://github.com/sodekim/kurisu/issues/93)；map [#73](https://github.com/sodekim/kurisu/issues/73)；[#82](https://github.com/sodekim/kurisu/issues/82) 的 resolution 与 [ADR 0033](./0033-dotted-or-flat-class-names.md)（本票的前置）；[#84](https://github.com/sodekim/kurisu/issues/84)、[#85](https://github.com/sodekim/kurisu/issues/85)、[#87](https://github.com/sodekim/kurisu/issues/87) 的独立回退边界；[#94](https://github.com/sodekim/kurisu/issues/94) 的逃逸判据作用域与 8 例重判（§3）。
 - 代码：`src/local_class.rs`（`place_one`、`illegal_standalone`、`collect_call_sites`、`class_level_escape`、`insert_local_class`）、`src/emit/name_table.rs`、`src/model/nest_plan.rs`、`src/emit/render.rs`。
 - 实测：`temurin-8.0.504+1` 的 `javac`/`javap`；`src.zip` 的 `java/util/stream/ReduceOps.java`；`rt.jar` 全量批跑 + 输出树扫描（72 例清单与 23 个宿主）。
