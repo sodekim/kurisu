@@ -16,114 +16,111 @@ schema = 3
 
 [jdk8_rt]
 candidates = 19124
-class_failures = 136
+class_failures = 357
 classes = 19502
-decompiled = 18975
-degraded = 1208
-failed = 149
-fallback_dispatcher = 2057
-fallback_duplication = 292
-fallback_none = 150954
-files = 13003
-folded = 5972
+decompiled = 18754
+degraded = 769
+failed = 370
+fallback_dispatcher = 2042
+fallback_duplication = 289
+fallback_none = 149349
+files = 12420
+folded = 6334
 holders = 355
 in_scope = 19111
-methods = 153303
+methods = 151680
 out_of_scope = 13
 panics = 0
 parse_failures = 0
 parsed = 19502
-placeholders = 4822
+placeholders = 4759
 rev = "temurin-8.0.504+1 (jdk8u504-b01)"
 skipped = 23
 
 [jdk8_rt.compile]
 classpath = []
-error_files = 3198
-errors = 35183
+error_files = 3027
+errors = 34223
 first = "com/oracle/webservices/internal/api/EnvelopeStyleFeature.java:4: cannot find symbol   symbol:   class Style   location: @interface com.oracle.webservices.internal.api.EnvelopeStyle"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 19763
-other_errors = 2622
-other_files = 193
-semantic_errors = 9826
-semantic_files = 1091
-sources = 13003
+ms = 18767
+other_errors = 2364
+other_files = 120
+semantic_errors = 9585
+semantic_files = 1075
+sources = 12420
 stage = "parse"
-symbol_errors = 22725
-symbol_files = 1909
-syntax_errors = 10
-syntax_files = 5
+symbol_errors = 22268
+symbol_files = 1828
+syntax_errors = 6
+syntax_files = 4
 
 [jdk8_rt.compile.codes]
-"compiler.err.already.defined" = 211
+"compiler.err.already.defined" = 200
 "compiler.err.already.defined.in.clinit" = 1
-"compiler.err.array.req.but.found" = 281
-"compiler.err.cant.apply.symbol" = 20
-"compiler.err.cant.apply.symbols" = 1350
-"compiler.err.cant.assign.val.to.final.var" = 2062
-"compiler.err.cant.deref" = 54
-"compiler.err.cant.resolve" = 269
-"compiler.err.cant.resolve.args" = 2470
-"compiler.err.cant.resolve.location" = 19319
-"compiler.err.cant.resolve.location.args" = 620
+"compiler.err.array.req.but.found" = 251
+"compiler.err.cant.apply.symbol" = 16
+"compiler.err.cant.apply.symbols" = 1316
+"compiler.err.cant.assign.val.to.final.var" = 1961
+"compiler.err.cant.deref" = 44
+"compiler.err.cant.resolve" = 164
+"compiler.err.cant.resolve.args" = 2455
+"compiler.err.cant.resolve.location" = 19009
+"compiler.err.cant.resolve.location.args" = 593
 "compiler.err.cyclic.inheritance" = 1
-"compiler.err.does.not.override.abstract" = 63
+"compiler.err.does.not.override.abstract" = 61
 "compiler.err.doesnt.exist" = 47
 "compiler.err.foreach.not.applicable.to.type" = 7
-"compiler.err.icls.cant.have.static.decl" = 139
-"compiler.err.illegal.start.of.type" = 10
-"compiler.err.incomparable.types" = 397
+"compiler.err.icls.cant.have.static.decl" = 125
+"compiler.err.illegal.start.of.type" = 6
+"compiler.err.incomparable.types" = 395
 "compiler.err.mod.not.allowed.here" = 4
-"compiler.err.name.clash.same.erasure.no.override" = 29
-"compiler.err.non-static.cant.be.ref" = 55
-"compiler.err.not.def.access.class.intf.cant.access" = 2
+"compiler.err.name.clash.same.erasure.no.override" = 26
+"compiler.err.non-static.cant.be.ref" = 54
 "compiler.err.not.def.public.cant.access" = 5
 "compiler.err.not.within.bounds" = 2
-"compiler.err.operator.cant.be.applied" = 34
+"compiler.err.operator.cant.be.applied" = 30
 "compiler.err.operator.cant.be.applied.1" = 37
-"compiler.err.override.incompatible.ret" = 21
-"compiler.err.prob.found.req" = 7478
+"compiler.err.override.incompatible.ret" = 8
+"compiler.err.prob.found.req" = 7354
 "compiler.err.recursive.ctor.invocation" = 20
 "compiler.err.ref.ambiguous" = 15
-"compiler.err.report.access" = 159
+"compiler.err.report.access" = 15
 "compiler.err.type.found.req" = 1
 
 [jdk8_rt.degraded_codes]
-AccessorKept = 595
-AnonymousShapeDiverged = 554
-CaptureDiverged = 13
-LocalAnonEscaped = 120
-LocalClassHostFailed = 92
+AccessorKept = 571
+AnonymousShapeDiverged = 113
+CaptureDiverged = 35
+LocalClassHostFailed = 89
 LocalClassInLambda = 1
 StaticInitDropped = 18
 
 [jdk8_rt.diag_codes]
-AccessorKept = 736
+AccessorKept = 705
 AccessorUnresolved = 26
-AnonymousShapeDiverged = 554
-CaptureDiverged = 13
-CoalesceFailed = 339
-CopyBudgetExceeded = 2078
-CopyRejected = 274
+AnonymousShapeDiverged = 113
+CaptureDiverged = 35
+CoalesceFailed = 338
+CopyBudgetExceeded = 2063
+CopyRejected = 270
 CtorUnrepresentable = 29
 DropFrame = 5
 EmitFailed = 3
-EnumSwitchUnresolved = 134
-LocalAnonEscaped = 120
-LocalClassHostFailed = 92
+EnumSwitchUnresolved = 133
+LocalClassHostFailed = 89
 LocalClassInLambda = 1
 StandaloneIllegal = 31
 StaticInitDropped = 18
 StructDepthExceeded = 43
-StructDispatchUnsound = 782
-StructVisitExceeded = 156
+StructDispatchUnsound = 776
+StructVisitExceeded = 155
 SugarDiverged = 5
-SyncUnpaired = 121
+SyncUnpaired = 119
 TryOverlap = 2
-TypeWidened = 1438
-Unrepresentable = 3957
+TypeWidened = 1435
+Unrepresentable = 3899
 UnsupportedBytecode = 191
 UnsupportedEntry = 23
 UnsupportedVersion = 13
@@ -131,31 +128,31 @@ UnsupportedVersion = 13
 [jdk8_rt.failure_codes]
 CtorUnrepresentable = 90
 EmitFailed = 15
-StandaloneIllegal = 31
+StandaloneIllegal = 252
 UnsupportedVersion = 13
 
 [jdk8_rt.reasons]
-CopyBudgetExceeded = 1644
-CopyRejected = 238
+CopyBudgetExceeded = 1633
+CopyRejected = 235
 StructDepthExceeded = 36
-StructVisitExceeded = 139
+StructVisitExceeded = 138
 
 [jdk8_rt.timing]
-peak_rss_kb = 1626144
-total_ms = 80664
+peak_rss_kb = 1626312
+total_ms = 82772
 
 [commons_lang3]
 candidates = 369
 class_failures = 0
 classes = 403
 decompiled = 369
-degraded = 10
+degraded = 5
 failed = 0
 fallback_dispatcher = 39
 fallback_duplication = 4
 fallback_none = 4323
-files = 237
-folded = 132
+files = 231
+folded = 138
 holders = 16
 in_scope = 369
 methods = 4366
@@ -169,17 +166,17 @@ skipped = 18
 
 [commons_lang3.compile]
 classpath = []
-error_files = 75
-errors = 366
+error_files = 70
+errors = 356
 first = "org/apache/commons/lang3/AnnotationUtils$1.java:38: incompatible types: invalid method reference     incompatible types: java.lang.Object cannot be converted to java.lang.Class<?>"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 1604
-other_errors = 77
-other_files = 9
-semantic_errors = 212
+ms = 1705
+other_errors = 72
+other_files = 4
+semantic_errors = 207
 semantic_files = 39
-sources = 237
+sources = 231
 stage = "enter"
 symbol_errors = 77
 symbol_files = 27
@@ -194,18 +191,17 @@ syntax_files = 0
 "compiler.err.cant.resolve.location" = 24
 "compiler.err.cant.resolve.location.args" = 34
 "compiler.err.incomparable.types" = 55
-"compiler.err.prob.found.req" = 179
+"compiler.err.prob.found.req" = 174
 "compiler.err.ref.ambiguous" = 7
-"compiler.err.report.access" = 5
 
 [commons_lang3.degraded_codes]
 AccessorKept = 1
-AnonymousShapeDiverged = 9
+AnonymousShapeDiverged = 3
 StaticInitDropped = 1
 
 [commons_lang3.diag_codes]
 AccessorKept = 1
-AnonymousShapeDiverged = 9
+AnonymousShapeDiverged = 3
 CoalesceFailed = 18
 CopyBudgetExceeded = 39
 CopyRejected = 5
@@ -224,126 +220,126 @@ CopyRejected = 5
 StructVisitExceeded = 3
 
 [commons_lang3.timing]
-peak_rss_kb = 46296
-total_ms = 1089
+peak_rss_kb = 46600
+total_ms = 1016
 
 [guava]
 candidates = 1936
-class_failures = 20
+class_failures = 351
 classes = 2018
-decompiled = 1916
-degraded = 198
-failed = 20
-fallback_dispatcher = 95
+decompiled = 1585
+degraded = 68
+failed = 351
+fallback_dispatcher = 86
 fallback_duplication = 12
-fallback_none = 15375
-files = 729
-folded = 1187
+fallback_none = 12591
+files = 584
+folded = 1001
 holders = 67
 in_scope = 1936
-methods = 15482
+methods = 12689
 out_of_scope = 0
 panics = 0
 parse_failures = 0
 parsed = 2018
-placeholders = 277
+placeholders = 253
 rev = "33.0.0-jre"
 skipped = 15
 
 [guava.compile]
 classpath = ["failureaccess"]
-error_files = 321
-errors = 2187
-first = "com/google/common/base/Absent.java:13: incompatible types: com.google.common.base.Absent<java.lang.Object> cannot be converted to com.google.common.base.Optional<T>"
+error_files = 263
+errors = 2375
+first = "com/google/common/base/Absent.java:3: cannot find symbol   symbol:   class Optional   location: package com.google.common.base"
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 3110
-other_errors = 278
-other_files = 13
-semantic_errors = 969
-semantic_files = 136
-sources = 729
-stage = "enter"
-symbol_errors = 940
-symbol_files = 172
-syntax_errors = 0
-syntax_files = 0
+ms = 2607
+other_errors = 183
+other_files = 3
+semantic_errors = 816
+semantic_files = 73
+sources = 584
+stage = "parse"
+symbol_errors = 1373
+symbol_files = 185
+syntax_errors = 3
+syntax_files = 2
 
 [guava.compile.codes]
+"compiler.err.abstract.cant.be.accessed.directly" = 1
 "compiler.err.already.defined" = 3
-"compiler.err.cant.apply.symbol" = 10
-"compiler.err.cant.apply.symbols" = 68
-"compiler.err.cant.assign.val.to.final.var" = 137
+"compiler.err.cant.apply.symbol" = 8
+"compiler.err.cant.apply.symbols" = 42
+"compiler.err.cant.assign.val.to.final.var" = 135
 "compiler.err.cant.deref" = 2
-"compiler.err.cant.resolve" = 132
-"compiler.err.cant.resolve.args" = 284
-"compiler.err.cant.resolve.location" = 469
-"compiler.err.cant.resolve.location.args" = 55
-"compiler.err.does.not.override.abstract" = 59
-"compiler.err.icls.cant.have.static.decl" = 5
+"compiler.err.cant.resolve" = 52
+"compiler.err.cant.resolve.args" = 287
+"compiler.err.cant.resolve.location" = 726
+"compiler.err.cant.resolve.location.args" = 162
+"compiler.err.does.not.override.abstract" = 73
+"compiler.err.doesnt.exist" = 146
+"compiler.err.icls.cant.have.static.decl" = 3
+"compiler.err.illegal.start.of.type" = 3
 "compiler.err.incomparable.types" = 4
 "compiler.err.invalid.mref" = 3
-"compiler.err.name.clash.same.erasure.no.override" = 78
-"compiler.err.non-static.cant.be.ref" = 9
+"compiler.err.name.clash.same.erasure.no.override" = 43
+"compiler.err.name.clash.same.erasure.no.override.1" = 2
+"compiler.err.non-static.cant.be.ref" = 11
 "compiler.err.operator.cant.be.applied" = 5
 "compiler.err.operator.cant.be.applied.1" = 3
-"compiler.err.prob.found.req" = 810
-"compiler.err.report.access" = 51
+"compiler.err.prob.found.req" = 659
+"compiler.err.recursive.ctor.invocation" = 1
+"compiler.err.ref.ambiguous" = 1
 
 [guava.degraded_codes]
-AccessorKept = 97
-AnonymousShapeDiverged = 92
-LocalAnonEscaped = 24
-LocalClassHostFailed = 4
-LocalClassInLambda = 4
+AccessorKept = 65
+AnonymousShapeDiverged = 3
+LocalClassHostFailed = 3
 
 [guava.diag_codes]
-AccessorKept = 140
-AccessorUnresolved = 23
-AnonymousShapeDiverged = 92
-CoalesceFailed = 39
-CopyBudgetExceeded = 74
+AccessorKept = 88
+AccessorUnresolved = 19
+AnonymousShapeDiverged = 3
+CoalesceFailed = 27
+CopyBudgetExceeded = 70
 CopyRejected = 19
 EmitFailed = 4
-EnumSwitchUnresolved = 35
-LocalAnonEscaped = 24
-LocalClassHostFailed = 4
-LocalClassInLambda = 4
-StandaloneIllegal = 18
-StructDispatchUnsound = 44
-StructVisitExceeded = 7
+EnumSwitchUnresolved = 34
+LocalClassHostFailed = 3
+StandaloneIllegal = 28
+StructDispatchUnsound = 40
+StructVisitExceeded = 2
 SyncUnpaired = 4
 TryOverlap = 1
-TypeWidened = 33
-Unrepresentable = 232
+TypeWidened = 30
+Unrepresentable = 196
 UnsupportedBytecode = 12
 UnsupportedEntry = 15
 
 [guava.failure_codes]
-LocalClassUnhosted = 2
-StandaloneIllegal = 18
+StandaloneIllegal = 351
 
 [guava.reasons]
-CopyBudgetExceeded = 69
+CopyBudgetExceeded = 65
 CopyRejected = 19
-StructVisitExceeded = 7
+StructVisitExceeded = 2
 
 [guava.timing]
-peak_rss_kb = 125536
-total_ms = 2806
+peak_rss_kb = 124112
+total_ms = 2718
 
 [jackson_databind]
 candidates = 736
 class_failures = 5
 classes = 784
 decompiled = 731
-degraded = 2
+degraded = 1
 failed = 5
 fallback_dispatcher = 62
 fallback_duplication = 24
 fallback_none = 8399
-files = 457
-folded = 274
+files = 456
+folded = 275
 holders = 28
 in_scope = 736
 methods = 8485
@@ -367,7 +363,7 @@ other_errors = 17
 other_files = 3
 semantic_errors = 527
 semantic_files = 80
-sources = 457
+sources = 456
 stage = "enter"
 symbol_errors = 248
 symbol_files = 62
@@ -389,10 +385,10 @@ syntax_files = 0
 "compiler.err.prob.found.req" = 442
 
 [jackson_databind.degraded_codes]
-AnonymousShapeDiverged = 2
+AnonymousShapeDiverged = 1
 
 [jackson_databind.diag_codes]
-AnonymousShapeDiverged = 2
+AnonymousShapeDiverged = 1
 CoalesceFailed = 113
 CopyBudgetExceeded = 79
 CopyRejected = 1
@@ -417,8 +413,8 @@ CopyRejected = 1
 StructVisitExceeded = 8
 
 [jackson_databind.timing]
-peak_rss_kb = 91984
-total_ms = 2432
+peak_rss_kb = 92572
+total_ms = 2414
 
 [asm]
 candidates = 38
@@ -472,8 +468,8 @@ UnsupportedVersion = 38
 UnsupportedVersion = 38
 
 [asm.timing]
-peak_rss_kb = 8044
-total_ms = 3
+peak_rss_kb = 8216
+total_ms = 2
 
 [edge_javac8]
 candidates = 25
@@ -527,8 +523,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8.timing]
-peak_rss_kb = 14212
-total_ms = 48
+peak_rss_kb = 14284
+total_ms = 43
 
 [edge_javac25]
 candidates = 25
@@ -582,8 +578,8 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac25.timing]
-peak_rss_kb = 13896
-total_ms = 43
+peak_rss_kb = 14320
+total_ms = 44
 
 [edge_javac8_nodebug]
 candidates = 25
@@ -637,7 +633,7 @@ Unrepresentable = 2
 UnsupportedBytecode = 1
 
 [edge_javac8_nodebug.timing]
-peak_rss_kb = 14188
+peak_rss_kb = 14324
 total_ms = 37
 
 [edge_javac8_extra]
@@ -670,7 +666,7 @@ errors = 0
 first = ""
 jdk = "1.8.0_504"
 maxerrors = 0
-ms = 701
+ms = 702
 other_errors = 0
 other_files = 0
 semantic_errors = 0
@@ -685,8 +681,8 @@ syntax_files = 0
 [edge_javac8_extra.compile.codes]
 
 [edge_javac8_extra.timing]
-peak_rss_kb = 50392
-total_ms = 377
+peak_rss_kb = 50276
+total_ms = 397
 
 [edge_javac7]
 candidates = 8
@@ -739,6 +735,6 @@ UnsupportedVersion = 8
 UnsupportedVersion = 8
 
 [edge_javac7.timing]
-peak_rss_kb = 7260
+peak_rss_kb = 7348
 total_ms = 1
 
