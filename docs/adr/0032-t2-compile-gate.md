@@ -155,7 +155,7 @@ Ratchet：`errors`、`error_files` 与四桶的 8 个计数各自 `≤ baseline`
 ### 8 依赖：`compile_cp` 是第三条 classpath，只服务门
 
 - **解压面不变**：T2 的解压运行仍 `-cp` 恒空（ADR 0026 §2），类池的 `Missing` 负缓存仍是保守面；v0.2 与 v0.3 的解压数字因此可比。
-- **门面新增**：`corpus/MANIFEST.toml` 升 `schema = 3`，新增 `[[deps]]`（`id`、`url`、`sha256`、`license`，按条目校验）与 corpus 条目的 `compile_cp = [id...]`。当前需要：`jackson_databind → jackson_core 2.17.0 + jackson_annotations 2.17.0`、`guava → failureaccess 1.0.1`；其余单元空。
+- **门面新增**：`corpus/MANIFEST.toml` 升 `schema = 3`，新增 `[[deps]]`（`id`、`url`、`sha256`、`license` 仍必填并逐条校验；另带本地副本相对路径 `source`，与 `[[corpus]].source` 同形，位于 `corpus/` 下，让「门用哪个 jar」显式可读，不靠 URL 尾段猜）与 corpus 条目的 `compile_cp = [id...]`。当前需要：`jackson_databind → jackson_core 2.17.0 + jackson_annotations 2.17.0`、`guava → failureaccess 1.0.1`；其余单元空。
 - 三条 classpath 的分工：javac 契约侧（ADR 0019 §3）、运行时侧（ADR 0019 §3）、**门的依赖侧（本文）**。后两者不得混用。
 - 这解决了 v0.3 成功线的可达性：带依赖后，`symbol` 桶只剩真缺陷（缺类、错名），而「缺类」正是 v0.3 的主题之一。
 

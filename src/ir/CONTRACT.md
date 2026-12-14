@@ -711,7 +711,7 @@ pub struct BlockResult {
 16. `Stmt::For.init` 只有两种合法形态，互斥：① 全是 `VarDecl`，且两两 `resolved` 的 `TypeRef` 相等（JLS 8 §14.4 的「一个类型 + 一个 declarator 列表」；`TypeVarId` 相等不代表文本相等）；② 完全不含 `VarDecl`（`StatementExpressionList`）。混排或两种类型非法。
 17. `Stmt::For.init` 允许为空（`for (; cond; update)`）；`loop_form` 实际不产生空 `init`。`Stmt::For.update` 不含 `VarDecl`（JLS 8 §14.14.1 的 `ForUpdate` 是 `StatementExpressionList`）。
 18. `ClassDecl.static_init` 可整块丢弃；丢弃后 `static final` 且 `init.is_none()` 的字段必须补上 JVM 默认值（非 `final` 静态字段保持无初值）。接口在 `inits` 之后 `static_init` 恒为 `None`。不新增计划节点：块的「有/无」加一份局部写入集已经表达全部状态（ADR 0029 §5）。
-18. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；**循环之后对该变量的写也算引用**（`used_after` 数读与写），拿不准就保持 `while`；运行在它之后的 pass 必须保持 16/17 两条。
+19. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；**循环之后对该变量的写也算引用**（`used_after` 数读与写），拿不准就保持 `while`；运行在它之后的 pass 必须保持 16/17 两条。
 
 ### 5.5 IR-B v0.2 局部/匿名类增量
 
@@ -754,7 +754,10 @@ pub enum ExprKind { /* v0.1 */,
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
 - `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。
-- `MethodDecl` 的 v0.3 增量是 `override_annotation: bool`：只决定打印不打印一行 `@Override`，不参与任何表达式、类型或调用目标决策；判定来自 `decompile_methods` 的类级只读存在性查询（`MethodId → bool` 随 `MethodOutcome` 交给 `prepare`），它是打印的唯一开关。形状与打印位置以 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2/§5.2/§5.3 为准。
+- `MethodDecl` 的 v0.3 增量是 `override_annotation: bool` 与 `param_slots: Option<Vec<u16>>`：
+  - `override_annotation: bool`：只决定打印不打印一行 `@Override`，不参与任何表达式、类型或调用目标决策；判定来自 `decompile_methods` 的类级只读存在性查询（`MethodId → bool` 随 `MethodOutcome` 交给 `prepare`），它是打印的唯一开关。
+  - `param_slots: Option<Vec<u16>>`：只服务**局部类捕获折叠后的原始槽位映射**（`local_class::fold_captures` 改写构造器描述符后，记录「描述符形参 → 原槽位」）；`None` 表示按描述符顺序推。函数体引用仍用 `LocalId` 原始槽位，它不参与任何表达式、类型或调用目标决策。
+  形状、语义与打印位置以 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2/§5.2/§5.3 为准。
 
 **枚举常量体增量（ADR 0021 §7）**。`enum_body`（单元级 pass，不进 `PassId`/`--dump-after`）在 `local_class` 之前跑，把一个已被分类的 body 声明写进宿主的 `enum_constants`：
 
