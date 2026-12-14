@@ -1,0 +1,20 @@
+body fieldShadow (int) -> int access=-
+  seq
+    decl x2.0 : demo.SelfContainedLocal.3Local
+      invoke special demo.SelfContainedLocal.3Local.<init>(demo.SelfContainedLocal, int) -> void  ty=demo.SelfContainedLocal.3Local  bci=6
+        new demo.SelfContainedLocal.3Local  ty=demo.SelfContainedLocal.3Local  bci=0
+        local x0.0  ty=demo.SelfContainedLocal  bci=4
+        local x1.0  ty=int  bci=5
+    decl x3.0 : demo.SelfContainedLocal.3Local
+      invoke special demo.SelfContainedLocal.3Local.<init>(demo.SelfContainedLocal, int) -> void  ty=demo.SelfContainedLocal.3Local  bci=16
+        new demo.SelfContainedLocal.3Local  ty=demo.SelfContainedLocal.3Local  bci=10
+        local x0.0  ty=demo.SelfContainedLocal  bci=14
+        local x1.0  ty=int  bci=15
+    decl x4.0 : int
+      invoke virtual demo.SelfContainedLocal.3Local.value() -> int  ty=int  bci=21
+        local x2.0  ty=demo.SelfContainedLocal.3Local  bci=20
+    return
+      binop add  ty=int  bci=28
+        local x4.0  ty=int  bci=21
+        invoke virtual demo.SelfContainedLocal.3Local.value() -> int  ty=int  bci=25
+          local x3.0  ty=demo.SelfContainedLocal.3Local  bci=24

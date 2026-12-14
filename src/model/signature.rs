@@ -250,6 +250,74 @@ pub(crate) fn validate_method(
     erasure(&sig.ret, type_params) == desc.ret
 }
 
+/// Whether every `TypeSig::Var` in `ty` is declared by `params` (ADR 0035 §1).
+/// A bare type variable with no declaration has no source form in a standalone
+/// class; `erasure` would silently turn it into `Object`, so the self-
+/// containment gate asks this question before `validate_*` decides to print.
+pub(crate) fn vars_in_scope(ty: &TypeSig, params: &[TypeParam]) -> bool {
+    match ty {
+        TypeSig::Primitive(_) => true,
+        TypeSig::Var(name) => params.iter().any(|param| &param.name == name),
+        TypeSig::Array(elem) => vars_in_scope(elem, params),
+        TypeSig::Class(class) => class_vars_in_scope(class, params),
+    }
+}
+
+fn class_vars_in_scope(class: &ClassSigType, params: &[TypeParam]) -> bool {
+    class
+        .args
+        .iter()
+        .all(|arg| type_arg_vars_in_scope(arg, params))
+        && class.segments.iter().all(|segment| {
+            segment
+                .args
+                .iter()
+                .all(|arg| type_arg_vars_in_scope(arg, params))
+        })
+}
+
+fn type_arg_vars_in_scope(arg: &TypeArg, params: &[TypeParam]) -> bool {
+    match arg {
+        TypeArg::Any => true,
+        TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => vars_in_scope(ty, params),
+    }
+}
+
+/// The class signature's own type parameters are the only ones in scope for
+/// its bounds, supertype and interfaces.
+pub(crate) fn class_sig_vars_in_scope(sig: &ClassSig) -> bool {
+    let params = &sig.type_params;
+    params.iter().all(|param| {
+        param
+            .bounds
+            .iter()
+            .all(|bound| vars_in_scope(bound, params))
+    }) && vars_in_scope(&sig.super_, params)
+        && sig
+            .interfaces
+            .iter()
+            .all(|iface| vars_in_scope(iface, params))
+}
+
+/// A field signature sees the enclosing class's type parameters only.
+pub(crate) fn field_sig_vars_in_scope(sig: &TypeSig, class_params: &[TypeParam]) -> bool {
+    vars_in_scope(sig, class_params)
+}
+
+/// A method signature sees its own type parameters plus the class's.
+pub(crate) fn method_sig_vars_in_scope(sig: &MethodSig, class_params: &[TypeParam]) -> bool {
+    let mut params = sig.type_params.clone();
+    params.extend_from_slice(class_params);
+    sig.type_params.iter().all(|param| {
+        param
+            .bounds
+            .iter()
+            .all(|bound| vars_in_scope(bound, &params))
+    }) && sig.params.iter().all(|ty| vars_in_scope(ty, &params))
+        && vars_in_scope(&sig.ret, &params)
+        && sig.throws.iter().all(|ty| vars_in_scope(ty, &params))
+}
+
 pub(crate) fn validate_class(
     sig: &ClassSig,
     super_: Option<&ClassRef>,
@@ -543,6 +611,35 @@ mod tests {
             erasure(&sig.super_, &sig.type_params),
             TypeRef::Class(ClassRef::new("java/lang/Object"))
         );
+    }
+
+    #[test]
+    fn type_variables_must_be_declared_in_scope() {
+        let declared = [TypeParam {
+            name: "T".to_string(),
+            bounds: vec![parse_field("Ljava/lang/Comparable<TT;>;").expect("bound")],
+        }];
+        let self_bound = parse_field("Ljava/lang/Comparable<TT;>;").expect("signature");
+        assert!(vars_in_scope(&self_bound, &declared));
+        let host_var = parse_field("Ljava/util/List<TU;>;").expect("signature");
+        assert!(!vars_in_scope(&host_var, &declared));
+
+        let class_sig =
+            parse_class("<T:Ljava/lang/Object;>Ljava/util/ArrayList<TT;>;").expect("sig");
+        assert!(class_sig_vars_in_scope(&class_sig));
+        let escaped = parse_class("Ljava/util/ArrayList<TU;>;").expect("sig");
+        assert!(!class_sig_vars_in_scope(&escaped));
+
+        let method = parse_method("<M:Ljava/lang/Object;>(TM;TC;)TU;").expect("method");
+        let class_params = [TypeParam {
+            name: "C".to_string(),
+            bounds: Vec::new(),
+        }];
+        assert!(!method_sig_vars_in_scope(&method, &class_params));
+        let ok = parse_method("<M:Ljava/lang/Object;>(TM;TC;)TM;").expect("method");
+        assert!(method_sig_vars_in_scope(&ok, &class_params));
+        let field = parse_field("TT;").expect("field");
+        assert!(!field_sig_vars_in_scope(&field, &class_params));
     }
 
     #[test]

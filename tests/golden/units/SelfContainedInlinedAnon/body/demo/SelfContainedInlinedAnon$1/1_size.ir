@@ -1,0 +1,9 @@
+body size () -> int access=public
+  seq
+    return
+      binop add  ty=int  bci=11
+        fieldget virtual demo.SelfContainedInlinedAnon.1.val$this$0 : int  ty=int  bci=1
+          local x0.0  ty=demo.SelfContainedInlinedAnon.1  bci=0
+        fieldget virtual demo.SelfContainedInlinedAnon.base : int  ty=int  bci=8
+          fieldget virtual demo.SelfContainedInlinedAnon.1.this$0 : demo.SelfContainedInlinedAnon  ty=demo.SelfContainedInlinedAnon  bci=5
+            local x0.0  ty=demo.SelfContainedInlinedAnon.1  bci=4

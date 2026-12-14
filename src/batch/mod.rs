@@ -830,6 +830,13 @@ fn drive_output_unit(
 
     let local_outcome =
         local_class::apply(&mut unit_ir, candidates, &plan.meta, &plan.lambda_hosts);
+    if let Some(diag) = local_outcome.root_failure.clone() {
+        // ADR 0035 §2: the host unit prints a dropped self-containment class;
+        // no file of this output unit may be written.
+        unit_failure(&mut outcomes, planned, &planned.root.clone(), &diag);
+        writer.fail_root(&planned.root);
+        return outcomes;
+    }
 
     // `UnitPlan.simple_enums` is a metadata approximation; the declarations are
     // the fact. Re-check every restored `case CONST:` before anything is

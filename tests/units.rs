@@ -527,11 +527,17 @@ fn capture_divergence_and_unused_capture_have_degraded_forms() {
         .flat_map(|candidate| candidate.degraded.iter().map(|code| code.as_str()))
         .collect();
     assert!(codes.contains(&"CaptureDiverged"), "{codes:?}");
-    assert!(codes.contains(&"AnonymousShapeDiverged"), "{codes:?}");
+    assert!(
+        !codes.contains(&"AnonymousShapeDiverged"),
+        "an unused local class inlines in snapshot form (ADR 0035 §2): {codes:?}"
+    );
     let multi = fs::read_to_string(out.join("demo/CaptureUnused$1Multi.java"))
         .expect("multi-constructor fallback");
     assert!(multi.contains("val$a"), "{multi}");
     assert!(multi.contains("this$0"), "{multi}");
+    let host = fs::read_to_string(out.join("demo/CaptureUnused.java")).expect("host source");
+    assert!(host.contains("class Unused"), "{host}");
+    assert!(host.contains("val$q"), "{host}");
 }
 
 #[test]

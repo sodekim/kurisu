@@ -337,22 +337,21 @@ fn a_promoted_enum_restores_the_case_labels() {
     );
 }
 
-/// ADR 0021 §4: an anonymous class in a promoted enum's `static {}` is not a
-/// constant body. It walks the ADR 0015 ladder, finds no host method to inline
-/// into, and is written as a same-package top-level class; the enum still
-/// promotes and the whole tree recompiles and behaves the same.
+/// ADR 0021 §4 + ADR 0035 §3: an anonymous class in a promoted enum's
+/// `static {}` is not a constant body; `<clinit>` is a statement slot, so it
+/// inlines into the static block and the enum still promotes.
 #[test]
-fn an_anonymous_class_in_a_promoted_static_block_stays_a_standalone_class() {
+fn an_anonymous_class_in_a_promoted_static_block_inlines() {
     let work = work_dir("promoted-static-anon");
     let classes = compile_sources(&work, &fixture_dir("EnumBodyStaticAnon").join("src"));
     let out = work.join("out");
     let batch = decompile(&classes, &out);
     assert_eq!(batch.exit_code(), 0, "{}", batch.summary);
     assert_eq!(batch.summary.candidates, 3, "{}", batch.summary);
-    assert_eq!(batch.summary.files, 2, "{}", batch.summary);
+    assert_eq!(batch.summary.files, 1, "{}", batch.summary);
     assert_eq!(batch.summary.failed, 0, "{}", batch.summary);
     assert_eq!(batch.summary.placeholders, 0, "{}", batch.summary);
-    assert_eq!(batch.summary.degraded, 1, "{}", batch.summary);
+    assert_eq!(batch.summary.degraded, 0, "{}", batch.summary);
 
     let host = fs::read_to_string(out.join("demo/EnumBodyStaticAnon.java")).expect("host source");
     assert!(
@@ -360,14 +359,12 @@ fn an_anonymous_class_in_a_promoted_static_block_stays_a_standalone_class() {
         "the enum still promotes:\n{host}"
     );
     assert!(
-        host.contains("static {") && host.contains("new demo.EnumBodyStaticAnon$2()"),
-        "the static block names the standalone class:\n{host}"
+        host.contains("static {") && host.contains("new Runnable()"),
+        "the anonymous class inlines into the static block:\n{host}"
     );
-    let standalone =
-        fs::read_to_string(out.join("demo/EnumBodyStaticAnon$2.java")).expect("standalone source");
     assert!(
-        standalone.contains("class EnumBodyStaticAnon$2 implements Runnable"),
-        "the anonymous class is a same-package top-level class:\n{standalone}"
+        !out.join("demo/EnumBodyStaticAnon$2.java").exists(),
+        "no standalone fallback is written"
     );
 
     let recompiled = recompile(&support::javac8(), &work, &out);

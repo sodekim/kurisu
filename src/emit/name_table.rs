@@ -151,19 +151,34 @@ fn collect_constant_bodies(decl: &ClassDecl, bodies: &mut BTreeMap<ClassRef, Cla
 }
 
 fn collect_names(decl: &ClassDecl, locals: &mut BTreeMap<ClassRef, String>) {
-    if decl.kind == crate::ir::unit::ClassKind::Local && !decl.standalone {
-        if let Some(name) = &decl.inner_name {
-            locals.insert(decl.name.clone(), name.to_string());
+    collect_names_with_prefix(decl, locals, None);
+}
+
+fn collect_names_with_prefix(
+    decl: &ClassDecl,
+    locals: &mut BTreeMap<ClassRef, String>,
+    prefix: Option<&str>,
+) {
+    let mut child_prefix = prefix.map(str::to_string);
+    if let Some(name) = &decl.inner_name {
+        let is_local = decl.kind == crate::ir::unit::ClassKind::Local && !decl.standalone;
+        if is_local || prefix.is_some() {
+            let spelling = match prefix {
+                Some(prefix) => format!("{prefix}.{name}"),
+                None => name.to_string(),
+            };
+            locals.insert(decl.name.clone(), spelling.clone());
+            child_prefix = Some(spelling);
         }
     }
     for inner in &decl.inner {
-        collect_names(inner, locals);
+        collect_names_with_prefix(inner, locals, child_prefix.as_deref());
     }
     // A promoted constant body is a declaration of this unit too (ADR 0021 §7):
     // its local classes are printed by their `inner_name` like any other.
     for constant in &decl.enum_constants {
         if let Some(body) = &constant.body {
-            collect_names(body, locals);
+            collect_names_with_prefix(body, locals, child_prefix.as_deref());
         }
     }
     for method in &decl.methods {
