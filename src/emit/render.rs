@@ -556,7 +556,7 @@ fn render_field(
         line.push_str(&mods.join(" "));
         line.push(' ');
     }
-    let mut rendered = table.type_name(&field.info.desc);
+    let mut rendered = table.checked_type_name(&field.info.desc)?;
     if let Some(raw) = &field.info.signature {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &field.info.desc, class_params) => {
@@ -869,11 +869,11 @@ fn render_params_with_types(
             let name = param_name(method, slot, index)?;
             let signature_index = index.saturating_sub(signature_offset);
             let mut text = if index < signature_offset {
-                table.type_name(param)
+                table.checked_type_name(param)?
             } else {
                 match types.get(signature_index) {
                     Some(ty) => signature::render_type(ty),
-                    None => table.type_name(param),
+                    None => table.checked_type_name(param)?,
                 }
             };
             if varargs
@@ -911,7 +911,7 @@ fn method_signature_fallback(
     if &*method.info.name == "<init>" {
         line.push_str(&source_simple_name(class));
     } else {
-        line.push_str(&table.type_name(&method.info.desc.ret));
+        line.push_str(&table.checked_type_name(&method.info.desc.ret)?);
         line.push(' ');
         line.push_str(&method.info.name);
     }
@@ -999,12 +999,12 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
             } else {
                 param.clone()
             };
-            let mut text = format!("{} {name}", table.type_name(&ty));
+            let mut text = format!("{} {name}", table.checked_type_name(&ty)?);
             if method.info.flags.contains(AccessFlags::VARARGS)
                 && index + 1 == method.info.desc.params.len()
             {
                 let element = param.element_type().unwrap_or_else(|| param.clone());
-                text = format!("{}... {name}", table.type_name(&element));
+                text = format!("{}... {name}", table.checked_type_name(&element)?);
             }
             params.push(text);
         }
@@ -1145,7 +1145,7 @@ fn render_local_type(
     name: &str,
 ) -> Result<String, DiagError> {
     let resolved = body.types.resolved(ty);
-    let mut rendered = table.type_name(&resolved);
+    let mut rendered = table.checked_type_name(&resolved)?;
     if let Some(raw) = body.types.get(ty).and_then(|var| var.signature.as_ref()) {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &resolved, class_params) => {
@@ -1655,7 +1655,7 @@ fn render_stmt(
                     )?;
                     declared.push(format!(
                         "{} {name} = {init}",
-                        table.type_name(&body.types.resolved(resource.ty))
+                        table.checked_type_name(&body.types.resolved(resource.ty))?
                     ));
                 }
                 header = format!(" ({})", declared.join("; "));
@@ -1923,7 +1923,7 @@ fn for_init_text(
                 "for initializer declares more than one type",
             ));
         }
-        let mut text = table.type_name(&ty);
+        let mut text = table.checked_type_name(&ty)?;
         let declarators = init
             .iter()
             .map(|stmt| {
@@ -2136,7 +2136,7 @@ fn lvalue_text(
                 class,
                 table,
                 &body.types.resolved(array.ty),
-                PREC_POSTFIX,
+                array_operand_precedence(array),
                 diags,
                 method_index,
             )?;
@@ -2195,6 +2195,21 @@ const PREC_MUL: u8 = 12;
 const PREC_UNARY: u8 = 14;
 const PREC_POSTFIX: u8 = 15;
 const PREC_ATOM: u8 = 16;
+
+/// The minimum precedence of an array-access operand.
+///
+/// `new T[n]` is an array creation, not a primary: JLS 8 §15.10.1 puts `Dims`
+/// before the trailing brackets, so `new byte[1][]` followed by `[0]` would read
+/// `new byte[1][][0]` and be rejected. `(new byte[1][])[0]` is the legal form.
+/// `new T[]{...}[i]` (`ArrayInit`) and `new int[3].length` are primaries and
+/// stay unparenthesized (ADR 0031 decision two).
+fn array_operand_precedence(array: &Expr) -> u8 {
+    if matches!(array.kind, ExprKind::NewArray { .. }) {
+        PREC_ATOM
+    } else {
+        PREC_POSTFIX
+    }
+}
 
 /// The enclosing class at `level` (0 = top-level) of a member-nested binary
 /// name. `nest` only emits `OuterThis` for member classes, whose binary names
@@ -2455,7 +2470,7 @@ fn expr_text_inner(
             }
         }
         ExprKind::ArrayLoad { array, index } => {
-            let array = child(array, PREC_POSTFIX, diags)?;
+            let array = child(array, array_operand_precedence(array), diags)?;
             let index = child(index, PREC_TERNARY, diags)?;
             Ok((format!("{array}[{index}]"), PREC_POSTFIX))
         }
@@ -2538,7 +2553,7 @@ fn expr_text_inner(
         ExprKind::New(class) => Ok((format!("new {}()", table.class_name(class)), PREC_POSTFIX)),
         ExprKind::NewArray { elem, dims } => {
             let (base, rank) = array_base_rank(elem);
-            let mut text = format!("new {}", table.type_name(base));
+            let mut text = format!("new {}", table.checked_type_name(base)?);
             for dim in dims {
                 text.push('[');
                 text.push_str(&child(dim, PREC_TERNARY, diags)?);
@@ -2558,7 +2573,7 @@ fn expr_text_inner(
             Ok((
                 format!(
                     "new {}[] {{ {} }}",
-                    table.type_name(base),
+                    table.checked_type_name(base)?,
                     values.join(", ")
                 ),
                 PREC_POSTFIX,
@@ -2566,7 +2581,10 @@ fn expr_text_inner(
         }
         ExprKind::Cast { value, to } => {
             let value = child(value, PREC_UNARY, diags)?;
-            Ok((format!("({}) {value}", table.type_name(to)), PREC_UNARY))
+            Ok((
+                format!("({}) {value}", table.checked_type_name(to)?),
+                PREC_UNARY,
+            ))
         }
         ExprKind::BinOp { op, lhs, rhs } => {
             let precedence = binop_precedence(*op);
@@ -2585,7 +2603,7 @@ fn expr_text_inner(
         ExprKind::InstanceOf { value, ty } => {
             let value = child(value, PREC_REL, diags)?;
             Ok((
-                format!("{value} instanceof {}", table.type_name(ty)),
+                format!("{value} instanceof {}", table.checked_type_name(ty)?),
                 PREC_REL,
             ))
         }
@@ -2962,8 +2980,8 @@ fn render_anonymous_lambda(
         .params
         .iter()
         .zip(&argument_names)
-        .map(|(ty, name)| format!("{} {name}", table.type_name(ty)))
-        .collect::<Vec<_>>()
+        .map(|(ty, name)| Ok(format!("{} {name}", table.checked_type_name(ty)?)))
+        .collect::<Result<Vec<_>, DiagError>>()?
         .join(", ");
     let mut preamble = Vec::with_capacity(params.len());
     for (index, local) in params.iter().enumerate() {
@@ -2993,10 +3011,10 @@ fn render_anonymous_lambda(
         &[],
     )?;
 
-    let mut text = format!("new {}() {{\n", table.type_name(target));
+    let mut text = format!("new {}() {{\n", table.checked_type_name(target)?);
     text.push_str(&format!(
         "    public {} {}({parameters}) {{\n",
-        table.type_name(&anon.desc.ret),
+        table.checked_type_name(&anon.desc.ret)?,
         anon.name
     ));
     for line in preamble {
@@ -3323,6 +3341,207 @@ mod tests {
         assert!(
             !output.source.contains("for ("),
             "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    fn new_array(
+        elem: TypeRef,
+        dims: Vec<i32>,
+        ty: crate::ir::table::TypeVarId,
+        int: crate::ir::table::TypeVarId,
+    ) -> Expr {
+        Expr::new(
+            ExprKind::NewArray {
+                elem,
+                dims: dims
+                    .into_iter()
+                    .map(|dim| Expr::new(ExprKind::Const(Constant::Int(dim)), int, 0))
+                    .collect(),
+            },
+            ty,
+            0,
+        )
+    }
+
+    /// JLS 8 §15.10.1: `new T[n]` is not a primary, so an array access on it
+    /// needs parentheses. `new byte[1][]` + `[0]` would read `new byte[1][][0]`.
+    #[test]
+    fn a_new_array_operand_is_parenthesized() {
+        use crate::model::Primitive;
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let byte_1 = TypeRef::Array(Box::new(TypeRef::Primitive(Primitive::Byte)), 1);
+        let byte_2 = TypeRef::Array(Box::new(TypeRef::Primitive(Primitive::Byte)), 2);
+        let byte_1_ty = types.add_resolved(byte_1.clone());
+        let byte_2_ty = types.add_resolved(byte_2.clone());
+        let p = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![
+            Stmt::VarDecl {
+                local: p,
+                ty: byte_1_ty,
+                init: None,
+            },
+            Stmt::Assign {
+                target: LValue::Array {
+                    array: Box::new(new_array(byte_2, vec![1], byte_2_ty, int)),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                op: None,
+                value: local(p, byte_1_ty),
+            },
+        ]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(p, "p")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("(new byte[1][])[0] = p;"),
+            "expected a parenthesized array creation, got:\n{}",
+            output.source
+        );
+    }
+
+    /// The read form takes the same rule.
+    #[test]
+    fn a_new_array_read_operand_is_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1 = TypeRef::Array(Box::new(TypeRef::int()), 1);
+        let int_1_ty = types.add_resolved(int_1);
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::ArrayLoad {
+                    array: Box::new(new_array(
+                        TypeRef::Array(Box::new(TypeRef::int()), 1),
+                        vec![3],
+                        int_1_ty,
+                        int,
+                    )),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("int v = (new int[3])[0];"),
+            "expected a parenthesized array creation, got:\n{}",
+            output.source
+        );
+    }
+
+    /// An array initializer is a primary: no parentheses (ADR 0031 §二).
+    #[test]
+    fn an_array_initializer_operand_is_not_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1_ty = types.add_resolved(TypeRef::Array(Box::new(TypeRef::int()), 1));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::ArrayLoad {
+                    array: Box::new(Expr::new(
+                        ExprKind::ArrayInit {
+                            elem: TypeRef::Array(Box::new(TypeRef::int()), 1),
+                            values: vec![
+                                Expr::new(ExprKind::Const(Constant::Int(1)), int, 0),
+                                Expr::new(ExprKind::Const(Constant::Int(2)), int, 0),
+                            ],
+                        },
+                        int_1_ty,
+                        0,
+                    )),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("new int[] { 1, 2 }[0]"),
+            "an initializer is a primary and needs no parentheses, got:\n{}",
+            output.source
+        );
+    }
+
+    /// `.length` binds tighter than a creation already does.
+    #[test]
+    fn a_length_on_a_new_array_is_not_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1_ty = types.add_resolved(TypeRef::Array(Box::new(TypeRef::int()), 1));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::Length(Box::new(new_array(
+                    TypeRef::Array(Box::new(TypeRef::int()), 1),
+                    vec![3],
+                    int_1_ty,
+                    int,
+                ))),
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("new int[3].length"),
+            "a creation is a primary for `.length`, got:\n{}",
+            output.source
+        );
+    }
+
+    /// A `TypeRef::Class` that still carries a descriptor is an internal
+    /// invariant violation: release degrades the method, it never prints `[I`.
+    #[test]
+    fn a_descriptor_type_name_is_a_method_placeholder() {
+        let mut types = TypeTable::default();
+        let descriptor = types.add_resolved(TypeRef::Class(ClassRef::new("[I")));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: descriptor,
+            init: None,
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "a")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("[I"),
+            "a descriptor must never be printed:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("UnsupportedOperationException"),
+            "the method body must be a placeholder:\n{}",
             output.source
         );
     }

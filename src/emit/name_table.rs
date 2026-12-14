@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::diag::{DiagCode, DiagError, Stage};
 use crate::ir::body::{Body, Stmt};
 use crate::ir::unit::{ClassDecl, Unit};
 use crate::model::{ClassRef, TypeRef};
@@ -86,7 +87,16 @@ impl NameTable {
     pub(crate) fn type_name(&self, ty: &TypeRef) -> String {
         match ty {
             TypeRef::Primitive(primitive) => primitive.name().to_string(),
-            TypeRef::Class(class) => self.class_name(class),
+            TypeRef::Class(class) => {
+                // `TypeRef::Class` never carries a descriptor (ADR 0031 decision
+                // one); `checked_type_name` is the release-safe entry point.
+                debug_assert!(
+                    !class.as_str().contains('['),
+                    "a TypeRef::Class must not carry a descriptor: {}",
+                    class.as_str()
+                );
+                self.class_name(class)
+            }
             TypeRef::Array(element, rank) => {
                 let mut text = self.type_name(element);
                 for _ in 0..*rank {
@@ -101,6 +111,36 @@ impl NameTable {
                 .join(" & "),
             TypeRef::Unknown => "Object".to_string(),
         }
+    }
+
+    /// The release-safe spelling of a type from the classfile boundary.
+    ///
+    /// A `TypeRef::Class` whose name is still a descriptor (`[I`,
+    /// `[Ljava.lang.String;`) is an internal invariant violation: ADR 0031
+    /// decision three turns it into a method-level `Unrepresentable` (a
+    /// compilable placeholder body) rather than printing `[I x;`.
+    pub(crate) fn checked_type_name(&self, ty: &TypeRef) -> Result<String, DiagError> {
+        if carries_descriptor(ty) {
+            return Err(DiagError::new(
+                Stage::Emit,
+                DiagCode::Unrepresentable,
+                format!(
+                    "type name still carries a field descriptor: {}",
+                    ty.source_name()
+                ),
+            ));
+        }
+        Ok(self.type_name(ty))
+    }
+}
+
+/// Whether any `TypeRef::Class` in `ty` still names an array descriptor.
+fn carries_descriptor(ty: &TypeRef) -> bool {
+    match ty {
+        TypeRef::Class(class) => class.as_str().contains('['),
+        TypeRef::Array(element, _) => carries_descriptor(element),
+        TypeRef::Intersection(parts) => parts.iter().any(carries_descriptor),
+        TypeRef::Primitive(_) | TypeRef::Unknown => false,
     }
 }
 

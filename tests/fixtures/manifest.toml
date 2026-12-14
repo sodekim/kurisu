@@ -227,6 +227,15 @@ code = ""
 debug = false
 
 [[case]]
+name = "NewArrayOperand"
+kind = "semantic"
+src = "java/NewArrayOperand/NewArrayOperand.java"
+main = "demo.NewArrayOperand"
+stdout = "java/NewArrayOperand/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "GenericBridge"
 kind = "semantic"
 src = "java/GenericBridge/GenericBridge.java"
