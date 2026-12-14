@@ -1,6 +1,6 @@
 # 独立回退类的自足性：宿主词法作用域依赖
 
-状态：草稿（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#93](https://github.com/sodekim/kurisu/issues/93)；编号 0035（main 上 0029–0034 已被其它 v0.3 票占用），最终索引仍待 [#90](https://github.com/sodekim/kurisu/issues/90) 复核。
+状态：已接受（v0.3 规划，2026-12-14；编号由 [#90](https://github.com/sodekim/kurisu/issues/90) 定稿）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#93](https://github.com/sodekim/kurisu/issues/93)，占 0035。
 
 [独立回退类引用宿主 private 嵌套类型](https://github.com/sodekim/kurisu/issues/93) 要回答的是：局部类/匿名类落成**独立回退类**之后，它的打印面（声明头、字段与方法签名、body 里打印出来的类型名）引用了**只在宿主词法作用域里才可见的名字**时，输出层怎么办。[ADR 0033](./0033-dotted-or-flat-class-names.md) 的后果节把 `ReduceOps$NReducingSink` 13 例记成「拼写修好但 private 访问仍阻塞」，本文实测**样本量不成立**——rt 里同一形态是 **72 个文件**，而且这批里还有第二层坏因：宿主方法的类型变量。本文把「独立回退类必须自足」钉成一条不变量，定三档处置（内联 / 拒绝放宽可见性 / 残余类级失败），并说清它与 [ADR 0015](./0015-output-unit-local-anon.md) 形态阶梯、[ADR 0020](./0020-lambda-body-host.md) 类型变量擦除、[ADR 0022](./0022-cross-classfile-synthetic-members.md) 可见性拒绝口径的关系。本票只做决策，不写实现。
 

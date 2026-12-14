@@ -1,6 +1,6 @@
 # 静态初始化丢弃与 blank `static final` 的写入检测
 
-状态：草稿（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#83](https://github.com/sodekim/kurisu/issues/83)；编号 0029 以待 [#90](https://github.com/sodekim/kurisu/issues/90) 的 v0.3 ADR 索引复核。输入是研究 [#75](https://github.com/sodekim/kurisu/issues/75) 的结论、[ADR 0004](./0004-emit-output-layer.md)（`<clinit>` 保留为 `static {}`）、[ADR 0012](./0012-constructor-initialization.md) §4（不做静态前缀上提）、[ADR 0015](./0015-output-unit-local-anon.md)/[0022](./0022-cross-classfile-synthetic-members.md)（degraded 先例）、JLS 8 / JVMS 8 与本地 javac 8 实测。本文只做决策，不实现；结论落 ADR 本稿与 v0.3 规格锚点。
+状态：已接受（v0.3 规划，2026-12-14；编号由 [#90](https://github.com/sodekim/kurisu/issues/90) 定稿）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#83](https://github.com/sodekim/kurisu/issues/83)。输入是研究 [#75](https://github.com/sodekim/kurisu/issues/75) 的结论、[ADR 0004](./0004-emit-output-layer.md)（`<clinit>` 保留为 `static {}`）、[ADR 0012](./0012-constructor-initialization.md) §4（不做静态前缀上提）、[ADR 0015](./0015-output-unit-local-anon.md)/[0022](./0022-cross-classfile-synthetic-members.md)（degraded 先例）、JLS 8 / JVMS 8 与本地 javac 8 实测。本文只做决策，不实现；结论落 ADR 本稿与 v0.3 规格锚点。
 
 ## 背景
 
@@ -89,4 +89,4 @@ v0.2 验收 §7.1 把 107 条根因归到 `EmitFailed` 的统计口径需要重�
 
 ## 规格锚点
 
-v0.3 规格的类级输出规则一章（暂记 §6 输出层·静态初始化；章节号与 ADR 索引由 #90 收敛）。GLOSSARY 增补 **blank `static final`** 与**静态初始化丢弃 (Static Init Drop)**，并修订**字段初值**与**初始化折叠**两条。
+v0.3 规格 [`kurisu-v0.3.md`](../spec/kurisu-v0.3.md) §6.1（静态初始化与 blank `static final` 的类级规则）、§5.3（族 B 的落点）、§4.2（`ClassDecl.static_init` 的语义不变量）与 §7.5（`StaticInitDropped`）。GLOSSARY 增补 **blank `static final`** 与**静态初始化丢弃 (Static Init Drop)**，并修订**字段初值**与**初始化折叠**两条。
