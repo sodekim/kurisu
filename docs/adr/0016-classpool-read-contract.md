@@ -93,6 +93,11 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 
   **不要用裸 `Option`**：`None` 无法区分「类缺失」「方法不存在/无 Code」「预算耗尽」；#48 需要这个原因决定是保留调用、拒绝方法还是报预算。
 - `Ctx` **只做直查，不自动沿父类找成员**。`field`/`method`/`ctor`/`class_flags` 只查 `owner` 本身；继承遍历由 `HierarchyWalker` 显式驱动。这样每次遍历都经过同一处计数与防环，预算归属唯一。
+- **v0.3 追加一条只读按名枚举**（[ADR 0029](./0029-sugar-restoration.md) §5，[ADR 0023](./0023-inheritance-type-boundary.md) §9.1）：`fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo>`，owned 快照、`code` 恒 `None`。它只服务 `@Override` 的存在性判定：祖先的方法表需要按名字取候选，再比描述符与协变返回。
+
+  - 它不是成员解析：不产生绑定，也不进入任何表达式/类型决策；命中只得到一个布尔。
+  - 它不绕过 `HierarchyWalker`：候选祖先仍由 walker 给出，环/截断与 `max_hierarchy_nodes` 不变；不新增 `Budget` 字段。
+  - 祖先不可用（`Absent`/`Failed`/`Unavailable`/截断）时调用方拿空集，由查方按「未知」处理（`@Override` 就是不打）。
 - `MethodInfo.code` 只为 `this` 填充；pool 返回的 `MethodInfo` 恒 `code: None`。任何 pass 不得把外部 `MethodInfo.code` 当事实源；需要方法体必须走 `method_code`。
 - `PoolView` 是唯一的 `Ctx` 实现；v0.1 的 `impl Ctx for ClassFile` 可以保留为 `PoolView` 的内部委托或删除，由实现票决定；测试 fake 继续实现 `Ctx`。
 - 单线程：`ClassPool` 用 `RefCell` 内部可变；不引入锁、不跨线程。所有查询的求值顺序只由输入与 pass 顺序决定。

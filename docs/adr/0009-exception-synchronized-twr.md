@@ -81,6 +81,16 @@ major 52 里至少两代形态，都要认：
 
 四项齐 → 合成 `try (R r = init) { body }`；缺一项 → 整个 TWR 落脱糖形态，**不认半套**（半套会产出引用不存在 primary 的源码）。`$closeResource` 形态不认：major 52 下 JDK 25 实测不产生；真遇到走脱糖，归地图「合成成员过滤与保留」的雾。
 
+### 多资源折叠（v0.3 修订）
+
+> **v0.3 修订（[ADR 0029](./0029-sugar-restoration.md) §4）**：javac 的多资源是**每资源一层 try**，`try (a; b)` 在字节码里没有对应物，所以「多资源识别」实际是「逐层折、再合并」。v0.2 的实现只折内层、外层留脱糖，收尾语句仍读着已经出作用域的内层资源；整树重编译的 19 条 javac 错误全部来自这个半折形态。本节补三条不变量，取代「外层 body 恰好只有那个内层 `Try` 时做一次扁平化」的单一规则。
+
+1. **分层独立全中**：每个资源层各自满足上面的四项判据；某层不齐只影响该层，不外溢成「整个多资源都不折」。
+2. **读点闭包**：折叠前必须证明被折掉的资源局部与 primary 局部，在折叠段之外**没有任何读取点**（含该层 `catches`/`finally_`、外层 `Seq` 的剩余语句、外层 body 的收尾）。成立才折，否则该层保持脱糖——这是「不认半套」对多资源的具体判据。
+3. **相邻层合并成一条 header**：折出 `Try { resources: [r1], body: B }` 后，若 `B` 恰为 `Try { resources: rs, catches: [], finally_: None }`（可隔一层单元素 `Seq`），则 `resources.extend(rs)`、`body = 内层 body`，递归到不动点，输出 `try (r1; r2) { … }`。内层带 catch/finally、或 body 不是恰好那个 `Try` 时不合并，保留嵌套（合法源码，语义等价）。
+
+不加 `AutoCloseable` 的继承查询：形态命中意味着 javac 当年已经证明过资源类型；加了会把 TWR 从形状判定拖进成员/继承解析，超出 [ADR 0023](./0023-inheritance-type-boundary.md) §9 的界。
+
 ### 输出形态与合成顺序
 
 - `Stmt::Try` 加 `resources: Vec<Resource>`（空即普通 `try`），不新增变体：`catches`/`finally_` 的语义与遍历完全一样，新增变体会让每个 walk `Try` 的 pass 两处维护。
