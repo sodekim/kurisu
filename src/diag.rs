@@ -296,10 +296,11 @@ impl DiagCode {
         )
     }
 
-    /// Degraded forms (ADR 0015 §9, ADR 0022 §10): the class is written, but
-    /// in a form that preserves semantics at the cost of source shape. These
-    /// codes never enter the class-failure rate. `accessors`/`enum_switch`
-    /// add `AccessorKept`/`EnumSwitchKept` in M1c.
+    /// Degraded forms (ADR 0015 §9, ADR 0022 §10, ADR 0029 §3): the class is
+    /// written, but in a form that preserves semantics at the cost of source
+    /// shape. These codes never enter the class-failure rate. `accessors`/
+    /// `enum_switch` add `AccessorKept`/`EnumSwitchKept` in M1c; `prepare`/
+    /// `inits`/`emit` add `StaticInitDropped` in v0.3.
     pub(crate) fn is_degraded(self) -> bool {
         matches!(
             self,

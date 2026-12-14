@@ -164,6 +164,7 @@ tests/
 - `PassId::ALL` 从 14 个变成 **15** 个（插入 `StringSwitch`，位置见附录 A.1）；`PassId` 的**枚举成员集合**因此多一个，`--dump-after` 的合法值多一个 `string_switch`。这是 v0.2 §3.3「`PassId::ALL` 扩到 14 个」的同类扩展，不是形状变更。
 - `PassReport.passes` 的元素顺序随 `ALL` 变化，`Report`／`Totals` 的字段集不变。相关快照（T1 的 `.ir` golden、`--dump-after` 的既有取值）按 §9.3 的纪律重签。
 - `DiagCode` 多一个成员（`StaticInitDropped`，§7.5）。这是 v0.2 §3.3「`DiagCode` 增加 28 个码」的同类扩展。
+- `Stage` 多一个成员（`Prepare`，§7.5）：`prepare` 的类级决策此前借用 `Pass`/`Emit` 的落点，静态初始化丢弃需要一个不说谎的 stage。枚举顺序与 `as_str` 的既有 13 个成员不变。
 - 编译门**不进库**：`[compile]` 是 T2 harness 的读数，不是 `BatchOutput`／`Summary` 的字段。产品侧没有任何「编译成功/失败」的概念，也不调用 `javac`。
 
 ### 3.4 生命周期
