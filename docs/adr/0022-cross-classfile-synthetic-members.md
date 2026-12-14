@@ -102,7 +102,7 @@ javac 还附带 `EnclosingMethod`（类级）与 `InnerClasses` 自条目（`inn
 | 形状不命中（非 javac 的复杂访问器体） | 方法占位 | `AccessorUnresolved`（error） | 4 |
 | 声明类不在输出（只在 `-cp`、输出里是桩、或该类级失败），或 `method_code` 不是 `Found` | 方法占位 | `AccessorUnresolved`（error） | 4 |
 
-**改名规则**：helper 名 = `$` + 原名（`access$000` → `$access$000`），`static`、包级，体由 `AccessorShape` 直接写成单条成员访问（读 `return recv.f;`、写 `return recv.f = v;`、方法 `return recv.m(args);`）；调用点同步改名。若 owner 自己的源码方法里已有同签名 `$access$000`，按 `$access$001`、`$access$002`… 确定性递增避开，不改名任何用户方法。**绝不**放宽成员可见性换取内联（会改 API 面），**绝不**在源码里保留 `access$NNN`（事实底座第 1 条：javac 直接拒绝）。
+**改名规则**：helper 名 = `$` + 原名（`access$000` → `$access$000`），`static`、包级，体由 `AccessorShape` 直接写成单条成员访问（读 `return recv.f;`、写 `return recv.f = v;`、方法 `return recv.m(args);`）；调用点同步改名。若 owner 自己的源码方法里已有同签名 `$access$000`，按 `$access$001`、`$access$002`… 确定性递增避开，不改名任何用户方法。**绝不**放宽成员可见性换取内联（会改 API 面），**绝不**在源码里保留 `access$NNN`（事实底座第 1 条：javac 直接拒绝）。**类型**的可见性同此口径：独立回退类不能靠把宿主的 `private` 嵌套类型放宽成包级来编译，见 [ADR 0035](./0035-standalone-self-containment.md)。
 
 保留档只在「形状命中」时成立，因为 helper 的体是从形状直接写出来的；形状不命中时没有可写的体，走拒绝而不是保留未反编译的合成方法。
 

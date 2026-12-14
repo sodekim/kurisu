@@ -114,6 +114,7 @@
 
 - guava：`Types.java` 与 `Types$ClassOwnership$3.java` 清零（实测试补丁后 466→457 条、56→54 个文件）。
 - rt：14 个文件去掉 55 条 `$` 语法错（13 个 ReduceOps 53 条 + `Package.java` 2 条）。**不承诺这些文件变绿**：13 个 `ReduceOps$NReducingSink` 以顶层类身份 `extends ReduceOps.Box` / `implements ReduceOps.AccumulatingSink`，而这两个嵌套类型的 `InnerClasses.inner_class_access_flags` 带 `private`（`0x40A` / `0x60A`），独立成顶层类后非法访问；`Package.java` 改名后另暴露 13 条与 `$` 无关的 body 错。前者是独立回退类引用宿主 `private` 嵌套类型的边界，另开票。
+  > **v0.3 勘误（#93）**：这条的样本量偏小。实测 rt 里同一形态是 **72 个独立回退文件 / 23 个宿主**（`ReduceOps` 13、`MatchOps` 4、`SliceOps` 4、`RuntimeBuiltinLeafInfoImpl` 26，其余 19 个 1–2 例），而且 17 个局部 sink 还引用了宿主**方法的类型变量**——所以拼写修好之后不仅 `private` 访问非法，`U`/`T`/`R` 也没有声明处。边界与处置见 [ADR 0035](./0035-standalone-self-containment.md) 与 [#93](https://github.com/sodekim/kurisu/issues/93)。
 - 声明名/文件名的取法改变（§2），但现有语料与 T0/T1 golden 不受影响：唯一真顶层 `$` 类被版本过滤，其余根名不含 `$`。
 - T0 identity 组不变（`AccessorKept`、`LocalInLambda`、`CaptureUnused`、`JarTree` 锁的是独立回退名，本文不动它）。
 - 验证面新增：T1 单元 fixture `DollarNames`（匿名类类字面量、局部类自引用泛型签名、匿名类作泛型实参）+ 纯函数单元测试（含 `Outer$A$B` 贪心、`Outer$`、`Outer$$Inner`、Unicode 段、整名非法）；具体矩阵归 #89。

@@ -117,7 +117,7 @@ _Avoid_: 汇合点、join
 _Avoid_: LUB、最小上界
 
 **可打印类型 (Printable Type)**:
-能从当前输出包写出源码名的类型：public 顶层、同包顶层，或按 `enclosing` 链可访问的嵌套类型；用于过滤**公共上界**候选。
+能从当前输出包写出源码名的类型：public 顶层、同包顶层，或按 `enclosing` 链可访问的嵌套类型；用于过滤**公共上界**候选。对**独立回退类**，观察作用域是同包顶层类——宿主链上的 `private` 嵌套类型不可打印（[ADR 0035](docs/adr/0035-standalone-self-containment.md)）。
 _Avoid_: 可访问类型、可见类型
 
 ### lambda 与 invokedynamic
@@ -205,6 +205,10 @@ _Avoid_: 展开、折叠
 **独立回退类 (Standalone Fallback Class)**:
 无法**局部类内联**时，用原二进制名写成的同包顶层类；保留合成捕获成员与访问器调用，是**降级**形态，不是类级失败。名字由原二进制名决定，在**整树重编译**下与 javac 的生成名协作。
 _Avoid_: 独立类、顶层回退
+
+**自足性 (Self-containment)**:
+**独立回退类**的打印面不引用只在宿主词法作用域内绑定的名字——宿主链上的 `private` 嵌套类型、宿主方法的类型变量；不自足的类不能落独立回退档，只能**局部类内联**还原或类级失败（[ADR 0035](docs/adr/0035-standalone-self-containment.md)）。
+_Avoid_: 可访问性、可见性
 
 **身份偏差 (Identity Divergence)**:
 重编译后类的二进制身份与原始 classfile 的差异：匿名/局部身份、`EnclosingMethod`、`getSimpleName`、生成名编号与合成标志；**独立回退类**下这是已知后果，行为一致时允许存在。
