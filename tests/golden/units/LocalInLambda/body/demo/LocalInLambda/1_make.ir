@@ -1,0 +1,29 @@
+body make (int) -> java.lang.Runnable access=-
+  seq
+    return
+      lambda params=[]  ty=java.lang.Runnable  bci=2
+        capture
+          local x0.0  ty=demo.LocalInLambda  bci=0
+        capture
+          local x1.0  ty=int  bci=1
+        body
+          seq
+            decl x2.0 : java.io.PrintStream
+              fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+            decl x3.0 : java.lang.StringBuilder
+              invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=12
+                invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
+                  new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
+                const "I"  ty=java.lang.String  bci=10
+            expr
+              invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=33
+                local x2.0  ty=java.io.PrintStream  bci=0
+                invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=30
+                  invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=27
+                    local x3.0  ty=java.lang.StringBuilder  bci=12
+                    invoke virtual demo.LocalInLambda.1InLambda.value() -> int  ty=int  bci=24
+                      invoke special demo.LocalInLambda.1InLambda.<init>(demo.LocalInLambda, int) -> void  ty=demo.LocalInLambda.1InLambda  bci=21
+                        new demo.LocalInLambda.1InLambda  ty=demo.LocalInLambda.1InLambda  bci=15
+                        local x0.0  ty=demo.LocalInLambda  bci=19
+                        local x1.0  ty=int  bci=20
+            return

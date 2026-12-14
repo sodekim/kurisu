@@ -1,0 +1,4 @@
+body readStatic () -> int access=-
+  seq
+    return
+      fieldget static demo.AccessorInline.total : int  ty=int  bci=0

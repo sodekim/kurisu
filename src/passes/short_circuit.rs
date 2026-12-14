@@ -8,27 +8,28 @@
 
 use crate::diag::PassStats;
 use crate::ir::body::{Body, Expr, ExprKind, Stmt};
-use crate::model::{BinOpKind, Ctx, UnOpKind};
+use crate::ir::table::TypeTable;
+use crate::model::{BinOpKind, Ctx, Primitive, TypeRef, UnOpKind};
 
 pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
     let mut stats = PassStats::default();
-    rewrite(&mut body.root, &mut stats);
+    rewrite(&mut body.root, &mut stats, &body.types);
     stats
 }
 
-fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
+fn rewrite(stmt: &mut Stmt, stats: &mut PassStats, types: &TypeTable) {
     match stmt {
         Stmt::Seq(items) => {
             for item in items {
-                rewrite(item, stats);
+                rewrite(item, stats, types);
             }
         }
         Stmt::If { cond, then_, else_ } => {
-            rewrite(then_, stats);
+            rewrite(then_, stats, types);
             if let Some(else_) = else_ {
-                rewrite(else_, stats);
+                rewrite(else_, stats, types);
             }
-            if fold_if(cond, then_, else_) {
+            if fold_if(cond, then_, else_, types) {
                 stats.rewritten = stats.rewritten.saturating_add(1);
                 stats.changed = true;
             }
@@ -36,31 +37,36 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
         Stmt::Switch { cases, default, .. } => {
             for case in cases {
                 for stmt in &mut case.body {
-                    rewrite(stmt, stats);
+                    rewrite(stmt, stats, types);
                 }
             }
             if let Some(default) = default {
-                rewrite(default, stats);
+                rewrite(default, stats, types);
             }
         }
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
         | Stmt::Labeled { body, .. }
-        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats, types),
         Stmt::For {
             init, update, body, ..
         } => {
             for stmt in init.iter_mut().chain(update.iter_mut()) {
-                rewrite(stmt, stats);
+                rewrite(stmt, stats, types);
             }
-            rewrite(body, stats);
+            rewrite(body, stats, types);
         }
-        Stmt::ForEach { body, .. } => rewrite(body, stats),
+        Stmt::ForEach { body, .. } => rewrite(body, stats, types),
         _ => {}
     }
 }
 
-fn fold_if(cond: &mut Expr, then_: &mut Box<Stmt>, else_: &mut Option<Box<Stmt>>) -> bool {
+fn fold_if(
+    cond: &mut Expr,
+    then_: &mut Box<Stmt>,
+    else_: &mut Option<Box<Stmt>>,
+    types: &TypeTable,
+) -> bool {
     // `if (A) { if (B) X }` -> `if (A && B) X` (outer else is preserved).
     if let Some(inner) = single_if(then_) {
         if inner.else_.is_none() {
@@ -83,8 +89,8 @@ fn fold_if(cond: &mut Expr, then_: &mut Box<Stmt>, else_: &mut Option<Box<Stmt>>
         if arm_body(then_) == arm_body(&inner_then) {
             let combined = logical(
                 BinOpKind::LogicalAnd,
-                negate((*cond).clone()),
-                negate(inner_cond),
+                negate((*cond).clone(), types),
+                negate(inner_cond, types),
             );
             let new_then = inner_else.clone();
             let new_else = if arm_body(then_).is_some() {
@@ -99,7 +105,11 @@ fn fold_if(cond: &mut Expr, then_: &mut Box<Stmt>, else_: &mut Option<Box<Stmt>>
         }
         // `if (A) T else { if (B) E else T }` -> `if (A || !B) T else E`.
         if arm_body(then_) == arm_body(inner_else) {
-            let combined = logical(BinOpKind::LogicalOr, (*cond).clone(), negate(inner_cond));
+            let combined = logical(
+                BinOpKind::LogicalOr,
+                (*cond).clone(),
+                negate(inner_cond, types),
+            );
             *cond = combined;
             *else_ = Some(Box::new(inner_then));
             return true;
@@ -156,7 +166,7 @@ fn logical(op: BinOpKind, lhs: Expr, rhs: Expr) -> Expr {
     )
 }
 
-pub(crate) fn negate(expr: Expr) -> Expr {
+pub(crate) fn negate(expr: Expr, types: &TypeTable) -> Expr {
     let ty = expr.ty;
     let bci = expr.bci;
     match expr.kind {
@@ -168,10 +178,21 @@ pub(crate) fn negate(expr: Expr) -> Expr {
             let flipped = match op {
                 BinOpKind::Eq => Some(BinOpKind::Ne),
                 BinOpKind::Ne => Some(BinOpKind::Eq),
-                BinOpKind::Lt => Some(BinOpKind::Ge),
-                BinOpKind::Le => Some(BinOpKind::Gt),
-                BinOpKind::Gt => Some(BinOpKind::Le),
-                BinOpKind::Ge => Some(BinOpKind::Lt),
+                // `!(a < b)` is not `a >= b` when either side is NaN: both
+                // are false for the plain order but the negation of a NaN
+                // comparison is true. Ordered operators therefore only flip
+                // when the operands provably cannot be floating point; the
+                // exact form is `!(a < b)`, which the printer keeps as is.
+                BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge
+                    if ordered_flip_is_exact(&lhs, &rhs, types) =>
+                {
+                    Some(match op {
+                        BinOpKind::Lt => BinOpKind::Ge,
+                        BinOpKind::Le => BinOpKind::Gt,
+                        BinOpKind::Gt => BinOpKind::Le,
+                        _ => BinOpKind::Lt,
+                    })
+                }
                 _ => None,
             };
             match flipped {
@@ -195,6 +216,19 @@ pub(crate) fn negate(expr: Expr) -> Expr {
             bci,
         ),
     }
+}
+
+/// Whether `!(lhs <op> rhs)` can be written as the opposite operator. It cannot
+/// for `float`/`double`, and an unresolved operand keeps the `!` form: a wrong
+/// flip is silent, a redundant `!` is not.
+fn ordered_flip_is_exact(lhs: &Expr, rhs: &Expr, types: &TypeTable) -> bool {
+    let floating = |expr: &Expr| {
+        matches!(
+            types.resolved(expr.ty),
+            TypeRef::Primitive(Primitive::Float | Primitive::Double) | TypeRef::Unknown
+        )
+    };
+    !floating(lhs) && !floating(rhs)
 }
 
 #[cfg(test)]

@@ -1,0 +1,7 @@
+body values () -> demo.EnumBodyMembers[] access=public static
+  seq
+    return
+      cast demo.EnumBodyMembers[]  ty=demo.EnumBodyMembers[]  bci=6
+        invoke virtual [Ldemo.EnumBodyMembers;.clone() -> java.lang.Object  ty=java.lang.Object  bci=3
+          cast [Ldemo.EnumBodyMembers;  ty=[Ldemo.EnumBodyMembers;  bci=0
+            fieldget static demo.EnumBodyMembers.$VALUES : demo.EnumBodyMembers[]  ty=demo.EnumBodyMembers[]  bci=0

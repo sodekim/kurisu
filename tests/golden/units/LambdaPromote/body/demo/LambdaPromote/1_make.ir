@@ -1,0 +1,16 @@
+body make (int) -> demo.LambdaPromote.Fn access=-
+  seq
+    return
+      lambda params=[]  ty=demo.LambdaPromote.Fn  bci=2
+        capture
+          local x0.0  ty=demo.LambdaPromote  bci=0
+        capture
+          local x1.0  ty=int  bci=1
+        body
+          seq
+            return
+              invoke virtual demo.LambdaPromote.1Sub.value() -> int  ty=int  bci=9
+                invoke special demo.LambdaPromote.1Sub.<init>(demo.LambdaPromote, int) -> void  ty=demo.LambdaPromote.1Sub  bci=6
+                  new demo.LambdaPromote.1Sub  ty=demo.LambdaPromote.1Sub  bci=0
+                  local x0.0  ty=demo.LambdaPromote  bci=4
+                  local x1.0  ty=int  bci=5

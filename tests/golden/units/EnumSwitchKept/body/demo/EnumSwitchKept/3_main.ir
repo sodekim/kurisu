@@ -1,0 +1,30 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.EnumSwitchKept
+      invoke special demo.EnumSwitchKept.<init>() -> void  ty=demo.EnumSwitchKept  bci=4
+        new demo.EnumSwitchKept  ty=demo.EnumSwitchKept  bci=0
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=18
+        local x2.0  ty=java.io.PrintStream  bci=8
+        invoke virtual demo.EnumSwitchKept.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=15
+          local x1.0  ty=demo.EnumSwitchKept  bci=11
+          fieldget static demo.Color.RED : demo.Color  ty=demo.Color  bci=12
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=21
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=31
+        local x3.0  ty=java.io.PrintStream  bci=21
+        invoke virtual demo.EnumSwitchKept.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=28
+          local x1.0  ty=demo.EnumSwitchKept  bci=24
+          fieldget static demo.Color.GREEN : demo.Color  ty=demo.Color  bci=25
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=34
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=44
+        local x4.0  ty=java.io.PrintStream  bci=34
+        invoke virtual demo.EnumSwitchKept.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=41
+          local x1.0  ty=demo.EnumSwitchKept  bci=37
+          fieldget static demo.Color.BLUE : demo.Color  ty=demo.Color  bci=38
+    return

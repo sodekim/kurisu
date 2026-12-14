@@ -104,7 +104,7 @@ cafebabe = { path = "vendor/cafebabe" }
 
 - **新增 `zip = "=9.9.0"`**：只读 jar/zip 的枚举与单 entry 读取。`default-features = false, features = ["deflate"]`——只要 stored 与 deflate 解压，**不**启用 bzip2/zstd/lzma/aes-crypto/`time`（本产品不读 entry 时间、不写 zip、不解密）。实现票按 9.9.0 的实际特性名核对一次并写进 `Cargo.lock`。
 - **不 vendor、不 patch `zip`**：只用公开 API（`ZipArchive::new`／`by_name`／`len`／`entries`）。ZIP 解析的边界情况（data descriptor、UTF-8 flag、ZIP64、坏中央目录）交给上游，比自研 200 行更可靠。
-- **版本精确钉住**（`=9.9.0`）与 `cafebabe` 同风格；升级走普通提交并重跑 T0/T1/T2。
+- **版本精确钉住**（`=9.9.0`）与 `cafebabe` 同风格；升级走普通提交并重跑 T0/T1/T2。实现期核对：`9.9.0` 存在，`deflate` 在 9.9.0 展开为 `deflate-zopfli` + `deflate-flate2-zlib-rs`（只影响依赖树，仍不启用 bzip2/zstd/lzma/aes-crypto/`time`）。
 - 其余依赖与「不引入 `anyhow`/`clap`/`rayon`/`serde_json`」的结论不变（v0.1 §3.1）。
 - `.mise.toml` 不变：`rust = "1.100.0"`、`java = "temurin-8.0.504+1"`；JDK 25 软轴用 `mise exec java@temurin-25.0.5+8.0.LTS -- <cmd>` 显式调用。CI 缺 JDK 8 失败，不 skip。
 
@@ -115,7 +115,8 @@ cafebabe = { path = "vendor/cafebabe" }
 ```text
 src/
   lib.rs
-  main.rs                 # CLI
+  main.rs                 # 只转发 argv（M0 过渡：CLI 在 src/cli.rs，M1 随 batch 收回）
+  cli.rs                  # CLI 解析与单类/过渡单元驱动（M0 过渡模块）
   drive.rs                # 单类入口 + 单类流水线 + Report（v0.1 语义）
   input/
     mod.rs                # InputUnit / InputKind / 枚举 / 排序 / 同名 / 跳过 / 单元级诊断
@@ -148,7 +149,7 @@ src/
 ```text
 classfile ──► model ──► ir
 input ──────► classfile + model + diag
-classpool ──► classfile + model + diag          # 不看 ir / emit / passes
+classpool ──► input + classfile + model + diag  # 来源抽象在 input::source；不看 ir / emit / passes
 hierarchy ──► classpool + model + diag
 lift / nest / analysis / structure / lambda / convert / types ──► 同 v0.1
 types ──────► ir + model + hierarchy + diag     # 只经门面，不直接摸 pool
@@ -159,10 +160,11 @@ batch ──────► input + classpool + hierarchy + drive + emit + inits
 main ───────► lib（drive + batch + diag 的公开面）
 ```
 
+- **来源抽象在 `input`**（实现期修正）：`ClassSource`/`UnitSource`/`ClasspathSource` 属于输入面，池只消费它的 `bytes()`，所以实际方向是 `classpool ──► input`，不是池自持来源接口。`src/ir/CONTRACT.md` §1 同步记了这一行。
 - **`hierarchy` 独立成模块**（ADR [0023](../adr/0023-inheritance-type-boundary.md) §7 留的两选一）：它消费 `classpool` 的 walker 与 `model` 的 `class_flags`/`enclosing`/`package_of`，被 `types` 调用。放进 `types` 会让 `types` 反向依赖 pool，破坏上表。
 - **批次是独立模块**（ADR [0017](../adr/0017-multi-class-error-isolation.md) §8 要求批次是新路径）：`drive.rs` 只保留单类入口与单类流水线；`batch` 负责根选择、写盘与聚合，不改变 `Output::exit_code()` 对单类的语义。
 - **`accessors` / `enum_switch` 不直接依赖 `classpool`**：它们只吃 `&dyn Ctx`、`&UnitPlan`、`&mut SyntheticPlan`（ADR 0022 §11）；形状提取器本身在 `classpool::shapes`，pass 通过 `method_code` 拿 `CodeView`。
-- 单元级 pass 链固定为 `passes（逐方法）→ enum_body → local_class → prepare → inits → emit`（ADR 0015 §11、ADR 0021 §7）。`enum_body`/`local_class` 不是 `PassId` 成员，不进 `--dump-after`。
+- 单元级 pass 链固定为 `passes（逐方法）→ prepare → enum_body → local_class → inits → emit`（ADR 0015 §11、ADR 0021 §7）。`enum_body`/`local_class` 不是 `PassId` 成员，不进 `--dump-after`。
 
 ### 3.3 公开 API
 
@@ -192,11 +194,21 @@ pub fn decompile_with(bytes: &[u8], opts: &Options) -> Result<Output, DiagError>
 // 批量：一次运行一个输入单元，负责写盘并返回有序写出列表
 pub fn decompile_unit(input: &Path, opts: &Options) -> Result<BatchOutput, DiagError>;
 
+// bin 的唯一入口：argv（不含程序名）→ 进程退出码；不泄漏 crate 内类型。
+// `main` 只额外负责大栈 worker 与 panic 兜底（§7.2）。
+pub fn run_cli(arguments: Vec<String>) -> u8;
+
+impl BatchOutput {
+    /// 批次退出码 `7 > 6 > 4 > 0`；与 CLI 同源，库消费者不必复刻。
+    pub fn exit_code(&self) -> u8;
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub budget: Budget,
     pub dump: Option<DumpRequest>,
-    pub out: Option<PathBuf>,   // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub out: Option<PathBuf>,        // 批次必填；单类忽略（单类 -o 仍由 CLI 处理）
+    pub classpath: Vec<PathBuf>,     // -cp，CLI 顺序即优先级；默认空
 }
 impl Default for Options { /* Budget::default() + dump: None + out: None */ }
 
@@ -213,6 +225,7 @@ pub struct CandidateReport {
     pub failure: Option<DiagCode>, // Failed 的根因码
     pub degraded: Vec<DiagCode>,   // 命中的 warn 码，去重、按码字典序
     pub report: Option<Report>,    // v0.1 的逐方法报告；Failed 时 None
+    pub dump: Option<Artifact>,    // Options.dump 的逐类产物；无 dump 请求或 Failed 时 None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,12 +240,14 @@ pub struct Summary {
 语义：
 
 - `Err(DiagError)` 只表示**单元级/输出根预检/类级**失败：单元构建失败、`-cp` 无效、输出根不可写、单类的类级失败。方法级占位仍在 `Ok` 的 `diags` 里。
+- `run_cli(Vec<String>) -> u8` 是 bin 的唯一入口：argv 不含程序名，返回进程退出码，不泄漏 crate 内类型；`main` 只额外加 panic 兜底与大栈 worker。`BatchOutput::exit_code()` 与 CLI 使用同一条 `7 > 6 > 4 > 0` 规则，避免库消费者复刻。
 - `decompile_unit` **必须**给 `Options.out`；缺失是调用方违约（库层返回 `Err`，不是 CLI 的退出 2）。单类入口忽略 `out`。
+- `Options.classpath` 是 §3.3 的勘误补漏：`decompile_unit(input, opts)` 没有第二个参数，`-cp` 只能挂在 `Options` 上；单类入口同样读它（未给 `-cp` 时输出与 v0.1 逐字节相同）。
 - `decompile_unit` 与 CLI 共用同一条「临时文件 + rename」写盘路径与同一份写出计划（ADR 0024 §5）；`writes` 只含**成功写出**的文件，写失败不进列表（失败由 `CandidateReport.failure = Some(WriteFailed)` 与 `failed` 计数表达）。
 - `summary` 的六个计数就是 ADR 0017 §3 的定义；CLI 只负责把它渲染成 stderr 末行，不另算一份。
-- `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑。CLI 的 `--dump` 仍只服务单类。
+- `Options.dump = Body` 在 `decompile_unit` 上生效：每个候选类的 dump 走同一个 `Report`/`Artifact` 面（ADR 0024 §4），不复制任何解析逻辑；结果落在 `CandidateReport.dump`（`Some(Artifact::Dump { .. })`，与单类入口逐字节同源）。批次**照常写盘**：dump 是附加产物，不替代输出树（ADR 0024 §5 的双跑与三形态依赖这一点）。CLI 的 `--dump` 仍只服务单类。
 - `Report`/`Totals`/`MethodReport`/`PassId` 形状不变；`PassId::ALL` 扩到 14 个（附录 A）。
-- `InputUnit`、`ClassSource`、`ClassPool`、`PoolView`、`TypeHierarchy`、`UnitPlan`、`SyntheticPlan` 都是 `pub(crate)`；测试走 `decompile_unit` 与 CLI，不直接拼装池。
+- `InputUnit`、`ClassSource`、`ClassPool`、`PoolView`、`TypeHierarchy`、`UnitPlan`、`SyntheticPlan` 都是 `pub(crate)`；**外部 harness**（`tests/`）走 `decompile_unit` 与 CLI，不直接拼装池。crate 内单测按模块边界测池（四态、LRU、预算、环/上限），用测试专用的最小 classfile 构造器与实现 `ClassSource` 的测试替身，不受此限。
 - 新入口的名字若在实现期想改，只允许改 `batch` 里的四个类型名与一个函数名，且同一次提交更新本规格与 `docs/release`；不影响 `decompile*`。
 
 ### 3.4 生命周期
@@ -254,7 +269,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
                  └─ 逐输出单元：
                       ClassPool + PoolView{this, pool}
                         └─ drive 的单类流水线（this 走完整 classfile，兄弟类走池）
-                             └─ enum_body → local_class → prepare → inits → emit
+                             └─ prepare → enum_body → local_class → inits → emit
                                   └─ batch::write 有序计划 → 原子写
                                        └─ batch::mod summary / 退出码聚合
 ```
@@ -289,6 +304,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
 - `Body` 增加 `nested: Vec<ClassDecl>`（方法体里的局部类声明）。
 - `ExprKind` 增加 `NewAnon { base, args, class }` 与 `Capture { index }`（或等价的 `ClassId` 引用）；`Capture` 的替换复用 lambda 的 captures 约定。
 - `EnumConstantDecl { field: Arc<FieldInfo>, args: Vec<Expr>, body: Option<ClassDecl> }`。
+- `MethodDecl` 增加 `accessor_marker: bool`：保留的合成访问器构造器（末位 marker 参数打印成 `Object`、调用点传 `null`），与 `enum_header` 互斥（ADR 0015 §7）。
 - `Stmt::Switch` 的 `SwitchCase.keys: Vec<SwitchKey>`，`SwitchKey = Int(i32) | EnumConst(Arc<str>)`；不新增 `Stmt::EnumSwitch`。不变量从「key 唯一且升序」改成「key 唯一；int 组升序；enum 组按原 key 顺序；一个 switch 只用一种 key」（ADR 0022 §11）。
 - 新增 `HostMethod { owner, name, desc }`、`CaptureBinding`、`CaptureSource`；`LambdaBody`/`ExprKind::Lambda` 携带 `HostMethod`（ADR 0020 §2）。
 
@@ -429,6 +445,7 @@ bytes → classfile::parse → lift → nest → structure → lambda → conver
 - 还原条件：`H` 在池里 `Loaded` 且 `method_code(H, "<clinit>", "()V") == Found`；`<clinit>` 析出 `k → (E, C)`（允许每条赋值各包一层 `try/catch NoSuchFieldError`，允许组间 `goto`/`astore`/`return`）；每个被用到的 key 恰出现一次且映射同一常量、常量互不重复；每个常量所属类 == `E`；无 key 0；**且 `E` 在输出里是 `enum` 形态（简单或提升）**——`E` 是降级 `final class` 时 `case CONST:` 不可编译，按 ADR 0021 §10 方法级拒绝。
 - 命中后 `SwitchCase.keys` 换成 `EnumConst(C)`、selector 换成 `V`，`default` 与 fallthrough 原样；多余的赋值忽略。还原只读 holder 的 `<clinit>`，不查 `E` 的字段顺序。
 - 还原失败且 map 的声明类是本次运行写出的真实类 → 保留 int switch + 字段，记 `EnumSwitchKept`（degraded）；否则方法级 `EnumSwitchUnresolved`（4）。**绝不**输出 `1.$SwitchMap$...`、**绝不**输出 holder 类。
+- `UnitPlan.simple_enums` 只是元数据近似，最终形态由 `emit` 按 lifted `<clinit>` 决定。所以 `local_class` 之后、`inits`/`emit` 之前还有一次**单元级校验**（`emit::refuse_degraded_enum_switches`，与 `close_references` 同模式）：遍历声明树（含 `inner`、`Stmt::LocalClass`、`NewAnon`、lambda body）里带 `EnumConst` key 的 `Stmt::Switch`，按 selector 的 `TypeRef::Class` 取 `E`；`E` 属于本单元且不打印成 `enum` 形态 → 方法占位 + `EnumSwitchUnresolved`；落在 `<clinit>`/`initializer` 里 → 类级 `EmitFailed`。两条路径都不得产出不可编译的 `case CONST:`。
 
 **其余合成方法**
 
@@ -654,7 +671,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 - CLI `--dump=cfg|values|region|body` 只服务**单类输入**（目录/jar + `--dump` = 2）；格式以契约 §8 为准，`--dump-after` 只与 body 同用。
 - 批次的逐类 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
-- enum case 的 dump 词法：int 组打 `i:<n>`，enum 组打常量简单名（`RED`）；一个 switch 只用一种 key。
+- enum case 的 dump 词法按实测口径：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）；一个 switch 只用一种 key。实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：早期 ADR 0022 §11 的 `i:<n>` 写法未采用，改为本条实测词法，不是静默改口。
 - dump 不带诊断文案；stderr 仍输出诊断；dump 以单个 LF 结尾；T1 只比 `--dump=body` 与 `.java`。
 
 ## 8. 预算与回退
@@ -688,7 +705,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 
 | 层 | v0.2 范围 | 何时跑 | 门 |
 | --- | --- | --- | --- |
-| **T0** | v0.1 的 47 条单类 case 原样 + 36 条跨 classfile 单元 case（18 正例 / 18 负例） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
+| **T0** | v0.1 的 47 条单类 case 原样 + 40 条跨 classfile 单元 case（21 正例 / 19 负例；P20 `InnerSuper` 在 [ADR 0012 §7](../adr/0012-constructor-initialization.md) 修订后补入，P21 `CompareWide` 随 [ADR 0028](../adr/0028-cmp-sign-folded-into-branch.md) 补入） | CI，硬门 | 退出码、诊断多重集、summary 形状、整树重编译、`B\|` 行为 diff；`semantic_fail == 0` |
 | **T1** | v0.1 单类 golden 原样 + `tests/golden/units/<Unit>/{out,body}` | CI，硬门 | 三形态逐字节一致、库双跑一致、有序写出列表一致、字节一致 |
 | **T2** | 10 个自足输入单元（5 jar + 5 边缘变体） | 本地/发布前 | 单元级恒等式、`failed`/`class_failures` ≤、三条率 ≤、无 panic、单元双跑一致 |
 | **T3** | 抽样对比 CFR/Procyon/Vineflower | 手动/发布前 | 只出报告，不设门 |
@@ -703,7 +720,7 @@ kurisu: summary: candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n
 | --- | --- |
 | 0 / 4 | 退出码；stdout 空；诊断多重集；summary（格式 + 声明时的取值）；**整树重编译**；ADR 0019 §4 三条后置断言；声明 `stdout` 时比 `B\|` 序列 |
 | 6 / 7 | 退出码；stdout 空；诊断多重集；summary；`outputs` 精确集合；**不重编译** |
-| 3 | 退出码；stdout 空；**无 summary**；诊断多重集；输出树为空或不存在；不重编译 |
+| 3 | 退出码；stdout 空；**无 summary**；诊断多重集（只有中止的那一条 `error`，不保留已收集的条目 warn；中止消息点名被跳过的条目，ADR 0017 §4）；输出树为空或不存在；不重编译 |
 | 2 | 退出码；stdout 空；**无 summary**；不重编译 |
 
 **重编译门**（契约位逐条满足，ADR 0019 §2）：
@@ -735,7 +752,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P6 | EnumSwitchCross | dir · unit | 0 | 跨类 enum switch 还原；holder 不产出、不计 skipped |
 | P7 | EnumBodySwitch | dir · unit | 0 | 常量体提升 + 跨类 switch 同现 |
 | P8 | LocalInLambda | dir · unit | 0 | lambda 体局部类 → 独立回退；degraded=1 |
-| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类保留 `val$a`；`CaptureDiverged`；degraded=1 |
+| P9 | CaptureUnused | dir · unit | 0 | 未实例化局部类保留 `val$a`；实测 `CaptureDiverged` + `AnonymousShapeDiverged`，degraded=2 |
 | P10 | CpExternal | dir · unit | 0 | `-cp` 元数据可见：三元公共上界取外部祖先 |
 | P11 | CpExternal（同 unit） | dir · none | 0 | 去掉 `-cp` 后缺失类降级仍整树重编译、行为一致 |
 | P12 | JarTree | jar · unit | 0 | 多顶层 + 成员/局部/匿名折叠 + 独立回退 + 外部依赖；重编译主场 |
@@ -745,6 +762,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 | P16 | MultiRelease | dir · unit | 0 | `UnsupportedMultiRelease`，整片忽略 |
 | P17 | UnsupportedEntry | dir · unit | 0 | `module-info`/`package-info` 按名跳过各一条 |
 | P18 | ExtraEntries | dir · unit | 0 | 非 class 噪声不改变输出；T0-only，显式声明 `outputs` |
+| P19 | EnumSwitchDegraded | dir · unit | 4 | 降级 enum 的两个 `case CONST:` 都退占位（`EnumSwitchUnresolved` ×2）；树完整、重编译、行为一致 |
 | N1 | NoSuchPath | `{work}/missing` | 3 | 无 summary、无产物 |
 | N2 | EmptyUnit | unit + `omit_all` | 3 | 空单元 |
 | N3 | BadZip | jar + `corrupt_zip` | 3 | 坏 zip |
@@ -782,7 +800,7 @@ javac -encoding UTF-8 -source 8 -target 8 -proc:none -implicit:none \
 ### 9.4 T2
 
 - **语料 = 10 个自足输入单元**：5 个 jar（rt、commons-lang3、guava、jackson-databind、asm）+ 5 个边缘变体（javac8/javac25/javac8-nodebug/javac8-extra/javac7）；`corpus/MANIFEST.toml` 升 `schema = 2`，`kind=file` 跑真 jar、`kind=generated` 跑目录，完整性从单元内 `.class` 条目重算（`file_count` + `tree_sha256` + `sha256(source)`）。
-- **`-cp` 恒空**；缺失依赖走池的 `Missing` 负缓存。语料不变式每次断言：全语料 `DuplicateClass`/`MissingHost`/`MisplacedClass` 必须 0；`UnsupportedEntry` 只允许 asm 的 1 条；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败。
+- **`-cp` 恒空**；缺失依赖走池的 `Missing` 负缓存。语料不变式每次断言：全语料 `DuplicateClass`/`MissingHost`/`MisplacedClass` 必须 0；`UnsupportedEntry` 按 §9.2 P17 每个按名跳过的条目一条（M5 实测 77 = 76 个 `package-info` + asm 的 1 个 `module-info`；`DuplicateClass == 0` 时即等于 `skipped`，期望值由单元清单现场算出，见 `docs/release/v0.2-acceptance.md` §1.1）；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败。
 - **baseline `schema = 2`**，每个 corpus 只一张单元级表；字段表、恒等式与分层 ratchet 以 ADR [0026](../adr/0026-t2-unit-baseline-ratchet.md) §3–§4 为唯一来源。摘要：
   - **等式**（输入形状）：`rev`/`classes`/`skipped`/`holders`/`candidates`/`out_of_scope`/`in_scope`/`parsed`/`parse_failures`/`panics == 0`；
   - **≤**（分母被锁死）：`failed`、`class_failures`；
@@ -824,7 +842,9 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 交付：`input`（嗅探、枚举、排序、同名、跳过、`-cp` 校验）、`classpool`（来源链、四态、负缓存、预算、`PoolCursor`）、`Ctx` 池化（带 class 参数 + `method_code`）、`Stage::Input/Pool`、`Budget` 6 字段、CLI 单入口识别与 `-cp`。
 
-本档的过渡语义（**脚手架，非对外承诺**，写进提交说明与本节）：目录/jar 已能被识别、枚举与逐类送入 v0.1 单类路径；**成员/局部/匿名类暂不计候选**（M1 的 `local_class`/根选择接管），输出树**不承诺可整树编译**；v0.2 的 6/7 与 summary 随 M1 落地。
+本档的过渡语义（**脚手架，非对外承诺**，写进提交说明与本节）：目录/jar 已能被识别、枚举与逐类送入 v0.1 单类路径；输出树**不承诺可整树编译**；v0.2 的 6/7 与 summary 随 M1 落地；目录/jar 的退出码暂按逐候选最坏结果（`5 > 4 > 0`）聚合，写失败沿用单类的 3。
+
+**实现期修正（#62）**：内层类**不作根选择、不折叠进宿主，但会作为独立候选逐类送入单类路径**（原写「暂不计候选」，照字面做会让成员/局部/匿名类整片丢失）；`$SwitchMap` holder 同理暂按普通候选处理，§5.1 的「只含 holder 仍是 3」与 `skipped` 栏随 M1 的 holder 识别生效。M1 的 `local_class`/根选择把它们收回宿主。
 
 验收：
 
@@ -855,7 +875,7 @@ M0 ──► M1 ──┬──► M2 ──┐
 - 三个负例：`EnumBodyUnhosted`（5 + `EnumConstantBodyUnhosted`）、`EnumBodyMissingBody`（5 + `EnumConstantBodyUnsupported`）、`EnumBodyNotPromotable`（余下语句依赖机器码临时量，单元级）。
 - `enum_body_release8` soft axis：JDK 9+ `--release 8` 的 `$values()` lowering 同样提升，输出与 javac 8 fixture 等价。
 - 降级 enum 的 `--release 8` soft axis：输出不含 `$values` 调用、`$VALUES` 仍在、javac 8 重编译 + 运行 diff 一致。
-- 带常量体的 enum 在 T2 pilot 上从「类级失败」转为成功；被吸收的 body 计为已写出、degraded 不增加。
+- T2 pilot 的实测口径（详见 `docs/release/v0.2-acceptance.md` §5.2）：13 个宿主从降级的 `final class` 变为 `enum` 语法，66 个常量体被吸收，50 个 `E$N.java` 垃圾文件消失。这些宿主在 M2 之前就已经写出（属**假成功**，不是类级失败），所以 M2 的收益是形态正确与垃圾文件消失，不是「从失败转成功」；被吸收的 body 计为已写出、degraded 不增加。
 
 ### M3 类型
 
@@ -869,13 +889,13 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 ### M4 验证齐套
 
-交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 36 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
+交付：`tests/golden_units.rs` + `tests/support/units.rs` 的三形态与双跑、`tests/t0_units.rs` 的 40 条矩阵、`manifest.toml` 的 `schema = 2` 落齐（含 `summary` 取值）、写入计划与平台不变量单测。
 
 验收：
 
-- T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；有序写出列表一致。
-- T0：36 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
-- 平台不变量：目标 `.java` 符号链接拒绝写入、同 run 大小写/Unicode 归一冲突 → `WriteFailed`（单测，不进 T0）。
+- T1：registry 与 `tests/golden/units/` 目录集合相等；三形态（dir / 规范 jar / 逆序 jar）逐字节一致；库双跑与 CLI 树一致；**有序**写出列表一致（集合相等不算）。
+- T0：40 条 `[[unit]]` 全部可物化并断言（含 `outputs`、诊断多重集、summary 取值）；v0.1 的 47 条 `[[case]]` 同跑。
+- 平台不变量：目标 `.java` 符号链接/junction 拒绝写入、同 run 大小写/Unicode NFC/NFD 归一冲突 → `WriteFailed` 且保留先写者（单测，不进 T0）；归一逻辑可注入，所以 Linux CI 能跑同一条件。
 - 所有 `summary` 取值由首跑填入并人工评审（评审记录进提交说明）。
 
 ### M5 语料与验收
@@ -886,7 +906,7 @@ M0 ──► M1 ──┬──► M2 ──┐
 
 - 全量 T2（`cargo test --release --test t2 -- --ignored`）：9 条恒等式全成立、`panics == 0`、`parse_failures == 0`、单元双跑一致、`failed`/`class_failures` 与三条率 ≤ baseline、 `degraded/decompiled` ≤ baseline。
 - **四条成功线**（§1.2）达标。
-- 语料不变式：`DuplicateClass`/`MissingHost`/`MisplacedClass` 全 0；`UnsupportedEntry` 只有 asm 1 条；`UnsupportedMultiRelease` 只有 2 条。
+- 语料不变式：`DuplicateClass`/`MissingHost`/`MisplacedClass` 全 0；`UnsupportedEntry` 等于单元内按名跳过的条目数（M5 实测 77 = 76 个 `package-info` + asm 的 1 个 `module-info`，见 `docs/release/v0.2-acceptance.md` §1.1）；`UnsupportedMultiRelease` 只有 2 条。
 - 验收文档按 v0.1 先例记录：数字、语料、口径、已知偏差（独立回退的身份偏差、局部类编号漂移）、未达标项与收窄计划。
 - 规格 §14 的落点逐条有实现/测试；§11 风险有观测结果；§12 清单无遗漏。
 
@@ -972,7 +992,7 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 | [0024 T1 单元 golden](../adr/0024-t1-unit-golden.md) | 一单元一 golden（`out/` + `body/`）；三形态与双跑；有序写入计划；库级按单元入口；T1 只收 exit 0。 | **v0.2** |
 | [0025 降级 enum 的 `$values()`](../adr/0025-degraded-enum-values.md) | 降级 enum 的 `$VALUES` store 内联成 `new E[]{...}`；其余引用显式失败；静默归一。 | **v0.2** |
 | [0026 T2 单元 baseline 与 ratchet](../adr/0026-t2-unit-baseline-ratchet.md) | 一 corpus 一条目 = 一个单元；schema 2；等式/≤/率/报告四层；侧车与翻转；单元看门狗；成功线不是 T2 门。 | **v0.2** |
-| [0027 T0 跨 classfile fixture](../adr/0027-t0-cross-classfile-fixtures.md) | `schema = 2` + `[[unit]]`；按退出码分档的语义门；病态输入由 javac 产物派生；18 正 + 18 负。 | **v0.2** |
+| [0027 T0 跨 classfile fixture](../adr/0027-t0-cross-classfile-fixtures.md) | `schema = 2` + `[[unit]]`；按退出码分档的语义门；病态输入由 javac 产物派生；19 正 + 19 负。 | **v0.2** |
 
 ## 14. 决策落点矩阵
 
@@ -991,7 +1011,7 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 | [#50](https://github.com/sodekim/kurisu/issues/50) 继承链边界 | 只服务 cast 省略与公共上界；三值；合并点证据序；可打印性 | 0023 | `hierarchy` + `types` | M3 |
 | [#51](https://github.com/sodekim/kurisu/issues/51) T2 单元 baseline | 一 corpus 一单元；schema 2；四层 ratchet；侧车与翻转；单元看门狗 | 0026 | `tests/t2.rs` + `corpus` | M5 |
 | [#52](https://github.com/sodekim/kurisu/issues/52) T1 单元 golden | `out/` + `body/`；三形态；双跑；写入计划；库级按单元入口 | 0024 | `tests/golden_units.rs` + `tests/support/units.rs` | M4 |
-| [#53](https://github.com/sodekim/kurisu/issues/53) T0 跨 classfile 矩阵 | `schema = 2` + `[[unit]]`；按退出码分档的门；病态输入由 javac 产物派生；18+18 | 0027 | `tests/t0_units.rs` + `manifest.toml` | M4 |
+| [#53](https://github.com/sodekim/kurisu/issues/53) T0 跨 classfile 矩阵 | `schema = 2` + `[[unit]]`；按退出码分档的门；病态输入由 javac 产物派生；19+19 | 0027 | `tests/t0_units.rs` + `manifest.toml` | M4 |
 | [#54](https://github.com/sodekim/kurisu/issues/54) 规格与里程碑 | 本文件 | — | `docs/spec` | — |
 | [#55](https://github.com/sodekim/kurisu/issues/55) 原型：内联回宿主 | 15 宿主/16 嵌套类全内联、16 捕获折叠、重编译 trace 一致；边界清单 | 0015 | `passes/local_class` | M1 |
 | [#56](https://github.com/sodekim/kurisu/issues/56) 原型：jar 输入整树重编译 | 整树单次编译是硬要求；回退类原名可行；`-cp` 与身份偏差的实测 | 0015/0019/0022 | `batch/write` + `tests/support` | M1/M4 |
@@ -1030,9 +1050,10 @@ v0.2 的成品实现、开 PR、合并 `main`、性能打磨、真实语料全�
 
 ```text
 每个候选类的 body：PassId::ALL（14 个）
+  → prepare（SyntheticPlan + 引用闭包；声明先存在，enum_body/local_class 才有东西可接）
   → enum_body（每个输出单元一次：分类 body、挂常量体、摘机器码、归整构造器）
   → local_class（每个输出单元一次：分类、宿主、内联、独立回退、捕获折叠）
-  → prepare（SyntheticPlan + 引用闭包）→ inits → emit
+  → inits → emit
 ```
 
 `enum_body` 与 `local_class` 不是 `PassId` 成员，不出现在 `--dump-after`；`enum_body` 必须先跑，`local_class` 必须跳过已认领的 body（ADR 0021 §7）。
@@ -1087,7 +1108,9 @@ prepare = []                    # file:<path> / dir:<path>
 | `src/ir/CONTRACT.md` §7 | `Budget` | 新增 6 个输出单元级字段与默认值；新增 `PoolCursor` |
 | `src/ir/CONTRACT.md` §5 | IR-B 形状 | `ClassDecl.kind/initializer/enum_constants/standalone`；`Body.nested`；`ExprKind::NewAnon`/`Capture`；`EnumConstantDecl`；`SwitchCase.keys`/`SwitchKey`；`HostMethod`/`CaptureBinding`/`CaptureSource` |
 | `src/ir/CONTRACT.md` §5 | 中间契约 | `UnitPlan`、`SyntheticPlan` 进 `model`；`prepare(class, nest, synth, bodies)` |
-| `src/ir/CONTRACT.md` §8.8 | dump | enum case 词法 `i:<n>` / 常量简单名；单元级 dump 只经库入口，不出现在 CLI |
+| `src/ir/CONTRACT.md` §5 | `MethodDecl` | 新增 `accessor_marker`：保留的合成访问器构造器，末位 marker 参数印成 `Object` |
+| `src/ir/CONTRACT.md` §8.8 | dump | enum case 词法按实测：int 组十进制、enum 组常量简单名；单元级 dump 只经库入口，不出现在 CLI |
+| 规格 §3.3 | `CandidateReport` | 增加附加 `dump: Option<Artifact>`：`Options.dump` 的逐类产物，批次仍照常写盘（ADR 0024 §4） |
 | `src/emit/CONTRACT.md` §3.1/§3.3/§3.4 | 渲染 | 独立回退类（原名、`this.this$k`、marker → `Object`）、enum 常量体（类体 + `initializer`）、`$access$NNN` helper、`NameTable` 的 `$` 扁平名 |
 | `src/emit/CONTRACT.md` §6 | 引用闭包 | 合成成员的声明集合由 `SyntheticPlan` 决定；任何 body 引用未声明成员 → 方法级 `Unrepresentable` |
 

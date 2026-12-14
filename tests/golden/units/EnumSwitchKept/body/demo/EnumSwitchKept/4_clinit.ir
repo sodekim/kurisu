@@ -1,0 +1,18 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumSwitchKept.$SwitchMap$demo$Color : int[]
+      newarray int[]  ty=int[]  bci=1
+        const 3  ty=int  bci=0
+    assign array
+      fieldget static demo.EnumSwitchKept.$SwitchMap$demo$Color : int[]  ty=int[]  bci=6
+      const 0  ty=int  bci=9
+      const 1  ty=int  bci=10
+    assign array
+      fieldget static demo.EnumSwitchKept.$SwitchMap$demo$Color : int[]  ty=int[]  bci=12
+      const 1  ty=int  bci=15
+      const 2  ty=int  bci=16
+    assign array
+      fieldget static demo.EnumSwitchKept.$SwitchMap$demo$Color : int[]  ty=int[]  bci=18
+      const 2  ty=int  bci=21
+      const 3  ty=int  bci=22
+    return

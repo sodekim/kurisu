@@ -1,0 +1,16 @@
+body pick (demo.Color) -> int access=-
+  seq
+    empty
+    switch
+      selector
+        local x1.0  ty=demo.Color  bci=3
+      case RED:
+        return
+          const 1  ty=int  bci=36
+      case GREEN:
+        return
+          const 2  ty=int  bci=38
+      default:
+        seq
+          return
+            const 0  ty=int  bci=40

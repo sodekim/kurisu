@@ -1,0 +1,10 @@
+body <init> (demo.FoldAnon, demo.FoldAnon.Val) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.FoldAnon.2.this$0 : demo.FoldAnon
+      local x0.0  ty=demo.FoldAnon.2  bci=0
+      local x1.0  ty=demo.FoldAnon  bci=1
+    assign field virtual demo.FoldAnon.2.val$v : demo.FoldAnon.Val
+      local x0.0  ty=demo.FoldAnon.2  bci=5
+      local x2.0  ty=demo.FoldAnon.Val  bci=6
+    return

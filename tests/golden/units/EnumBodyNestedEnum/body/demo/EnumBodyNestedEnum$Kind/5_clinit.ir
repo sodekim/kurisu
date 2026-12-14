@@ -1,0 +1,19 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyNestedEnum.Kind.SMALL : demo.EnumBodyNestedEnum.Kind
+      invoke special demo.EnumBodyNestedEnum.Kind.1.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyNestedEnum.Kind.1  bci=7
+        new demo.EnumBodyNestedEnum.Kind.1  ty=demo.EnumBodyNestedEnum.Kind.1  bci=0
+        const "SMALL"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+    assign field static demo.EnumBodyNestedEnum.Kind.LARGE : demo.EnumBodyNestedEnum.Kind
+      invoke special demo.EnumBodyNestedEnum.Kind.2.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyNestedEnum.Kind.2  bci=20
+        new demo.EnumBodyNestedEnum.Kind.2  ty=demo.EnumBodyNestedEnum.Kind.2  bci=13
+        const "LARGE"  ty=java.lang.String  bci=17
+        const 1  ty=int  bci=19
+    decl x1.0 : demo.EnumBodyNestedEnum.Kind[]
+      arrayinit demo.EnumBodyNestedEnum.Kind[]  ty=demo.EnumBodyNestedEnum.Kind[]  bci=27
+        fieldget static demo.EnumBodyNestedEnum.Kind.SMALL : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=32
+        fieldget static demo.EnumBodyNestedEnum.Kind.LARGE : demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=38
+    assign field static demo.EnumBodyNestedEnum.Kind.$VALUES : demo.EnumBodyNestedEnum.Kind[]
+      local x1.0  ty=demo.EnumBodyNestedEnum.Kind[]  bci=27
+    return

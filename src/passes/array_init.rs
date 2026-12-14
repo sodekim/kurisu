@@ -178,6 +178,8 @@ fn fold_seq(items: &mut Vec<Stmt>, stats: &mut PassStats) {
 
 fn expr_reads(expr: &Expr, local: LocalId) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
+        ExprKind::Capture { .. } => false,
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => false,
         ExprKind::Local(used) => *used == local,
         ExprKind::FieldGet { target, .. } => target

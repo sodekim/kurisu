@@ -435,6 +435,7 @@ fn replace_next(expr: &Expr, iterator: LocalId) -> Option<(crate::ir::table::Typ
         }
     }
     let (changed, kind) = match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => (expr.ty, expr.kind.clone()),
         ExprKind::Cast { value, to } => {
             let (changed, value) = replace_next(value, iterator)?;
             (
@@ -686,6 +687,7 @@ fn used_after(items: &[Stmt], start: usize, local: LocalId) -> bool {
 
 fn reads_local(stmt: &Stmt, local: LocalId) -> bool {
     match stmt {
+        Stmt::LocalClass(_) => false,
         Stmt::Seq(items) => items.iter().any(|stmt| reads_local(stmt, local)),
         Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(|init| expr_reads(init, local)),
         Stmt::Assign {
@@ -767,6 +769,8 @@ fn lvalue_reads(target: &LValue, local: LocalId) -> bool {
 
 fn expr_reads(expr: &Expr, local: LocalId) -> bool {
     match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().any(|arg| expr_reads(arg, local)),
+        ExprKind::Capture { .. } => false,
         ExprKind::Local(used) => *used == local,
         ExprKind::Const(_) | ExprKind::New(_) | ExprKind::OuterThis { .. } => false,
         ExprKind::FieldGet { target, .. } => target

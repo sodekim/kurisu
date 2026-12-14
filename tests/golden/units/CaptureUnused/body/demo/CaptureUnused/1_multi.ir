@@ -1,0 +1,15 @@
+body multi (int) -> int access=-
+  seq
+    decl x2.0 : demo.CaptureUnused.1Multi
+      invoke special demo.CaptureUnused.1Multi.<init>(demo.CaptureUnused, int) -> void  ty=demo.CaptureUnused.1Multi  bci=6
+        new demo.CaptureUnused.1Multi  ty=demo.CaptureUnused.1Multi  bci=0
+        local x0.0  ty=demo.CaptureUnused  bci=4
+        local x1.0  ty=int  bci=5
+    decl x3.0 : demo.CaptureUnused.1Multi
+      invoke special demo.CaptureUnused.1Multi.<init>(demo.CaptureUnused, int, int) -> void  ty=demo.CaptureUnused.1Multi  bci=17
+        new demo.CaptureUnused.1Multi  ty=demo.CaptureUnused.1Multi  bci=10
+        local x0.0  ty=demo.CaptureUnused  bci=14
+        const 3  ty=int  bci=15
+        local x1.0  ty=int  bci=16
+    return
+      const 0  ty=int  bci=21

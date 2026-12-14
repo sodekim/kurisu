@@ -1,0 +1,9 @@
+body <init> (java.lang.String, int, int) -> void access=private
+  seq
+    ctor-call super
+      local x1.0  ty=java.lang.String  bci=1
+      local x2.0  ty=int  bci=2
+    assign field virtual demo.EnumBodyArgs.code : int
+      local x0.0  ty=demo.EnumBodyArgs  bci=6
+      local x3.0  ty=int  bci=7
+    return

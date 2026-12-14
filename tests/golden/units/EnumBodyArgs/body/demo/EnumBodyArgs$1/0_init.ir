@@ -1,0 +1,7 @@
+body <init> (java.lang.String, int, int) -> void access=-
+  seq
+    ctor-call super
+      local x1.0  ty=java.lang.String  bci=1
+      local x2.0  ty=int  bci=2
+      local x3.0  ty=int  bci=3
+    return

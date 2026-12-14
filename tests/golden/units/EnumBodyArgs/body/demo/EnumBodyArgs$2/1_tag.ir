@@ -1,0 +1,11 @@
+body tag () -> java.lang.String access=-
+  seq
+    return
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=19
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=16
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=9
+            invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=4
+              new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=0
+            const "c:"  ty=java.lang.String  bci=7
+          fieldget virtual demo.EnumBodyArgs.2.code : int  ty=int  bci=13
+            local x0.0  ty=demo.EnumBodyArgs.2  bci=12

@@ -1,0 +1,7 @@
+body run () -> void access=public
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=5
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        const "anon run"  ty=java.lang.String  bci=3
+    return

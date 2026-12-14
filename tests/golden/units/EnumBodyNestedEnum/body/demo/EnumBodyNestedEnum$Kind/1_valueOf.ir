@@ -1,0 +1,7 @@
+body valueOf (java.lang.String) -> demo.EnumBodyNestedEnum.Kind access=public static
+  seq
+    return
+      cast demo.EnumBodyNestedEnum.Kind  ty=demo.EnumBodyNestedEnum.Kind  bci=6
+        invoke static java.lang.Enum.valueOf(java.lang.Class, java.lang.String) -> java.lang.Enum  ty=java.lang.Enum  bci=3
+          const demo.EnumBodyNestedEnum.Kind.class  ty=java.lang.Class  bci=0
+          local x0.0  ty=java.lang.String  bci=2

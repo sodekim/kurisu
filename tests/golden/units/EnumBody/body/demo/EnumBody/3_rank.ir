@@ -1,0 +1,4 @@
+body rank () -> int access=-
+  seq
+    return
+      const 0  ty=int  bci=0

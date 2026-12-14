@@ -1,0 +1,12 @@
+body make (int) -> java.lang.Runnable access=-
+  seq
+    decl x2.0 : demo.FoldAnon.Val
+      invoke special demo.FoldAnon.1.<init>(demo.FoldAnon, int) -> void  ty=demo.FoldAnon.1  bci=6
+        new demo.FoldAnon.1  ty=demo.FoldAnon.1  bci=0
+        local x0.0  ty=demo.FoldAnon  bci=4
+        local x1.0  ty=int  bci=5
+    return
+      invoke special demo.FoldAnon.2.<init>(demo.FoldAnon, demo.FoldAnon.Val) -> void  ty=demo.FoldAnon.2  bci=16
+        new demo.FoldAnon.2  ty=demo.FoldAnon.2  bci=10
+        local x0.0  ty=demo.FoldAnon  bci=14
+        local x2.0  ty=demo.FoldAnon.Val  bci=15

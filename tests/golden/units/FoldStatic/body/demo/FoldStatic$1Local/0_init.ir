@@ -1,0 +1,7 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.FoldStatic.1Local.val$a : int
+      local x0.0  ty=demo.FoldStatic.1Local  bci=0
+      local x1.0  ty=int  bci=1
+    return

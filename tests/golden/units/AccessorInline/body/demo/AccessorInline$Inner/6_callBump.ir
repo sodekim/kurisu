@@ -1,0 +1,5 @@
+body callBump () -> int access=-
+  seq
+    return
+      invoke special demo.AccessorInline.bump() -> int  ty=int  bci=4
+        outer-this 0  ty=demo.AccessorInline  bci=1

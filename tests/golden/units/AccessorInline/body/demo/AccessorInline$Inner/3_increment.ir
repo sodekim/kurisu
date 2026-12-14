@@ -1,0 +1,11 @@
+body increment () -> void access=-
+  seq
+    decl x1.0 : demo.AccessorInline
+      outer-this 0  ty=demo.AccessorInline  bci=1
+    assign field virtual demo.AccessorInline.count : int
+      local x1.0  ty=demo.AccessorInline  bci=1
+      binop add  ty=int  bci=12
+        fieldget virtual demo.AccessorInline.count : int  ty=int  bci=8
+          outer-this 0  ty=demo.AccessorInline  bci=5
+        const 1  ty=int  bci=11
+    return

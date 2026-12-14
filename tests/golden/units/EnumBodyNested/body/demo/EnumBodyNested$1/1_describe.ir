@@ -1,0 +1,17 @@
+body describe () -> java.lang.String access=-
+  seq
+    decl x1.0 : java.lang.Runnable
+      invoke special demo.EnumBodyNested.1.1.<init>(demo.EnumBodyNested.1) -> void  ty=demo.EnumBodyNested.1.1  bci=5
+        new demo.EnumBodyNested.1.1  ty=demo.EnumBodyNested.1.1  bci=0
+        local x0.0  ty=demo.EnumBodyNested.1  bci=4
+    expr
+      invoke interface java.lang.Runnable.run() -> void  ty=void  bci=10
+        local x1.0  ty=java.lang.Runnable  bci=9
+    return
+      binop add  ty=java.lang.String  bci=30
+        invoke virtual demo.EnumBodyNested.1.1Prefix.text() -> java.lang.String  ty=java.lang.String  bci=30
+          invoke special demo.EnumBodyNested.1.1Prefix.<init>(demo.EnumBodyNested.1) -> void  ty=demo.EnumBodyNested.1.1Prefix  bci=27
+            new demo.EnumBodyNested.1.1Prefix  ty=demo.EnumBodyNested.1.1Prefix  bci=22
+            local x0.0  ty=demo.EnumBodyNested.1  bci=26
+        invoke virtual demo.EnumBodyNested.1.suffix() -> java.lang.String  ty=java.lang.String  bci=37
+          local x0.0  ty=demo.EnumBodyNested.1  bci=36

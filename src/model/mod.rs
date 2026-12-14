@@ -5,7 +5,10 @@ pub(crate) mod constant;
 pub(crate) mod ctx;
 pub(crate) mod descriptor;
 pub(crate) mod nest_plan;
+pub(crate) mod shapes;
 pub(crate) mod signature;
+pub(crate) mod synthetic;
+pub(crate) mod unit_plan;
 
 use std::sync::Arc;
 
@@ -13,11 +16,18 @@ use bitflags::bitflags;
 
 pub(crate) use constant::{format_constant, Constant};
 pub(crate) use ctx::Ctx;
+pub(crate) use ctx::{BudgetKind, CodeLookup, CodeUnresolved, EnclosingInfo, Failure};
 pub(crate) use descriptor::{
     parse_field_descriptor, ClassRef, MethodDescriptor, Primitive, TypeRef,
 };
 pub(crate) use nest_plan::{is_local_like, nest_plan, type_has_local_like, NestLevel, NestPlan};
 pub(crate) use signature::SignatureRef;
+#[allow(unused_imports)]
+pub(crate) use synthetic::{
+    AccessorDisposition, AccessorShape, MemberKey, MethodDecision, SyntheticFamily, SyntheticPlan,
+};
+#[allow(unused_imports)]
+pub(crate) use unit_plan::{Placement, UnitPlan};
 
 bitflags! {
     /// Union of class, field, inner-class and method flags. The same bit means
@@ -129,6 +139,34 @@ pub(crate) enum UnOpKind {
     Not,
 }
 
+/// The five `long`/`float`/`double` comparison opcodes. The result is an `int`
+/// sign (`-1`/`0`/`1`) that only a following `if<cond>` reads; the `L`/`G`
+/// suffix is the NaN result, which is why the kind is part of the fact and not
+/// just the operand type. `CmpKind::Long` has no NaN case.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CmpKind {
+    /// `lcmp`: sign of `lhs - rhs`, never NaN.
+    Long,
+    /// `fcmpl` / `dcmpl`: NaN compares as `-1` (`less`).
+    FloatL,
+    /// `fcmpg` / `dcmpg`: NaN compares as `1` (`greater`).
+    FloatG,
+    DoubleL,
+    DoubleG,
+}
+
+impl CmpKind {
+    pub(crate) fn dump_name(self) -> &'static str {
+        match self {
+            CmpKind::Long => "cmp-long",
+            CmpKind::FloatL => "cmp-float-l",
+            CmpKind::FloatG => "cmp-float-g",
+            CmpKind::DoubleL => "cmp-double-l",
+            CmpKind::DoubleG => "cmp-double-g",
+        }
+    }
+}
+
 /// JVM conditional branch predicates. `target` is the branch-taken edge.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CondKind {
@@ -201,6 +239,17 @@ impl RefKind {
             RefKind::NewInvokeSpecial => "newinvokespecial",
         }
     }
+}
+
+/// `implMethod` key of an `invokedynamic` lambda site (ADR 0020 §2): the owner,
+/// name and descriptor of the synthetic method a lambda body lives in. The plan
+/// keeps these keys instead of the method bodies that carry them.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct ImplMethod {
+    pub owner: ClassRef,
+    pub name: Arc<str>,
+    /// Rendered descriptor; the key compares textually.
+    pub desc: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -401,6 +450,10 @@ pub(crate) enum Instr {
     Narrow {
         to: Primitive,
     },
+    /// `lcmp` / `fcmpl` / `fcmpg` / `dcmpl` / `dcmpg`. Pushes an `int` sign that
+    /// javac only ever feeds to a following `if<cond>`; `lift` folds the pair
+    /// back into one source comparison (see `lift::cmp_predicate`).
+    Cmp(CmpKind),
     FieldGet {
         owner: ClassRef,
         name: Arc<str>,

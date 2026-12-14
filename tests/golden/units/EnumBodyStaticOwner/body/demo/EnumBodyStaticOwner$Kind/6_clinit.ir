@@ -1,0 +1,19 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyStaticOwner.Kind.X : demo.EnumBodyStaticOwner.Kind
+      invoke special demo.EnumBodyStaticOwner.Kind.1.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStaticOwner.Kind.1  bci=7
+        new demo.EnumBodyStaticOwner.Kind.1  ty=demo.EnumBodyStaticOwner.Kind.1  bci=0
+        const "X"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+    assign field static demo.EnumBodyStaticOwner.Kind.Y : demo.EnumBodyStaticOwner.Kind
+      invoke special demo.EnumBodyStaticOwner.Kind.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStaticOwner.Kind  bci=20
+        new demo.EnumBodyStaticOwner.Kind  ty=demo.EnumBodyStaticOwner.Kind  bci=13
+        const "Y"  ty=java.lang.String  bci=17
+        const 1  ty=int  bci=19
+    decl x1.0 : demo.EnumBodyStaticOwner.Kind[]
+      arrayinit demo.EnumBodyStaticOwner.Kind[]  ty=demo.EnumBodyStaticOwner.Kind[]  bci=27
+        fieldget static demo.EnumBodyStaticOwner.Kind.X : demo.EnumBodyStaticOwner.Kind  ty=demo.EnumBodyStaticOwner.Kind  bci=32
+        fieldget static demo.EnumBodyStaticOwner.Kind.Y : demo.EnumBodyStaticOwner.Kind  ty=demo.EnumBodyStaticOwner.Kind  bci=38
+    assign field static demo.EnumBodyStaticOwner.Kind.$VALUES : demo.EnumBodyStaticOwner.Kind[]
+      local x1.0  ty=demo.EnumBodyStaticOwner.Kind[]  bci=27
+    return

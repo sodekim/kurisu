@@ -1,0 +1,13 @@
+body run (demo.Color) -> java.lang.String access=-
+  seq
+    decl x2.0 : demo.EnumSwitchCross.Picker
+      invoke special demo.EnumSwitchCross.Picker.<init>() -> void  ty=demo.EnumSwitchCross.Picker  bci=5
+        new demo.EnumSwitchCross.Picker  ty=demo.EnumSwitchCross.Picker  bci=0
+    return
+      binop add  ty=java.lang.String  bci=18
+        invoke virtual demo.EnumSwitchCross.Picker.name(demo.Color) -> java.lang.String  ty=java.lang.String  bci=18
+          local x2.0  ty=demo.EnumSwitchCross.Picker  bci=16
+          local x1.0  ty=demo.Color  bci=17
+        invoke virtual demo.EnumSwitchCross.pick(demo.Color) -> int  ty=int  bci=26
+          local x0.0  ty=demo.EnumSwitchCross  bci=24
+          local x1.0  ty=demo.Color  bci=25

@@ -1,0 +1,7 @@
+body value () -> int access=-
+  seq
+    return
+      binop mul  ty=int  bci=5
+        invoke special demo.LambdaPromote.1Base.value() -> int  ty=int  bci=1
+          local x0.0  ty=demo.LambdaPromote.1Sub  bci=0
+        const 2  ty=int  bci=4

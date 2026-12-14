@@ -1,0 +1,7 @@
+body <init> (int) -> void access=private
+  seq
+    ctor-call super
+    assign field virtual demo.AccessorCtor.Box.value : int
+      local x0.0  ty=demo.AccessorCtor.Box  bci=4
+      local x1.0  ty=int  bci=5
+    return

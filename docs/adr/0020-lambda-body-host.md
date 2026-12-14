@@ -54,6 +54,8 @@
 - **tier-2 匿名类回退**：`LambdaBody.anon = Some` 的 lambda 体仍有映射项；v0.2 不因为它“在输出里是匿名类方法”就改走内联，统一按 lambda 体宿主独立回退（§5 把 tier-2 内联列为后续选项）。
 - 宿主类必须在输入单元、同包；宿主类缺席/只在 `-cp`/跨包仍走 ADR 0015 §3/§9 的 `LocalClassUnhosted`，不因为“lambda”升级成另一档。
 
+> **v0.2 修订（#64 修复回合，M1b）**：映射的**记录点**改为 `batch::roots` 的 `UnitPlan.lambda_hosts: BTreeSet<ImplMethod>`（`ImplMethod { owner, name, desc }`，`desc` 是渲染后的文本；键不区分句柄 kind，`EnclosingMethod` 也没地方存它）。它在 `batch::roots::plan` 里从每个可尝试类的 `invokedynamic` bootstrap 方法句柄一次收集，随后剥掉 `MethodInfo.code`，所以单元计划不保留方法体（ADR 0016 §2 的「池里只有元数据」同样适用于计划）。`local_class` 用 `EnclosingMethod` 的类/名/描述符查这个集合，未命中再走 `lambda$` 前缀兜底。上面「记录点/建映射」描述的 `HostMethod → LambdaBodyRef` 映射是未来内联（§5）的契约，v0.2 不建；宿主判定因此不依赖 `LambdaBody` 是否产出，site 被拒或 body 失败时仍能命中。
+
 ### 3 独立回退形态与捕获
 
 独立类完全按 ADR 0015 §7 的固定形态写出，本节只补 lambda 宿主的落点：
@@ -66,7 +68,7 @@
 - **`this$0` 的来源**：javac 把 lambda 里的局部类的 `this$0` 指向**外层类实例**，不是 lambda。v0.2 独立形态直接把调用点的 lambda body `this` 表达式作为实参；渲染时由 lambda 的 `CaptureMap` 解析成正确的 `Outer.this`/`this`，不硬写 `Outer.this`。
 - **字段/静态初始化器里的 lambda**：lambda body 的合成方法由 `<init>`/`<clinit>` 里的调用点承载；独立类照写，调用点留在构造器/静态块里的 lambda 表达式；不需要把类塞进字段初始化器。
 - **无使用点**：局部类在 lambda 里声明但从未 `new`，照写独立类（死代码但可编译）；匿名类没有源码声明形式，但它的 `new` 点就是使用点，独立类照写。
-- **匿名类形状**：独立命名类可以完整表达 `extends` + `implements`；基类歧义不再触发回退，因为已经在独立档。基类是非静态成员类、或带捕获的局部/匿名类时，按 §7 写不出限定 `super()` → `StandaloneIllegal`。
+- **匿名类形状**：独立命名类可以完整表达 `extends` + `implements`；基类歧义不再触发回退，因为已经在独立档。基类是非静态成员类时按 §7 写不出限定 `super()` → `StandaloneIllegal`；基类是局部/匿名类时按 §7 的传递提升一起写出（`#64` 修订），只有链上有一环无法提升才 `StandaloneIllegal`。
 - **访问器/`$SwitchMap`**：`access$` 按 §7 的“同顶层类内联，否则保留调用与定义”处理；`$SwitchMap` 由 [#48](https://github.com/sodekim/kurisu/issues/48) 的跨 classfile 解析接。lambda 宿主不改变这两条。
 - **捕获类型不可写**：独立类的捕获/基类类型若指向一个被内联的局部/匿名类，按 §4 的传递提升处理；链上任一环节非法 → `StandaloneIllegal`。
 - **宿主类级失败**：独立类随宿主单元失败，不单独写（ADR 0015 §7）。宿主类缺席同理，走 `LocalClassUnhosted`。

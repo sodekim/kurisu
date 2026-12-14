@@ -1,0 +1,9 @@
+body seed () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=11
+        fieldget virtual demo.AnonLocalBase.1Base.val$k : int  ty=int  bci=1
+          local x0.0  ty=demo.AnonLocalBase.1Base  bci=0
+        fieldget virtual demo.AnonLocalBase.base : int  ty=int  bci=8
+          fieldget virtual demo.AnonLocalBase.1Base.this$0 : demo.AnonLocalBase  ty=demo.AnonLocalBase  bci=5
+            local x0.0  ty=demo.AnonLocalBase.1Base  bci=4

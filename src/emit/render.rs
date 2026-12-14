@@ -24,7 +24,7 @@ pub(crate) fn render(unit: &Unit, _ctx: &dyn Ctx) -> Result<EmitOutput, DiagErro
         lines.push(format!("package {package};"));
         lines.push(String::new());
     }
-    render_class(&unit.root, &table, 0, &mut lines, &mut diags).map_err(|error| {
+    render_class(&unit.root, &table, 0, &mut lines, &mut diags, None).map_err(|error| {
         // `Err` is class-level: the public contract allows only `EmitFailed`
         // and `CtorUnrepresentable`. A method-level code that escaped while
         // rendering a class-level construct (a field initializer, a `static`
@@ -55,6 +55,27 @@ fn render_class(
     indent: usize,
     lines: &mut Vec<String>,
     diags: &mut Vec<DiagError>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<(), DiagError> {
+    // `emit` walks the whole declaration tree; every diagnostic and every
+    // class-level refusal names the declaration it came from so the batch
+    // layer can route it to that candidate (spec §7.2). A nested class tags
+    // its own diagnostics first, so the outer call never overwrites it.
+    let start = diags.len();
+    let result = render_class_inner(class, table, indent, lines, diags, captures);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn render_class_inner(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    lines: &mut Vec<String>,
+    diags: &mut Vec<DiagError>,
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(), DiagError> {
     if class.flags.contains(AccessFlags::MODULE) {
         return Err(DiagError::new(
@@ -116,7 +137,9 @@ fn render_class(
         }
     }
     let is_enum = class.flags.contains(AccessFlags::ENUM);
-    let simple_enum = is_enum && class.methods.iter().any(|method| method.enum_header);
+    // The one fact `enum_guard` also reads: a promoted constant list or an
+    // elided `(String, int)` header means `enum` syntax (ADR 0021 §7).
+    let simple_enum = class.prints_as_enum();
     let pad = "    ".repeat(indent);
     let mut class_params: Vec<signature::TypeParam> = Vec::new();
     let mut type_params = String::new();
@@ -170,6 +193,9 @@ fn render_class(
     } else if is_interface {
         header.push_str(&interface_modifiers(class, indent > 0));
         header.push_str("interface ");
+    } else if class.kind == crate::ir::unit::ClassKind::Local && !class.standalone {
+        header.push_str(&local_class_modifiers(class));
+        header.push_str("class ");
     } else {
         header.push_str(&class_modifiers(class, indent > 0));
         header.push_str("class ");
@@ -194,21 +220,28 @@ fn render_class(
     let mut members: Vec<Vec<String>> = Vec::new();
     let mut enum_constant_count = 0;
     if simple_enum {
-        let constants: Vec<&FieldDecl> = class
-            .fields
-            .iter()
-            .filter(|field| field.info.flags.contains(AccessFlags::ENUM))
-            .collect();
-        enum_constant_count = constants.len();
-        if !constants.is_empty() {
-            let constant_pad = "    ".repeat(indent + 1);
-            let mut lines = Vec::new();
-            let last = constants.len().saturating_sub(1);
-            for (index, field) in constants.iter().enumerate() {
-                let terminator = if index == last { ";" } else { "," };
-                lines.push(format!("{constant_pad}{}{terminator}", field.info.name));
+        if !class.enum_constants.is_empty() {
+            // A promoted enum prints `NAME(args) { ... }` from the claimed
+            // constant list (ADR 0021 §2/§7).
+            enum_constant_count = class.enum_constants.len();
+            members.push(render_enum_constants(class, table, indent + 1, diags)?);
+        } else {
+            let constants: Vec<&FieldDecl> = class
+                .fields
+                .iter()
+                .filter(|field| field.info.flags.contains(AccessFlags::ENUM))
+                .collect();
+            enum_constant_count = constants.len();
+            if !constants.is_empty() {
+                let constant_pad = "    ".repeat(indent + 1);
+                let mut lines = Vec::new();
+                let last = constants.len().saturating_sub(1);
+                for (index, field) in constants.iter().enumerate() {
+                    let terminator = if index == last { ";" } else { "," };
+                    lines.push(format!("{constant_pad}{}{terminator}", field.info.name));
+                }
+                members.push(lines);
             }
-            members.push(lines);
         }
     }
     for field in &class.fields {
@@ -216,25 +249,32 @@ fn render_class(
             continue;
         }
         let (field_lines, field_diags) =
-            render_field(field, class, table, indent + 1, &class_params)?;
+            render_field(field, class, table, indent + 1, &class_params, captures)?;
         diags.extend(field_diags);
         members.push(field_lines);
     }
     if let Some(static_init) = &class.static_init {
-        let (init_lines, init_diags) =
-            render_static_init(static_init, class, table, indent + 1, None, &class_params)?;
+        let (init_lines, init_diags) = render_static_init(
+            static_init,
+            class,
+            table,
+            indent + 1,
+            None,
+            &class_params,
+            captures,
+        )?;
         diags.extend(init_diags);
         members.push(init_lines);
     }
     for method in &class.methods {
         let (method_lines, method_diags) =
-            render_method(method, class, table, indent + 1, &class_params)?;
+            render_method(method, class, table, indent + 1, &class_params, captures)?;
         diags.extend(method_diags);
         members.push(method_lines);
     }
     for inner in &class.inner {
         let mut nested = Vec::new();
-        render_class(inner, table, indent + 1, &mut nested, diags)?;
+        render_class(inner, table, indent + 1, &mut nested, diags, None)?;
         members.push(nested);
     }
     if simple_enum && enum_constant_count == 0 && !members.is_empty() {
@@ -250,6 +290,132 @@ fn render_class(
     }
     lines.push(format!("{pad}}}"));
     Ok(())
+}
+
+/// The promoted constant list: `NAME`, `NAME(args)` or `NAME(args) { ... }`,
+/// with the empty body printed as `{}` so the constant keeps its own class
+/// identity (ADR 0021 §2).
+fn render_enum_constants(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    diags: &mut Vec<DiagError>,
+) -> Result<Vec<String>, DiagError> {
+    let pad = "    ".repeat(indent);
+    let mut lines = Vec::new();
+    let last = class.enum_constants.len().saturating_sub(1);
+    for (index, constant) in class.enum_constants.iter().enumerate() {
+        let terminator = if index == last { ";" } else { "," };
+        let mut text = format!("{pad}{}", constant.field.name);
+        if !constant.args.is_empty() {
+            let mut args = Vec::with_capacity(constant.args.len());
+            for arg in &constant.args {
+                let ty = constant.types.resolved(arg.ty);
+                args.push(expr_text(
+                    arg,
+                    &constant.types,
+                    None,
+                    None,
+                    class,
+                    table,
+                    &ty,
+                    PREC_TERNARY,
+                    diags,
+                    None,
+                )?);
+            }
+            text.push('(');
+            text.push_str(&args.join(", "));
+            text.push(')');
+        }
+        let Some(body) = &constant.body else {
+            text.push_str(terminator);
+            lines.push(text);
+            continue;
+        };
+        let members = render_constant_body_members(body, table, indent + 1, diags)?;
+        if members.is_empty() {
+            text.push_str(" {}");
+            text.push_str(terminator);
+            lines.push(text);
+            continue;
+        }
+        lines.push(format!("{text} {{"));
+        for (index, member) in members.into_iter().enumerate() {
+            if index > 0 {
+                lines.push(String::new());
+            }
+            lines.extend(member);
+        }
+        lines.push(format!("{pad}}}{terminator}"));
+    }
+    Ok(lines)
+}
+
+/// The members of one `{ ... }` constant body, in classfile order: fields, the
+/// instance initializer block, methods, member classes. No header, no
+/// constructor (ADR 0021 §2).
+fn render_constant_body_members(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    diags: &mut Vec<DiagError>,
+) -> Result<Vec<Vec<String>>, DiagError> {
+    // A constant body has no `render_class` call of its own: tag its
+    // diagnostics here, the same single-source rule as a rendered class.
+    let start = diags.len();
+    let result = render_constant_body_members_inner(class, table, indent, diags);
+    for diag in &mut diags[start..] {
+        diag.set_owner(class.name.clone());
+    }
+    result.map_err(|error| error.for_class(class.name.clone()))
+}
+
+fn render_constant_body_members_inner(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    diags: &mut Vec<DiagError>,
+) -> Result<Vec<Vec<String>>, DiagError> {
+    let mut members: Vec<Vec<String>> = Vec::new();
+    for field in &class.fields {
+        let (lines, field_diags) = render_field(field, class, table, indent, &[], None)?;
+        diags.extend(field_diags);
+        members.push(lines);
+    }
+    if let Some(initializer) = &class.initializer {
+        let mut lines = vec![format!("{}{{", "    ".repeat(indent))];
+        render_body_stmts(
+            initializer,
+            class,
+            table,
+            indent + 1,
+            &mut lines,
+            diags,
+            None,
+            None,
+            &[],
+        )?;
+        lines.push(format!("{}}}", "    ".repeat(indent)));
+        members.push(lines);
+    }
+    if let Some(static_init) = &class.static_init {
+        let (lines, init_diags) =
+            render_static_init(static_init, class, table, indent, None, &[], None)?;
+        diags.extend(init_diags);
+        members.push(lines);
+    }
+    for method in &class.methods {
+        let (lines, method_diags) = render_method(method, class, table, indent, &[], None)?;
+        diags.extend(method_diags);
+        members.push(lines);
+    }
+    for inner in &class.inner {
+        let mut nested = Vec::new();
+        render_class(inner, table, indent, &mut nested, diags, None)?;
+        members.push(nested);
+    }
+    Ok(members)
 }
 
 fn class_modifiers(class: &ClassDecl, nested: bool) -> String {
@@ -304,9 +470,24 @@ fn interface_modifiers(class: &ClassDecl, nested: bool) -> String {
 }
 
 fn source_simple_name(class: &ClassDecl) -> String {
+    if class.standalone {
+        return class.name.binary_simple_name().to_string();
+    }
     match &class.inner_name {
         Some(name) => name.to_string(),
         None => class.name.top_level_simple_name().to_string(),
+    }
+}
+
+/// Java 8 local classes may be `final`/`abstract`, but never carry a
+/// visibility or `static` modifier.
+fn local_class_modifiers(class: &ClassDecl) -> String {
+    if class.flags.contains(AccessFlags::ABSTRACT) {
+        "abstract ".to_string()
+    } else if class.flags.contains(AccessFlags::FINAL) {
+        "final ".to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -352,6 +533,7 @@ fn render_field(
     table: &NameTable,
     indent: usize,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let mut diags = Vec::new();
     let mut mods = Vec::new();
@@ -406,7 +588,7 @@ fn render_field(
             &init.expr,
             &init.types,
             None,
-            None,
+            captures,
             class,
             table,
             &field.info.desc,
@@ -428,6 +610,7 @@ fn render_static_init(
     indent: usize,
     method_index: Option<usize>,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let mut diags = Vec::new();
     let pad = "    ".repeat(indent);
@@ -464,7 +647,7 @@ fn render_static_init(
                     &mut lines,
                     &mut diags,
                     method_index,
-                    None,
+                    captures,
                     class_params,
                 )?;
             }
@@ -497,6 +680,7 @@ fn render_method(
     table: &NameTable,
     indent: usize,
     class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
 ) -> Result<(Vec<String>, Vec<DiagError>), DiagError> {
     let pad = "    ".repeat(indent);
     let mut diags = Vec::new();
@@ -518,7 +702,7 @@ fn render_method(
 
     let mut body_lines = Vec::new();
     if let Some(code) = method.stub {
-        body_lines.extend(placeholder(&pad, method, class, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code)?);
     } else if let Some(body) = &method.body {
         match render_body_stmts(
             body,
@@ -528,7 +712,7 @@ fn render_method(
             &mut body_lines,
             &mut diags,
             Some(usize::from(method.id.0)),
-            None,
+            captures,
             class_params,
         ) {
             Ok(()) => {}
@@ -536,7 +720,7 @@ fn render_method(
                 let code = error.code;
                 diags.push(error.for_method(usize::from(method.id.0)));
                 body_lines.clear();
-                body_lines.extend(placeholder(&pad, method, class, table, code));
+                body_lines.extend(placeholder(&pad, method, class, table, code)?);
             }
         }
     } else {
@@ -549,7 +733,7 @@ fn render_method(
             )
             .for_method(usize::from(method.id.0)),
         );
-        body_lines.extend(placeholder(&pad, method, class, table, code));
+        body_lines.extend(placeholder(&pad, method, class, table, code)?);
     }
 
     let mut lines = vec![format!("{signature} {{")];
@@ -802,10 +986,20 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
         1
     };
     let visible = usize::from(method.elided_params);
+    let marker = method
+        .accessor_marker
+        .then(|| method.info.desc.params.len().saturating_sub(1));
     for (index, param) in method.info.desc.params.iter().enumerate() {
         if index >= visible {
             let name = param_name(method, slot, index)?;
-            let mut text = format!("{} {name}", table.type_name(param));
+            // A kept accessor constructor's marker parameter is spelled
+            // `Object` so the marker type never reaches the source.
+            let ty = if Some(index) == marker {
+                TypeRef::object()
+            } else {
+                param.clone()
+            };
+            let mut text = format!("{} {name}", table.type_name(&ty));
             if method.info.flags.contains(AccessFlags::VARARGS)
                 && index + 1 == method.info.desc.params.len()
             {
@@ -844,35 +1038,43 @@ fn placeholder(
     class: &ClassDecl,
     table: &NameTable,
     code: DiagCode,
-) -> Vec<String> {
+) -> Result<Vec<String>, DiagError> {
     let mut lines = Vec::new();
     if &*method.info.name == "<init>" {
         if let Some(body) = &method.body {
             if let Some(Stmt::CtorCall { target, args }) = body.root.root_first() {
-                let args = args
-                    .iter()
-                    .map(|arg| {
-                        expr_text(
-                            arg,
-                            &body.types,
-                            Some(&body.vars),
-                            None,
-                            class,
-                            table,
-                            &TypeRef::void(),
-                            PREC_TERNARY,
-                            &mut Vec::new(),
-                            None,
+                let target = match target {
+                    CtorTarget::Super => "super",
+                    CtorTarget::This => "this",
+                };
+                let mut rendered = Vec::with_capacity(args.len());
+                for arg in args {
+                    let text = expr_text(
+                        arg,
+                        &body.types,
+                        Some(&body.vars),
+                        None,
+                        class,
+                        table,
+                        &TypeRef::void(),
+                        PREC_TERNARY,
+                        &mut Vec::new(),
+                        None,
+                    )
+                    .map_err(|error| {
+                        DiagError::new(
+                            Stage::Emit,
+                            DiagCode::CtorUnrepresentable,
+                            format!(
+                                "constructor of {} could not print its head: {}",
+                                class.name.source_name(),
+                                error.message
+                            ),
                         )
-                    })
-                    .collect::<Result<Vec<_>, _>>();
-                if let Ok(args) = args {
-                    let target = match target {
-                        CtorTarget::Super => "super",
-                        CtorTarget::This => "this",
-                    };
-                    lines.push(format!("{pad}    {target}({});", args.join(", ")));
+                    })?;
+                    rendered.push(text);
                 }
+                lines.push(format!("{pad}    {target}({});", rendered.join(", ")));
             }
         }
     }
@@ -880,7 +1082,7 @@ fn placeholder(
         "{pad}    throw new UnsupportedOperationException(\"kurisu: {}\");",
         code.as_str()
     ));
-    lines
+    Ok(lines)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1166,7 +1368,7 @@ fn render_stmt(
                     out.push(format!("{pad}    default:"));
                 }
                 for key in &case.keys {
-                    out.push(format!("{pad}    case {key}:"));
+                    out.push(format!("{pad}    case {}:", key.source_text()));
                 }
                 for stmt in &case.body {
                     render_stmt(
@@ -1603,7 +1805,30 @@ fn render_stmt(
             out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
             Ok(())
         }
+        Stmt::LocalClass(class) => {
+            let map = class_capture_map(class);
+            render_class(class, table, indent, out, diags, Some(&map))
+        }
         Stmt::Empty => Ok(()),
+    }
+}
+
+fn class_capture_map(class: &ClassDecl) -> CaptureMap<'_> {
+    let mut indexed = BTreeMap::new();
+    for (index, binding) in class.captures.iter().enumerate() {
+        indexed.insert(
+            u32::try_from(index).unwrap_or(u32::MAX),
+            Capture {
+                expr: &binding.source,
+                types: binding.types.as_ref(),
+                vars: Some(binding.vars.as_ref()),
+            },
+        );
+    }
+    CaptureMap {
+        map: BTreeMap::new(),
+        anon: None,
+        indexed,
     }
 }
 
@@ -1894,6 +2119,34 @@ fn enclosing_class(current: &ClassRef, level: u32) -> ClassRef {
     ClassRef::new(out)
 }
 
+/// Whether `expr` denotes the instance of an enum constant body, whose member
+/// accesses are written unqualified. A `checkcast` to the body type and a
+/// capture bound to the body instance both still denote that instance.
+fn receiver_is_constant_body(
+    expr: &Expr,
+    class: &ClassDecl,
+    table: &NameTable,
+    captures: Option<&CaptureMap<'_>>,
+) -> bool {
+    match &expr.kind {
+        ExprKind::OuterThis { level } => {
+            table.is_constant_body(&enclosing_class(&class.name, *level))
+        }
+        ExprKind::Cast {
+            value,
+            to: TypeRef::Class(cast_to),
+        } => {
+            table.is_constant_body(cast_to)
+                && receiver_is_constant_body(value, class, table, captures)
+        }
+        ExprKind::Cast { value, .. } => receiver_is_constant_body(value, class, table, captures),
+        ExprKind::Capture { index } => captures
+            .and_then(|map| map.capture(*index))
+            .is_some_and(|capture| receiver_is_constant_body(capture.expr, class, table, captures)),
+        _ => false,
+    }
+}
+
 /// One captured lambda value: the expression lives in the enclosing body's
 /// type and variable space, the nested body stays self-contained.
 #[derive(Clone, Copy)]
@@ -1925,11 +2178,17 @@ impl Capture<'_> {
 struct CaptureMap<'a> {
     map: BTreeMap<LocalId, Capture<'a>>,
     anon: Option<String>,
+    /// Local/anonymous class captures, keyed by `ExprKind::Capture.index`.
+    indexed: BTreeMap<u32, Capture<'a>>,
 }
 
 impl<'a> CaptureMap<'a> {
     fn get(&self, local: LocalId) -> Option<&Capture<'a>> {
         self.map.get(&local)
+    }
+
+    fn capture(&self, index: u32) -> Option<&Capture<'a>> {
+        self.indexed.get(&index)
     }
 
     fn anon_class(&self) -> Option<&str> {
@@ -2050,6 +2309,20 @@ fn expr_text_inner(
         }
         ExprKind::OuterThis { level } => {
             let target = enclosing_class(&class.name, *level);
+            if table.is_constant_body(&target) {
+                // The enclosing instance is a constant body, which has no
+                // source name: a bare `this` would name the anonymous instance
+                // instead (ADR 0021 §7).
+                return Err(DiagError::new(
+                    Stage::Emit,
+                    DiagCode::Unrepresentable,
+                    format!(
+                        "the enclosing instance of an enum constant body has no source name ({} level {level})",
+                        class.name.as_str()
+                    ),
+                )
+                .for_optional_method(method_index));
+            }
             Ok((format!("{}.this", table.class_name(&target)), PREC_POSTFIX))
         }
         ExprKind::FieldGet {
@@ -2068,6 +2341,12 @@ fn expr_text_inner(
                 let target = target
                     .as_ref()
                     .ok_or_else(|| internal("instance field read without a target"))?;
+                // A constant body's instance is referenced implicitly from a
+                // nested class: `helper` resolves to the enclosing body instance
+                // (ADR 0021 §7).
+                if receiver_is_constant_body(target, class, table, captures) {
+                    return Ok((name.to_string(), PREC_ATOM));
+                }
                 let text = child(target, PREC_POSTFIX, diags)?;
                 Ok((format!("{text}.{name}"), PREC_POSTFIX))
             }
@@ -2140,11 +2419,14 @@ fn expr_text_inner(
             let receiver = args
                 .first()
                 .ok_or_else(|| internal("instance invoke without a receiver"))?;
-            let receiver = child(receiver, PREC_POSTFIX, diags)?;
             let rest = args[1..]
                 .iter()
                 .map(|arg| child(arg, PREC_TERNARY, diags))
                 .collect::<Result<Vec<_>, _>>()?;
+            if receiver_is_constant_body(receiver, class, table, captures) {
+                return Ok((format!("{name}({})", rest.join(", ")), PREC_POSTFIX));
+            }
+            let receiver = child(receiver, PREC_POSTFIX, diags)?;
             Ok((
                 format!("{receiver}.{name}({})", rest.join(", ")),
                 PREC_POSTFIX,
@@ -2276,7 +2558,91 @@ fn expr_text_inner(
                 None => Ok((format!("super::{name}"), PREC_POSTFIX)),
             },
         },
+        ExprKind::Capture { index } => {
+            let capture = captures
+                .and_then(|map| map.capture(*index))
+                .ok_or_else(|| {
+                    DiagError::new(
+                        Stage::Emit,
+                        DiagCode::Unrepresentable,
+                        "captured value has no enclosing binding",
+                    )
+                    .for_optional_method(method_index)
+                })?;
+            expr_text_inner(
+                capture.expr,
+                capture.types,
+                capture.vars,
+                None,
+                class,
+                table,
+                diags,
+                method_index,
+            )
+        }
+        ExprKind::NewAnon {
+            base,
+            args,
+            class: inner,
+        } => {
+            let args = args
+                .iter()
+                .map(|arg| child(arg, PREC_TERNARY, diags))
+                .collect::<Result<Vec<_>, _>>()?;
+            render_new_anon(base, &args, inner, table, diags, method_index)
+        }
     }
+}
+
+fn render_new_anon(
+    base: &ClassRef,
+    args: &[String],
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+) -> Result<(String, u8), DiagError> {
+    let captures = class_capture_map(class);
+    let mut members: Vec<String> = Vec::new();
+    for field in &class.fields {
+        let (lines, field_diags) = render_field(field, class, table, 2, &[], Some(&captures))?;
+        diags.extend(field_diags);
+        members.extend(lines);
+    }
+    if let Some(initializer) = &class.initializer {
+        let mut lines = Vec::new();
+        render_body_stmts(
+            initializer,
+            class,
+            table,
+            2,
+            &mut lines,
+            diags,
+            method_index,
+            Some(&captures),
+            &[],
+        )?;
+        members.push("        {".to_string());
+        members.extend(lines);
+        members.push("        }".to_string());
+    }
+    for method in &class.methods {
+        let (lines, method_diags) = render_method(method, class, table, 2, &[], Some(&captures))?;
+        diags.extend(method_diags);
+        members.extend(lines);
+    }
+    for inner in &class.inner {
+        let mut nested = Vec::new();
+        render_class(inner, table, 2, &mut nested, diags, None)?;
+        members.extend(nested);
+    }
+    let mut text = format!("new {}({}) {{", table.class_name(base), args.join(", "));
+    for member in members {
+        text.push('\n');
+        text.push_str(&member);
+    }
+    text.push_str("\n    }");
+    Ok((text, PREC_POSTFIX))
 }
 
 /// Render a lambda expression. Captured values are substituted by position:
@@ -2380,6 +2746,7 @@ fn capture_map<'a>(
     Ok(CaptureMap {
         map,
         anon: anon.map(str::to_string),
+        indexed: BTreeMap::new(),
     })
 }
 

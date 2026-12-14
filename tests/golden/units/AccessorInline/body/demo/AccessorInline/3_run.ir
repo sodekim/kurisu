@@ -1,0 +1,56 @@
+body run () -> int access=-
+  seq
+    decl x1.0 : demo.AccessorInline.Inner
+      invoke special demo.AccessorInline.Inner.<init>() -> void  ty=demo.AccessorInline.Inner  bci=5
+        new demo.AccessorInline.Inner  ty=demo.AccessorInline.Inner  bci=0
+    expr
+      invoke virtual demo.AccessorInline.Inner.write(int) -> void  ty=void  bci=11
+        local x1.0  ty=demo.AccessorInline.Inner  bci=9
+        const 5  ty=int  bci=10
+    expr
+      invoke virtual demo.AccessorInline.Inner.increment() -> void  ty=void  bci=15
+        local x1.0  ty=demo.AccessorInline.Inner  bci=14
+    expr
+      invoke virtual demo.AccessorInline.Inner.retag(java.lang.String) -> void  ty=void  bci=21
+        local x1.0  ty=demo.AccessorInline.Inner  bci=18
+        const "b"  ty=java.lang.String  bci=19
+    decl x2.0 : demo.AccessorInline.Staff
+      invoke special demo.AccessorInline.Staff.<init>() -> void  ty=demo.AccessorInline.Staff  bci=28
+        new demo.AccessorInline.Staff  ty=demo.AccessorInline.Staff  bci=24
+    expr
+      invoke virtual demo.AccessorInline.Staff.writeStatic(int) -> void  ty=void  bci=34
+        local x2.0  ty=demo.AccessorInline.Staff  bci=32
+        const 3  ty=int  bci=33
+    decl x4.0 : int
+      invoke virtual demo.AccessorInline.Inner.read() -> int  ty=int  bci=38
+        local x1.0  ty=demo.AccessorInline.Inner  bci=37
+    decl x5.0 : int
+      binop add  ty=int  bci=45
+        local x4.0  ty=int  bci=38
+        invoke virtual demo.AccessorInline.Staff.readStatic() -> int  ty=int  bci=42
+          local x2.0  ty=demo.AccessorInline.Staff  bci=41
+    decl x6.0 : int
+      binop add  ty=int  bci=50
+        local x5.0  ty=int  bci=45
+        invoke virtual demo.AccessorInline.Inner.callBump() -> int  ty=int  bci=47
+          local x1.0  ty=demo.AccessorInline.Inner  bci=46
+    decl x3.0 : int
+      binop add  ty=int  bci=56
+        local x6.0  ty=int  bci=50
+        invoke virtual demo.AccessorInline.Staff.callStatic(int) -> int  ty=int  bci=53
+          local x2.0  ty=demo.AccessorInline.Staff  bci=51
+          const 2  ty=int  bci=52
+    decl x7.0 : int
+      binop add  ty=int  bci=66
+        local x3.0  ty=int  bci=58
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=63
+          invoke virtual demo.AccessorInline.Inner.tag() -> java.lang.String  ty=java.lang.String  bci=60
+            local x1.0  ty=demo.AccessorInline.Inner  bci=59
+    assign x3.0
+      binop add  ty=int  bci=74
+        local x7.0  ty=int  bci=66
+        invoke virtual java.lang.String.length() -> int  ty=int  bci=71
+          fieldget virtual demo.AccessorInline.label : java.lang.String  ty=java.lang.String  bci=68
+            local x0.0  ty=demo.AccessorInline  bci=67
+    return
+      local x3.0  ty=int  bci=76

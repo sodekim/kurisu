@@ -1,0 +1,8 @@
+body boost (int) -> int access=-
+  seq
+    return
+      invoke virtual demo.FoldMember.Inner.1Local.value() -> int  ty=int  bci=9
+        invoke special demo.FoldMember.Inner.1Local.<init>(demo.FoldMember.Inner, int) -> void  ty=demo.FoldMember.Inner.1Local  bci=6
+          new demo.FoldMember.Inner.1Local  ty=demo.FoldMember.Inner.1Local  bci=0
+          local x0.0  ty=demo.FoldMember.Inner  bci=4
+          local x1.0  ty=int  bci=5

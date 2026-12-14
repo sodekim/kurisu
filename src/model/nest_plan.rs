@@ -33,15 +33,15 @@ pub(crate) struct NestPlan {
     /// Input is a local or anonymous class (only `EnclosingMethod`, no
     /// usable `inner_name`).
     pub local_or_anonymous: bool,
-    /// A non-static member input whose `this$k` field satisfies every
-    /// ADR 0011 §6 condition, so `nest` folds it into `OuterThis`.
+    /// A non-static member input whose enclosing instance is recoverable: the
+    /// `this$k` field satisfies every ADR 0011 §6 condition, or javac elided
+    /// the field and every constructor only forwards the instance to
+    /// `super(...)`/`this(...)`. `nest` folds the reads into `OuterThis` and
+    /// `emit` elides the leading parameter either way.
     pub restored: bool,
     /// The input is a non-static member class but `this$k` could not be
     /// recovered; the field and constructor parameter stay (`SugarDiverged`).
     pub restore_rejected: bool,
-    /// The input's superclass is a non-static member class, so the only legal
-    /// constructor head is `expr.super(...)`, which v0.1 cannot express.
-    pub parent_is_member_inner: bool,
     /// Every member/linked nesting entry from `InnerClasses`, for classifying
     /// referenced types (`new` targets, sibling stubs, local classes).
     pub members: Vec<NestLevel>,
@@ -82,9 +82,18 @@ impl NestPlan {
 
     /// A member class with an enclosing instance (not `static`, has `outer`).
     pub(crate) fn is_non_static_member(&self, class: &ClassRef) -> bool {
+        self.member_outer(class).is_some()
+    }
+
+    /// The class whose instance `class` takes as its first constructor
+    /// argument: set exactly for a non-static member class. `nest` uses it to
+    /// decide whether a `super(...)` head's first argument is implicit or
+    /// needs the qualified `expr.super(...)` form (ADR 0012 §7).
+    pub(crate) fn member_outer(&self, class: &ClassRef) -> Option<&ClassRef> {
         self.members
             .iter()
-            .any(|level| &level.class == class && level.outer.is_some() && !level.is_static())
+            .find(|level| &level.class == class && level.outer.is_some() && !level.is_static())
+            .and_then(|level| level.outer.as_ref())
     }
 }
 
@@ -148,11 +157,6 @@ pub(crate) fn nest_plan(class: &ClassFile) -> NestPlan {
         plan.local_or_anonymous = true;
     }
 
-    plan.parent_is_member_inner = class.super_class.as_ref().is_some_and(|super_| {
-        plan.members
-            .iter()
-            .any(|level| &level.class == super_ && level.outer.is_some() && !level.is_static())
-    });
     plan
 }
 
@@ -166,6 +170,11 @@ fn wants_restore(plan: &NestPlan) -> bool {
 /// ADR 0011 §6: the `this$<depth-1>` field must carry the immediate host's
 /// type and be `final` + `synthetic`; every other condition is metadata the
 /// input classfile owns, so no sibling classfile is read.
+///
+/// javac elides the field entirely when the class only forwards its enclosing
+/// instance to `super(...)`/`this(...)` (`final class Sub extends Base`, both
+/// member classes of one outer). Nothing is stored then, so the parameter is
+/// purely passing through and the source form elides it the same way.
 fn can_restore(class: &ClassFile, plan: &NestPlan) -> bool {
     if !wants_restore(plan) {
         return false;
@@ -177,12 +186,39 @@ fn can_restore(class: &ClassFile, plan: &NestPlan) -> bool {
         return false;
     };
     let name = format!("this${level}");
+    if !class
+        .fields
+        .iter()
+        .any(|field| field.name.starts_with("this$"))
+    {
+        return forwards_only(class, host);
+    }
     class.fields.iter().any(|field| {
         *field.name == name
             && field.desc == crate::model::TypeRef::Class(host.class.clone())
             && field.flags.contains(AccessFlags::FINAL)
             && field.flags.contains(AccessFlags::SYNTHETIC)
     })
+}
+
+/// No enclosing-instance field at all: every constructor still takes the
+/// immediate host's instance as its first descriptor parameter (the same
+/// assumption the `new` call sites already make), and the class keeps nothing
+/// of it. A classfile with no such constructor keeps its parameter.
+fn forwards_only(class: &ClassFile, host: &NestLevel) -> bool {
+    let host = crate::model::TypeRef::Class(host.class.clone());
+    let mut any = false;
+    for method in class
+        .methods
+        .iter()
+        .filter(|method| &*method.name == "<init>")
+    {
+        any = true;
+        if method.desc.params.first() != Some(&host) {
+            return false;
+        }
+    }
+    any
 }
 
 /// Walk outward from `outer`, returning the chain outermost-first.
@@ -224,7 +260,7 @@ fn levels_for(class: &ClassFile, outer: &ClassRef) -> Vec<NestLevel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EnclosingMethod, FieldInfo, InnerClassEntry};
+    use crate::model::{EnclosingMethod, FieldInfo, InnerClassEntry, MethodDescriptor, MethodInfo};
     use std::sync::Arc;
 
     fn class(inner_classes: Vec<InnerClassEntry>, fields: Vec<Arc<FieldInfo>>) -> ClassFile {
@@ -283,6 +319,52 @@ mod tests {
         assert!(!plan.restored);
         assert!(plan.restore_rejected);
         assert_eq!(plan.outer_level(), None);
+    }
+
+    #[test]
+    fn a_missing_this_field_restores_a_forwarding_member_class() {
+        // `final class Sub extends Base` where the class never keeps its
+        // enclosing instance: javac emits no `this$0` field at all, but every
+        // constructor still takes `O` first.
+        let mut class = class(vec![self_entry(AccessFlags::empty())], Vec::new());
+        class.methods = vec![
+            Arc::new(MethodInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("<init>"),
+                desc: MethodDescriptor::parse("(Ldemo/O;I)V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            Arc::new(MethodInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("<init>"),
+                desc: MethodDescriptor::parse("(Ldemo/O;)V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+        ];
+        let plan = nest_plan(&class);
+        assert!(plan.restored);
+        assert!(!plan.restore_rejected);
+        assert_eq!(plan.outer_level(), Some(0));
+    }
+
+    #[test]
+    fn a_constructor_without_the_enclosing_instance_keeps_the_rejection() {
+        let mut class = class(vec![self_entry(AccessFlags::empty())], Vec::new());
+        class.methods = vec![Arc::new(MethodInfo {
+            flags: AccessFlags::empty(),
+            name: Arc::from("<init>"),
+            desc: MethodDescriptor::parse("(I)V").expect("descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: None,
+        })];
+        let plan = nest_plan(&class);
+        assert!(!plan.restored);
+        assert!(plan.restore_rejected);
     }
 
     #[test]
@@ -348,6 +430,14 @@ mod tests {
             flags: AccessFlags::empty(),
         });
         let plan = nest_plan(&class);
-        assert!(plan.parent_is_member_inner);
+        assert!(plan.is_non_static_member(&ClassRef::new("demo/P$Base")));
+        assert_eq!(
+            plan.member_outer(&ClassRef::new("demo/P$Base"))
+                .map(ClassRef::as_str),
+            Some("demo/P")
+        );
+        // The input's own enclosing instance is `demo/O`, so the target's
+        // required `demo/P` cannot be supplied implicitly.
+        assert_eq!(plan.chain[0].class.as_str(), "demo/O");
     }
 }

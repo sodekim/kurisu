@@ -1,0 +1,59 @@
+body longRow (long, long) -> void access=static
+  seq
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    decl x4.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(long) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=25
+        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=21
+          invoke virtual java.lang.StringBuilder.append(long) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=16
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=12
+              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=7
+                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=3
+              const "B|long "  ty=java.lang.String  bci=10
+            local x0.0  ty=long  bci=15
+          const " "  ty=java.lang.String  bci=19
+        local x2.0  ty=long  bci=24
+    decl x5.0 : boolean
+      invoke static demo.CompareWide.longLt(long, long) -> boolean  ty=boolean  bci=30
+        local x0.0  ty=long  bci=28
+        local x2.0  ty=long  bci=29
+    decl x6.0 : boolean
+      invoke static demo.CompareWide.longLe(long, long) -> boolean  ty=boolean  bci=35
+        local x0.0  ty=long  bci=33
+        local x2.0  ty=long  bci=34
+    decl x7.0 : boolean
+      invoke static demo.CompareWide.longGt(long, long) -> boolean  ty=boolean  bci=40
+        local x0.0  ty=long  bci=38
+        local x2.0  ty=long  bci=39
+    decl x8.0 : boolean
+      invoke static demo.CompareWide.longGe(long, long) -> boolean  ty=boolean  bci=45
+        local x0.0  ty=long  bci=43
+        local x2.0  ty=long  bci=44
+    decl x9.0 : boolean
+      invoke static demo.CompareWide.longEq(long, long) -> boolean  ty=boolean  bci=50
+        local x0.0  ty=long  bci=48
+        local x2.0  ty=long  bci=49
+    decl x10.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=66
+        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=61
+          local x4.0  ty=java.lang.StringBuilder  bci=25
+          invoke static demo.CompareWide.bits(boolean, boolean, boolean, boolean, boolean, boolean) -> java.lang.String  ty=java.lang.String  bci=58
+            local x5.0  ty=boolean  bci=30
+            local x6.0  ty=boolean  bci=35
+            local x7.0  ty=boolean  bci=40
+            local x8.0  ty=boolean  bci=45
+            local x9.0  ty=boolean  bci=50
+            invoke static demo.CompareWide.longNe(long, long) -> boolean  ty=boolean  bci=55
+              local x0.0  ty=long  bci=53
+              local x2.0  ty=long  bci=54
+        const " pick="  ty=java.lang.String  bci=64
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=80
+        local x3.0  ty=java.io.PrintStream  bci=0
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=77
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=74
+            local x10.0  ty=java.lang.StringBuilder  bci=66
+            invoke static demo.CompareWide.pick(long, long) -> int  ty=int  bci=71
+              local x0.0  ty=long  bci=69
+              local x2.0  ty=long  bci=70
+    return

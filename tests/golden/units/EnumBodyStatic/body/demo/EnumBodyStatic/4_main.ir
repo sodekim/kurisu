@@ -1,0 +1,37 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=16
+        local x1.0  ty=java.io.PrintStream  bci=0
+        cast java.lang.String  ty=java.lang.String  bci=13
+          invoke interface java.util.Map.get(java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=8
+            fieldget static demo.EnumBodyStatic.LABELS : java.util.Map  ty=java.util.Map  bci=3
+            const "ALPHA"  ty=java.lang.String  bci=6
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=19
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=35
+        local x2.0  ty=java.io.PrintStream  bci=19
+        cast java.lang.String  ty=java.lang.String  bci=32
+          invoke interface java.util.Map.get(java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=27
+            fieldget static demo.EnumBodyStatic.LABELS : java.util.Map  ty=java.util.Map  bci=22
+            const "BETA"  ty=java.lang.String  bci=25
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=38
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=54
+        local x3.0  ty=java.io.PrintStream  bci=38
+        cast java.lang.String  ty=java.lang.String  bci=51
+          invoke interface java.util.Map.get(java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=46
+            fieldget static demo.EnumBodyStatic.LABELS : java.util.Map  ty=java.util.Map  bci=41
+            const "PLAIN"  ty=java.lang.String  bci=44
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=57
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=66
+        local x4.0  ty=java.io.PrintStream  bci=57
+        invoke virtual demo.EnumBodyStatic.label() -> java.lang.String  ty=java.lang.String  bci=63
+          fieldget static demo.EnumBodyStatic.PLAIN : demo.EnumBodyStatic  ty=demo.EnumBodyStatic  bci=60
+    return

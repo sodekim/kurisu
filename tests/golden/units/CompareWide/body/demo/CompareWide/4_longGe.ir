@@ -1,0 +1,6 @@
+body longGe (long, long) -> boolean access=static
+  seq
+    return
+      binop ge  ty=boolean  bci=3
+        local x0.0  ty=long  bci=0
+        local x2.0  ty=long  bci=1

@@ -1,0 +1,4 @@
+body <init> (demo.EnumSwitchCross) -> void access=-
+  seq
+    ctor-call super
+    return

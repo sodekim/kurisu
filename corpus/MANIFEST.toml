@@ -1,4 +1,4 @@
-# T2 corpus manifest (spec §9.4, appendix B.2).
+# T2 corpus manifest (spec §9.4, appendix B.2; ADR 0026 §1–§2).
 #
 # Provenance note (#39): spec §9.4 names `cfr_tests`/`src_8` for the
 # 3,244-class segment. The actual cfr_tests repository tree has 297 `.java`
@@ -9,17 +9,25 @@
 # exactly (403 + 2018 + 784 + 39 = 3,244). T2 follows the verified research
 # composition and records this spec errata in `docs/release/v0.1-acceptance.md`.
 #
-# `tree_sha256` hashes every `.class` file in the extracted `subdir` in
-# sorted relative-path order as:
-#   sha256( relpath_utf8 || 0x00 || len_u64_be || file_bytes ... )
+# `schema = 2` (ADR 0026 §1): one corpus entry is one self-contained input
+# unit, never a mixture of variants. `kind = "file"` runs the `source` jar as
+# the unit; `kind = "generated"` runs the `subdir` directory as the unit. For
+# `file` entries `subdir` is only the local extraction location and is not
+# read by the harness.
+#
+# Integrity is recomputed from the unit itself (ADR 0026 §2): `file_count` is
+# the number of `.class` entries of the unit (`META-INF/versions/**` is left
+# out entirely, ADR 0014 §3) and `tree_sha256` hashes those entries in sorted
+# entry-name order as:
+#   sha256( name_utf8 || 0x00 || len_u64_be || file_bytes ... )
 # `sha256` is the source archive checksum; `source` is the local-only path
 # under `corpus/`.  Class files and archives are gitignored; this manifest and
 # `baseline.toml` are tracked.
 #
-# All entries are local-only. T2 fails when a directory, a file count, a
-# class magic, a tree checksum or a source archive checksum does not match.
+# All entries are local-only. T2 fails when a unit, a file count, a tree
+# checksum or a source archive checksum does not match. It never skips.
 
-schema = 1
+schema = 2
 
 [[corpus]]
 id = "jdk8_rt"
@@ -34,7 +42,7 @@ file_count = 19502
 source = "downloads/rt.jar"
 sha256 = "1166665601d9b1587682e2540cff6a31b0c7028211d2e07adb9ad30e1699eca3"
 tree_sha256 = "0bec98d8399cddd61313c5a94fa578ab2d8c6b77063244cb2d2eb2e8260c19e2"
-note = "Extracted from $JAVA8_HOME/jre/lib/rt.jar. 19,489 classes are major 52; the 13 java.rmi/org.omg RMI stub/tie classes are major 45 and are out_of_scope InvalidClassfile rejections for v0.1."
+note = "Copied from $JAVA8_HOME/jre/lib/rt.jar. 19,489 classes are major 52; the 13 java.rmi/org.omg RMI stub/tie classes are major 45 and are out_of_scope UnsupportedVersion candidates (spec §12). 23 package-info entries are skipped by name."
 
 [[corpus]]
 id = "commons_lang3"
@@ -49,7 +57,7 @@ file_count = 403
 source = "downloads/commons-lang3-3.14.0.jar"
 sha256 = "7b96bf3ee68949abb5bc465559ac270e0551596fa34523fddf890ec418dde13c"
 tree_sha256 = "cb1c3d85d5871602057e1338292f49962b093b51958a4ed956c161ac931a3d8c"
-note = "Excludes META-INF/versions/9/module-info.class (Java 9 MR metadata). All 403 classes are major 52."
+note = "Excludes META-INF/versions/9/module-info.class (Java 9 multi-release metadata, one UnsupportedMultiRelease warn). All 403 classes are major 52; 18 package-info entries are skipped by name."
 
 [[corpus]]
 id = "guava"
@@ -64,7 +72,7 @@ file_count = 2018
 source = "downloads/guava-33.0.0-jre.jar"
 sha256 = "f4d85c3e4d411694337cb873abea09b242b664bb013320be6105327c45991537"
 tree_sha256 = "c0983f6894e78abcd5dc00bc0e0c1141caf17e81150b0422509bb6c384e9e552"
-note = "All 2,018 classes are major 52."
+note = "All 2,018 classes are major 52; 15 package-info entries are skipped by name."
 
 [[corpus]]
 id = "jackson_databind"
@@ -79,7 +87,7 @@ file_count = 784
 source = "downloads/jackson-databind-2.17.0.jar"
 sha256 = "d0ed5b54cb1b0bbb0828e24ce752a43a006dc188b34e3a4ae3238acc7b637418"
 tree_sha256 = "11c2fcb5abaedcf011ee47beac8b15ff52472275051e516b9c66c399f10f5732"
-note = "Excludes META-INF/versions/9/module-info.class (Java 9 MR metadata). All 784 classes are major 52."
+note = "Excludes META-INF/versions/9/module-info.class (one UnsupportedMultiRelease warn). All 784 classes are major 52; 20 package-info entries are skipped by name. Its jackson-core/annotations dependencies are absent by design: -cp is always empty and the pool's Missing negative cache covers them."
 
 [[corpus]]
 id = "asm"
@@ -94,19 +102,79 @@ file_count = 39
 source = "downloads/asm-9.6.jar"
 sha256 = "3c6fac2424db3d4a853b669f4e3d1d9c3c552235e19a319673f887083c2303a1"
 tree_sha256 = "fbf9a082a7b1261f2291cbb835a8c75000cc5cf4c8dc06c9350b623488db5a80"
-note = "The published jar targets Java 5: 38 classes are major 49 and module-info.class is major 53. v0.1 accepts major 52 only; T2 records these 39 as out_of_scope InvalidClassfile rejections, not unexpected failures."
+note = "The published jar targets Java 5: 38 classes are major 49 and the top-level module-info.class is major 53. The module-info entry is skipped by name (one UnsupportedEntry warn); the 38 major-49 candidates are out_of_scope UnsupportedVersion, so in_scope is 0."
 
 [[corpus]]
-id = "edge_javac"
+id = "edge_javac8"
 kind = "generated"
 url = "corpus/edge/generate.py"
 rev = "edge-39-1"
-subdir = "edge/classes"
+subdir = "edge/classes/javac8"
 license = "NOASSERTION"
 attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
 local_only = true
-file_count = 91
+file_count = 26
 source = ""
 sha256 = ""
-tree_sha256 = "5caedf5ba38d494bd9b4354d52c39b773d20ba35150478860d584d6a255e50d4"
-note = "Recreation, not the research note's uncommitted byte-identical 91: javac8 26 (JDK 8 -g), javac25 26 (JDK 25 --release 8 -g), javac8-nodebug 26 (-g:none), javac8-extra 5 (-parameters, goto_w, unpaired surrogate, annotation defaults, bridge), javac7 8 (-source 7 -target 7, major 51). All 83 extra/javac8/javac25/nodebug classes are major 52; the 8 javac7 classes are out_of_scope."
+tree_sha256 = "c65f6ee00e6649406b300423c1f7f737dfd45a984f04c2f9f3aabd1001b587cc"
+note = "JDK 8 `javac -g` over corpus/edge/src/main plus src/generated/Wide.java. Rebuild every edge variant with `python corpus/edge/generate.py`. All 26 classes are major 52."
+
+[[corpus]]
+id = "edge_javac25"
+kind = "generated"
+url = "corpus/edge/generate.py"
+rev = "edge-39-1"
+subdir = "edge/classes/javac25"
+license = "NOASSERTION"
+attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
+local_only = true
+file_count = 26
+source = ""
+sha256 = ""
+tree_sha256 = "58651033de3ff2c54eead1a7ffbaa713709a55fba63350ff8a9bc4e99319fdc2"
+note = "JDK 25 `javac --release 8 -g` over the same sources (soft axis: post-8 lowering forms). Rebuild with `python corpus/edge/generate.py`. All 26 classes are major 52."
+
+[[corpus]]
+id = "edge_javac8_nodebug"
+kind = "generated"
+url = "corpus/edge/generate.py"
+rev = "edge-39-1"
+subdir = "edge/classes/javac8-nodebug"
+license = "NOASSERTION"
+attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
+local_only = true
+file_count = 26
+source = ""
+sha256 = ""
+tree_sha256 = "4ccc1cf5cb9e9fcdb341efb1ad2911eee8f20e8c7be72a8af28f909faada4a8e"
+note = "JDK 8 `javac -g:none`: no LVT/LVTT/LineNumberTable, so the frameless evidence path is exercised. Rebuild with `python corpus/edge/generate.py`. All 26 classes are major 52."
+
+[[corpus]]
+id = "edge_javac8_extra"
+kind = "generated"
+url = "corpus/edge/generate.py"
+rev = "edge-39-1"
+subdir = "edge/classes/javac8-extra"
+license = "NOASSERTION"
+attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
+local_only = true
+file_count = 5
+source = ""
+sha256 = ""
+tree_sha256 = "d5c43fb7c8fcdfc5bf8268319b17c2b1b9fce413e2ecfc6cb2cced4b753f9f23"
+note = "JDK 8 `javac -g -parameters` over src/extra plus src/generated/ExtraGotoW.java: -parameters, goto_w, unpaired surrogate, annotation defaults, bridge method. Rebuild with `python corpus/edge/generate.py`. All 5 classes are major 52."
+
+[[corpus]]
+id = "edge_javac7"
+kind = "generated"
+url = "corpus/edge/generate.py"
+rev = "edge-39-1"
+subdir = "edge/classes/javac7"
+license = "NOASSERTION"
+attribution = "kurisu edge fixtures recreated for #39 from the research note's variant families; sources and generator are tracked under corpus/edge, class files are local-only."
+local_only = true
+file_count = 8
+source = ""
+sha256 = ""
+tree_sha256 = "f663a95b541275204f5030a859ab3175b1fc5e4c9c388db918b4c4de1dfc920e"
+note = "JDK 8 `javac -source 7 -target 7 -g` over 7 main sources plus Wide.java (major 51). Rebuild with `python corpus/edge/generate.py`. All 8 classes are major 51 and out_of_scope, so in_scope is 0; the variant stays its own unit so the major-51 copies never shadow the major-52 ones (ADR 0026 §1)."

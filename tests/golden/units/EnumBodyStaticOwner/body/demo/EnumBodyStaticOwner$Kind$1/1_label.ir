@@ -1,0 +1,7 @@
+body label () -> java.lang.String access=-
+  seq
+    return
+      binop add  ty=java.lang.String  bci=10
+        invoke virtual demo.EnumBodyStaticOwner.Kind.name() -> java.lang.String  ty=java.lang.String  bci=10
+          fieldget static demo.EnumBodyStaticOwner.Kind.1.Y : demo.EnumBodyStaticOwner.Kind  ty=demo.EnumBodyStaticOwner.Kind  bci=7
+        invoke static demo.EnumBodyStaticOwner.Kind.1.suffix() -> java.lang.String  ty=java.lang.String  bci=16

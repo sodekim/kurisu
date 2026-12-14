@@ -269,6 +269,7 @@ fn add_class_names(class: &ClassRef, names: &mut BTreeSet<String>) {
 
 fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>, nested: &mut BTreeSet<String>) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 walk_stmt(stmt, names, nested);
@@ -405,6 +406,7 @@ fn walk_lvalue(target: &LValue, names: &mut BTreeSet<String>, nested: &mut BTree
 
 fn walk_expr(expr: &Expr, names: &mut BTreeSet<String>, nested: &mut BTreeSet<String>) {
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::OuterThis { .. } => {}
         ExprKind::FieldGet {
             target,

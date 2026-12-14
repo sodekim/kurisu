@@ -1,0 +1,7 @@
+body seed () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=5
+        invoke special demo.AnonLocalBase.1Base.seed() -> int  ty=int  bci=1
+          local x0.0  ty=demo.AnonLocalBase.1  bci=0
+        const 1  ty=int  bci=4

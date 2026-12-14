@@ -1,0 +1,7 @@
+body value () -> int access=-
+  seq
+    return
+      binop mul  ty=int  bci=5
+        fieldget virtual demo.InsertionSlots.1Tally.val$k : int  ty=int  bci=1
+          local x0.0  ty=demo.InsertionSlots.1Tally  bci=0
+        const 2  ty=int  bci=4

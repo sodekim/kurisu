@@ -1,0 +1,8 @@
+body pickBase (boolean, demo.Base, demo.Derived) -> demo.Base access=public static
+  seq
+    return
+      ternary  ty=demo.Base  bci=1
+        unop not  ty=boolean  bci=1
+          local x0.0  ty=boolean  bci=0
+        local x2.0  ty=demo.Derived  bci=8
+        local x1.0  ty=demo.Base  bci=4

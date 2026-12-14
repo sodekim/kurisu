@@ -1,0 +1,19 @@
+body <init> (java.lang.String, int) -> void access=-
+  seq
+    ctor-call super
+      local x1.0  ty=java.lang.String  bci=1
+      local x2.0  ty=int  bci=2
+    assign field virtual demo.EnumBody.2.extra : int
+      local x0.0  ty=demo.EnumBody.2  bci=7
+      const 4  ty=int  bci=8
+    assign field virtual demo.EnumBody.2.label : java.lang.String
+      local x0.0  ty=demo.EnumBody.2  bci=12
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=32
+        invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=29
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=22
+            invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=17
+              new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=13
+            const "g"  ty=java.lang.String  bci=20
+          fieldget virtual demo.EnumBody.2.extra : int  ty=int  bci=26
+            local x0.0  ty=demo.EnumBody.2  bci=25
+    return

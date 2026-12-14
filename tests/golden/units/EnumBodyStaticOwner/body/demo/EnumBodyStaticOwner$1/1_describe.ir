@@ -1,0 +1,12 @@
+body describe () -> java.lang.String access=-
+  seq
+    return
+      binop add  ty=java.lang.String  bci=10
+        binop add  ty=java.lang.String  bci=10
+          binop add  ty=java.lang.String  bci=10
+            invoke virtual demo.EnumBodyStaticOwner.name() -> java.lang.String  ty=java.lang.String  bci=10
+              fieldget static demo.EnumBodyStaticOwner.1.B : demo.EnumBodyStaticOwner  ty=demo.EnumBodyStaticOwner  bci=7
+            invoke static demo.EnumBodyStaticOwner.1.helper() -> java.lang.String  ty=java.lang.String  bci=16
+          invoke virtual demo.EnumBodyStaticOwner.Kind.label() -> java.lang.String  ty=java.lang.String  bci=25
+            fieldget static demo.EnumBodyStaticOwner.Kind.X : demo.EnumBodyStaticOwner.Kind  ty=demo.EnumBodyStaticOwner.Kind  bci=22
+        invoke static demo.EnumBodyStaticOwner.1.count() -> int  ty=int  bci=31

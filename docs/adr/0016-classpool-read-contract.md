@@ -99,13 +99,21 @@ enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 
 ### 6 继承遍历：显式 walker、节点上限与防环
 
-- `HierarchyWalker::new(pool, budget, root)` 逐步给出 `super`/`interfaces` 节点；每次推进做：
-  1. 查 `super_class`/`interfaces`（直查）；
-  2. visited set 命中 → `HierarchyCycle`，停止；
+- `HierarchyWalker::new(ctx, max_nodes)` 逐步给出 `super`/`interfaces` 节点；每次推进做：
+  1. 经 `Ctx` 查 `super_class`/`interfaces`（§5 的唯一面，不直接读 `ClassPool`；查询照常消耗输出单元的池预算）；
+  2. 命中**当前遍历路径**上的节点 → `HierarchyCycle`，停止；
   3. 已访问节点数达到 `max_hierarchy_nodes = 256` → `HierarchyTruncated`，停止；
   4. 缺失/失败 → 该分支按未知处理，不诊断（元数据静默规则）。
+- **环 ≠ revisit（M3 口径）**：只有当前路径上的命中才是环。同一祖先从另一条路径再次到达是 diamond 的 revisit，`B extends X, I` 且 `X implements I` 就是合法 Java：只跳过该节点，不报 `HierarchyCycle`，也不把祖先集合标成 `complete=false`。把 visited set 当全局环检测会把每一个 diamond 都误报成环，继而在 `No`/`Unknown` 上多插 `cast`。
 - 超限/环只降级为「剩余祖先未知」，**不升级为方法占位或类失败**；下游（#50）用未知走保守输出，若最终导致 `EmitFailed`，由它自己的码负责。
-- `HierarchyWalker` 在 `classpool` 内；passes 不得自己写 `while let Some(super)` 循环。
+- `HierarchyWalker` 在 `classpool` 内；passes 不得自己写 `while let Some(super)` 循环。`java/lang/Object` 是已知终点，不查它自己的父类；非 Object 节点缺少 `super` 元数据时该分支未知、祖先集合 `complete=false`，静默（§8）。
+
+### 6.1 实现勘误：diamond 不是环，walker 经 `Ctx` 直查
+
+M3 落地 [ADR 0023](./0023-inheritance-type-boundary.md) §3 时确认两处实现口径：
+
+- **查询面**：`HierarchyWalker` 的 `super_class`/`interfaces` 经 `Ctx` 直查（§5 的唯一面），不直接读 `ClassPool`。节点计数、`max_hierarchy_nodes`、环与截断诊断仍归 walker；经 `Ctx` 的查询照常消耗该输出单元的池预算。
+- **环 ≠ revisit**：只有**当前遍历路径**上的命中才是 `HierarchyCycle`。同一祖先从另一条路径再次到达是 diamond 的 revisit，只跳过：不报 `HierarchyCycle`，也不把祖先集合标成 `complete=false`。`java/lang/Object` 是已知终点，不查它自己的父类；非 Object 节点缺少 `super` 元数据时该分支未知，祖先集合 `complete=false` 且静默（§8）。
 
 ### 7 预算表
 

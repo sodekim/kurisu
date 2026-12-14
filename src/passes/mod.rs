@@ -1,9 +1,11 @@
 //! IR-B pass registry. `PassId::ALL` is the single source of truth for the
 //! pipeline, CLI `--dump-after` validation and `PassReport`.
 
+mod accessors;
 mod array_init;
 mod coalesce;
 mod compound_assign;
+mod enum_switch;
 mod finally;
 mod loop_form;
 mod names;
@@ -16,11 +18,13 @@ mod try_resources;
 
 use crate::diag::{DiagError, PassReport};
 use crate::ir::Body;
-use crate::model::Ctx;
+use crate::model::{Ctx, SyntheticPlan, UnitPlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PassId {
     Coalesce,
+    Accessors,
+    EnumSwitch,
     TryResources,
     Finally,
     Synchronized,
@@ -35,8 +39,10 @@ pub enum PassId {
 }
 
 impl PassId {
-    pub const ALL: [PassId; 12] = [
+    pub const ALL: [PassId; 14] = [
         PassId::Coalesce,
+        PassId::Accessors,
+        PassId::EnumSwitch,
         PassId::TryResources,
         PassId::Finally,
         PassId::Synchronized,
@@ -53,6 +59,8 @@ impl PassId {
     pub fn name(self) -> &'static str {
         match self {
             PassId::Coalesce => "coalesce",
+            PassId::Accessors => "accessors",
+            PassId::EnumSwitch => "enum_switch",
             PassId::TryResources => "try_resources",
             PassId::Finally => "finally",
             PassId::Synchronized => "synchronized",
@@ -79,11 +87,18 @@ pub(crate) fn name_stub(body: &mut Body, ctx: &dyn Ctx) {
     names::run(body, ctx);
 }
 
+/// Run `PassId::ALL` over one body.
+///
+/// A pass can refuse the method: `Err` stops the pipeline there and the driver
+/// writes a placeholder (spec §5.9, ADR 0022 §11). `after` snapshots the body
+/// for `--dump-after` and is never set for the unit-level passes.
 pub(crate) fn pipeline(
     body: &mut Body,
     ctx: &dyn Ctx,
     after: Option<PassId>,
-) -> (PassReport, Vec<DiagError>, Option<Body>) {
+    unit: &UnitPlan,
+    synth: &mut SyntheticPlan,
+) -> Result<(PassReport, Vec<DiagError>, Option<Body>), DiagError> {
     let mut report = PassReport::default();
     let mut diags = Vec::new();
     let mut snapshot = None;
@@ -94,6 +109,8 @@ pub(crate) fn pipeline(
                 diags.extend(pass_diags);
                 stats
             }
+            PassId::Accessors => accessors::run(body, ctx, unit, synth, &mut diags)?,
+            PassId::EnumSwitch => enum_switch::run(body, ctx, unit, synth, &mut diags)?,
             PassId::TryResources => try_resources::run(body),
             PassId::Finally => finally::run(body),
             PassId::Names => names::run(body, ctx),
@@ -111,5 +128,5 @@ pub(crate) fn pipeline(
             snapshot = Some(body.clone());
         }
     }
-    (report, diags, snapshot)
+    Ok((report, diags, snapshot))
 }

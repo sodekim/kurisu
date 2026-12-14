@@ -1,0 +1,17 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=9
+        local x1.0  ty=java.io.PrintStream  bci=0
+        invoke virtual demo.EnumBodyNested.describe() -> java.lang.String  ty=java.lang.String  bci=6
+          fieldget static demo.EnumBodyNested.LOCAL : demo.EnumBodyNested  ty=demo.EnumBodyNested  bci=3
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=21
+        local x2.0  ty=java.io.PrintStream  bci=12
+        invoke virtual demo.EnumBodyNested.describe() -> java.lang.String  ty=java.lang.String  bci=18
+          fieldget static demo.EnumBodyNested.PLAIN : demo.EnumBodyNested  ty=demo.EnumBodyNested  bci=15
+    return

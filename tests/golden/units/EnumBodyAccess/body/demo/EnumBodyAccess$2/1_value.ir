@@ -1,0 +1,4 @@
+body value () -> int access=-
+  seq
+    return
+      const 42  ty=int  bci=0

@@ -1,0 +1,7 @@
+body value () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=7
+        fieldget virtual demo.FoldMember.Inner.1Local.val$x : int  ty=int  bci=1
+          local x0.0  ty=demo.FoldMember.Inner.1Local  bci=0
+        fieldget static demo.FoldMember.total : int  ty=int  bci=4

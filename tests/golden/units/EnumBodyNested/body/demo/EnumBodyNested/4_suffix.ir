@@ -1,0 +1,4 @@
+body suffix () -> java.lang.String access=-
+  seq
+    return
+      const "done"  ty=java.lang.String  bci=0

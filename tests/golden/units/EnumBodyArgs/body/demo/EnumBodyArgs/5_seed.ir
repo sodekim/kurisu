@@ -1,0 +1,4 @@
+body seed () -> int access=static
+  seq
+    return
+      const 7  ty=int  bci=0

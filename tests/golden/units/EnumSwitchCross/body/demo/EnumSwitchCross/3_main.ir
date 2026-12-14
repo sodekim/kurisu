@@ -1,0 +1,54 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.EnumSwitchCross
+      invoke special demo.EnumSwitchCross.<init>() -> void  ty=demo.EnumSwitchCross  bci=4
+        new demo.EnumSwitchCross  ty=demo.EnumSwitchCross  bci=0
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    decl x3.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=20
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=15
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=11
+        const "X"  ty=java.lang.String  bci=18
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=36
+        local x2.0  ty=java.io.PrintStream  bci=8
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=33
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=30
+            local x3.0  ty=java.lang.StringBuilder  bci=20
+            invoke virtual demo.EnumSwitchCross.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=27
+              local x1.0  ty=demo.EnumSwitchCross  bci=23
+              fieldget static demo.Color.GREEN : demo.Color  ty=demo.Color  bci=24
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=39
+    decl x5.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=51
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=46
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=42
+        const "Y"  ty=java.lang.String  bci=49
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=67
+        local x4.0  ty=java.io.PrintStream  bci=39
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=64
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=61
+            local x5.0  ty=java.lang.StringBuilder  bci=51
+            invoke virtual demo.EnumSwitchCross.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=58
+              local x1.0  ty=demo.EnumSwitchCross  bci=54
+              fieldget static demo.Color.BLUE : demo.Color  ty=demo.Color  bci=55
+    decl x6.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=70
+    decl x7.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=82
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=77
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=73
+        const "Z"  ty=java.lang.String  bci=80
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=98
+        local x6.0  ty=java.io.PrintStream  bci=70
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=95
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=92
+            local x7.0  ty=java.lang.StringBuilder  bci=82
+            invoke virtual demo.EnumSwitchCross.run(demo.Color) -> java.lang.String  ty=java.lang.String  bci=89
+              local x1.0  ty=demo.EnumSwitchCross  bci=85
+              fieldget static demo.Color.RED : demo.Color  ty=demo.Color  bci=86
+    return

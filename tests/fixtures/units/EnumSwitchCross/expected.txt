@@ -1,0 +1,3 @@
+B|green2
+B|blue0
+B|other1

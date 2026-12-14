@@ -368,6 +368,7 @@ fn visit_monitors(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
 
 fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match stmt {
+        Stmt::LocalClass(_) => {}
         Stmt::Seq(stmts) => {
             for stmt in stmts {
                 visit_reads(stmt, visit);
@@ -483,6 +484,7 @@ fn visit_lvalue_reads(target: &LValue, visit: &mut impl FnMut(&Expr)) {
 fn visit_expr_reads(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(expr);
     match &expr.kind {
+        ExprKind::NewAnon { .. } | ExprKind::Capture { .. } => {}
         ExprKind::FieldGet { target, .. } => {
             if let Some(target) = target {
                 visit_expr_reads(target, visit);

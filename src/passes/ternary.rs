@@ -7,6 +7,7 @@
 
 use crate::diag::PassStats;
 use crate::ir::body::{Body, Expr, ExprKind, LValue, Stmt};
+use crate::ir::table::{TypeTable, TypeVarId, VarTable};
 use crate::ir::value::LocalId;
 use crate::model::{Constant, Ctx, TypeRef};
 
@@ -14,24 +15,24 @@ use super::short_circuit::negate;
 
 pub(crate) fn run(body: &mut Body, _ctx: &dyn Ctx) -> PassStats {
     let mut stats = PassStats::default();
-    rewrite(&mut body.root, &mut stats);
+    rewrite(&mut body.root, &mut stats, &mut body.types, &body.vars);
     simplify_seq(&mut body.root);
     stats
 }
 
-fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
+fn rewrite(stmt: &mut Stmt, stats: &mut PassStats, types: &mut TypeTable, vars: &VarTable) {
     match stmt {
         Stmt::Seq(items) => {
             for item in items {
-                rewrite(item, stats);
+                rewrite(item, stats, types, vars);
             }
         }
         Stmt::If { cond, then_, else_ } => {
-            rewrite(then_, stats);
+            rewrite(then_, stats, types, vars);
             if let Some(else_) = else_ {
-                rewrite(else_, stats);
+                rewrite(else_, stats, types, vars);
             }
-            if let Some(assign) = fold_if(cond, then_, else_) {
+            if let Some(assign) = fold_if(cond, then_, else_, types, vars) {
                 *stmt = assign;
                 stats.rewritten = stats.rewritten.saturating_add(1);
                 stats.changed = true;
@@ -40,31 +41,37 @@ fn rewrite(stmt: &mut Stmt, stats: &mut PassStats) {
         Stmt::Switch { cases, default, .. } => {
             for case in cases {
                 for stmt in &mut case.body {
-                    rewrite(stmt, stats);
+                    rewrite(stmt, stats, types, vars);
                 }
             }
             if let Some(default) = default {
-                rewrite(default, stats);
+                rewrite(default, stats, types, vars);
             }
         }
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
         | Stmt::Labeled { body, .. }
-        | Stmt::Synchronized { body, .. } => rewrite(body, stats),
+        | Stmt::Synchronized { body, .. } => rewrite(body, stats, types, vars),
         Stmt::For {
             init, update, body, ..
         } => {
             for stmt in init.iter_mut().chain(update.iter_mut()) {
-                rewrite(stmt, stats);
+                rewrite(stmt, stats, types, vars);
             }
-            rewrite(body, stats);
+            rewrite(body, stats, types, vars);
         }
-        Stmt::ForEach { body, .. } => rewrite(body, stats),
+        Stmt::ForEach { body, .. } => rewrite(body, stats, types, vars),
         _ => {}
     }
 }
 
-fn fold_if(cond: &Expr, then_: &Stmt, else_: &Option<Box<Stmt>>) -> Option<Stmt> {
+fn fold_if(
+    cond: &Expr,
+    then_: &Stmt,
+    else_: &Option<Box<Stmt>>,
+    types: &mut TypeTable,
+    vars: &VarTable,
+) -> Option<Stmt> {
     let Some(else_) = else_ else {
         return None;
     };
@@ -73,21 +80,42 @@ fn fold_if(cond: &Expr, then_: &Stmt, else_: &Option<Box<Stmt>>) -> Option<Stmt>
     if then_local != else_local {
         return None;
     }
-    if let Some(folded) = boolean_shortcut(cond, &then_value, &else_value) {
+    if let Some(folded) = boolean_shortcut(cond, &then_value, &else_value, types) {
         return Some(Stmt::Assign {
             target: LValue::Local(then_local),
             op: None,
             value: folded,
         });
     }
+    let ty = ternary_type(types, vars, then_local);
     Some(Stmt::Assign {
         target: LValue::Local(then_local),
         op: None,
-        value: ternary(cond.clone(), then_value, else_value),
+        value: ternary(cond.clone(), then_value, else_value, ty),
     })
 }
 
-fn boolean_shortcut(cond: &Expr, then_value: &Expr, else_value: &Expr) -> Option<Expr> {
+/// The Ternary's own `TypeVar` (ADR 0023 §2). Its seed is the assigned
+/// local's solved type; `Unknown` becomes an unresolved variable so the merge
+/// evidence (not a fallback `int`) decides later.
+fn ternary_type(types: &mut TypeTable, vars: &VarTable, local: LocalId) -> TypeVarId {
+    let seed = vars
+        .get(local)
+        .and_then(|info| types.get(info.ty))
+        .and_then(|var| var.resolved.clone())
+        .filter(|ty| !ty.is_unknown());
+    match seed {
+        Some(seed) => types.add_resolved(seed),
+        None => types.add(TypeRef::Unknown, TypeRef::Unknown),
+    }
+}
+
+fn boolean_shortcut(
+    cond: &Expr,
+    then_value: &Expr,
+    else_value: &Expr,
+    types: &TypeTable,
+) -> Option<Expr> {
     let then_true = is_bool(then_value, true);
     let then_false = is_bool(then_value, false);
     let else_true = is_bool(else_value, true);
@@ -96,7 +124,7 @@ fn boolean_shortcut(cond: &Expr, then_value: &Expr, else_value: &Expr) -> Option
         return Some(cond.clone());
     }
     if then_false && else_true {
-        return Some(negate(cond.clone()));
+        return Some(negate(cond.clone(), types));
     }
     None
 }
@@ -105,8 +133,7 @@ fn is_bool(expr: &Expr, value: bool) -> bool {
     matches!(&expr.kind, ExprKind::Const(Constant::Boolean(actual)) if *actual == value)
 }
 
-fn ternary(cond: Expr, then_: Expr, else_: Expr) -> Expr {
-    let ty = then_.ty;
+fn ternary(cond: Expr, then_: Expr, else_: Expr, ty: TypeVarId) -> Expr {
     let bci = cond.bci.min(then_.bci).min(else_.bci);
     Expr::new(
         ExprKind::Ternary {
@@ -228,6 +255,7 @@ fn simplify_seq(stmt: &mut Stmt) {
 
 fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
     match stmt {
+        Stmt::LocalClass(_) => 0,
         Stmt::Seq(items) => items.iter().map(|item| local_uses(item, local)).sum(),
         Stmt::VarDecl { init, .. } => init.as_ref().map_or(0, |expr| expr_uses(expr, local)),
         Stmt::Assign { value, .. } => expr_uses(value, local),
@@ -306,6 +334,8 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
 fn expr_uses(expr: &Expr, local: LocalId) -> u32 {
     let own = u32::from(matches!(&expr.kind, ExprKind::Local(id) if *id == local));
     let children = match &expr.kind {
+        ExprKind::NewAnon { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
+        ExprKind::Capture { .. } => 0,
         ExprKind::FieldGet { target, .. } => {
             target.as_ref().map_or(0, |target| expr_uses(target, local))
         }
@@ -406,21 +436,42 @@ mod tests {
             Stmt::Return(Some(expr(target, int_ty, 9))),
         ]);
         let mut body = body(root, types);
+        body.vars.insert(crate::ir::table::VarInfo {
+            local: target,
+            name: Some(std::sync::Arc::from("t0")),
+            ty: int_ty,
+            decl_bci: Some(0),
+            range: None,
+            is_param: false,
+            is_this: false,
+            synthetic: true,
+        });
         let stats = run(&mut body, &ctx());
         assert!(stats.changed);
-        match &body.root {
+        let ternary_ty = match &body.root {
             Stmt::Seq(items) => {
                 assert_eq!(items.len(), 1);
-                assert!(matches!(
-                    items[0],
+                match &items[0] {
                     Stmt::Return(Some(Expr {
                         kind: ExprKind::Ternary { .. },
+                        ty,
                         ..
-                    }))
-                ));
+                    })) => *ty,
+                    other => panic!("unexpected root: {other:?}"),
+                }
             }
             other => panic!("unexpected root: {other:?}"),
-        }
+        };
+        assert_ne!(
+            ternary_ty, int_ty,
+            "the Ternary gets its own TypeVar, never the assigned local's"
+        );
+        assert_eq!(body.types.resolved(ternary_ty), TypeRef::int());
+        assert_eq!(
+            body.types.resolved(int_ty),
+            TypeRef::int(),
+            "the assigned local keeps its own type"
+        );
     }
 
     #[test]

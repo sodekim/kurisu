@@ -127,15 +127,19 @@ ArrayLoad {
 4. 每个常量的所属类 == `E`（`ordinal()` 的接收者类型）；
 5. 没有 key 0（javac 从 1 开始编号；0 会与「没有映射」混淆）。
 
-命中后：`SwitchCase.keys` 换成 `EnumConst(C)`，`selector` 换成 `V`，`default` 与 fallthrough 原样保留；同一组内的 key 顺序沿用原 `keys` 顺序（确定性），跨组顺序不变。多余的赋值（枚举常量比 switch 多）忽略。还原**不查询枚举类 `E` 的元数据**，只用 holder 的 `<clinit>`；`E` 只用于校验常量的所属类。`H` 就是当前类时（非 javac 的自类 map）直接读本类的 `<clinit>`，不查池。
+命中后：`SwitchCase.keys` 换成 `EnumConst(C)`，`selector` 换成 `V`，`default` 与 fallthrough 原样保留；同一组内的 key 顺序沿用原 `keys` 顺序（确定性），跨组顺序不变。多余的赋值（枚举常量比 switch 多）忽略。还原**不查询枚举类 `E` 的元数据来决定映射**，只用 holder 的 `<clinit>`；`E` 只用于校验常量的所属类。`H` 就是当前类时（非 javac 的自类 map）直接读本类的 `<clinit>`，不查池。
 
-pass 先扫一遍整棵 body，收集所有对 `$SwitchMap$...` 字段的 `FieldGet`；被还原消费的那些不再成立，**剩下任何一条未消费的引用都判该方法 `EnumSwitchUnresolved`**——包括把 map 当普通数组读、传给别的方法、或放在非 switch 位置。这样「没还原」永远不会滑成输出数组访问。
+> **实现勘误（v0.2 落地）**：条件 6「`E` 在输出里是 `enum` 形态」要求判定 `E` 打印成 `enum` 还是降级的 `final class`，所以 `enum_switch` 确实要查 `E` 的形态——本次写出的类看 `UnitPlan.simple_enums`，外部类看 `E` 自己的 `ACC_ENUM`。这次查询只回答「能不能打 `case CONST:`」，不参与映射、常量编号或字段顺序；后三件事仍然只来自 holder 的 `<clinit>`。`UnitPlan.simple_enums` 是元数据近似，最终形态由单元级校验在 `local_class` 之后按准备好的声明复核（见 §13 与 `src/emit/CONTRACT.md` §6）。
+
+pass 先扫一遍整棵 body，收集所有对 `$SwitchMap$...` 字段的 `FieldGet`；被还原消费的那些不再成立，剩下的未消费引用一律按 §6 处置：map 的声明类是**本 run 写出的真实类** → 保留 int switch + 字段（`EnumSwitchKept`，degraded）；否则方法级 `EnumSwitchUnresolved`。这条规则覆盖把 map 当普通数组读、传给别的方法、以及放在非 switch 位置——非 switch 位置的引用只要声明类是真实声明就走 kept，不强制拒绝。这样「没还原」永远不会滑成输出数组访问。
 
 ### 6 `$SwitchMap` 的失败与 kept 形态
 
 - 还原条件任一条不成立，且 `S` 的声明类是**本 run 写出的真实类**（非 javac 形态，或 holder 判定不成立的自类 map）→ 保留 int switch，字段由 §7 的引用闭包保留，记 `EnumSwitchKept`（warn）、degraded。这是 ADR 0011 §7 对「非 javac 产物把 `$SwitchMap` 定义在输入类自身」的延续。
-- 否则（holder 不可读、`<clinit>` 不可读、映射不全/冲突、字段用在非 switch 位置、声明类只在 `-cp` 或是桩）→ 方法级 `EnumSwitchUnresolved`（error，占位体，退出 4）。**绝不**输出 `1.$SwitchMap$...` 这类数组访问，**绝不**输出 holder 类。
+- 否则（holder 不可读、`<clinit>` 不可读、映射不全/冲突、声明类只在 `-cp` 或是桩）→ 方法级 `EnumSwitchUnresolved`（error，占位体，退出 4）。判定只看「声明类是不是本 run 写出的真实声明」：字段用在非 switch 位置、当作普通数组读或传给别的方法，只要声明类是真实声明就走 kept，不单独拒绝。**绝不**输出 `1.$SwitchMap$...` 这类数组访问，**绝不**输出 holder 类。
 - 还原失败时不做半套，也不走 `ordinal()` 近路（那需要枚举类的字段顺序，是另一套事实源）。
+
+> **实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)**：kept 口径在 v0.2 落地时由早期「非 switch 位置一律 `EnumSwitchUnresolved`」收窄为「只看声明类是否本 run 写出的真实声明」；本节的第二行是实际口径，属显式勘误，不是静默改口。
 
 ### 7 合成方法保留：引用闭包与 `SyntheticPlan`
 
@@ -190,7 +194,7 @@ pass 先扫一遍整棵 body，收集所有对 `$SwitchMap$...` 字段的 `Field
 **IR-B**（`src/ir/body.rs` / `src/ir/CONTRACT.md`）：
 
 - `SwitchCase.keys: Vec<SwitchKey>`，`SwitchKey = Int(i32) | EnumConst(Arc<str>)`；不新增 `Stmt::EnumSwitch`。`convert` 只产出 `Int`；`enum_switch` 把整组换成 `EnumConst`（同一组内混用两种 key 非法）。不变量从「key 唯一且升序」改成「key 唯一；int 组升序；enum 组按原 key 顺序；一个 switch 只用一种 key」。
-- `emit`：enum case 打**简单名**（JLS 只允许 `case RED:`，不能限定）；`dump` 打 `i:<n>` / `RED` 区分两种 key。
+- `emit`：enum case 打**简单名**（JLS 只允许 `case RED:`，不能限定）；`dump` 按实测词法：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`）。实现勘误登记于 [#61](https://github.com/sodekim/kurisu/issues/61)：早期本文写的 `i:<n>` 词法未采用，以本条实测词法为准。
 
 **passes**：
 

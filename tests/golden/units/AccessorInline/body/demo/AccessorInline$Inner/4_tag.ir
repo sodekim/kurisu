@@ -1,0 +1,4 @@
+body tag () -> java.lang.String access=-
+  seq
+    return
+      fieldget static demo.AccessorInline.tag : java.lang.String  ty=java.lang.String  bci=0

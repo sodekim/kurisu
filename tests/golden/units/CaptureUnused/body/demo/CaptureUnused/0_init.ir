@@ -1,0 +1,7 @@
+body <init> () -> void access=public
+  seq
+    ctor-call super
+    assign field virtual demo.CaptureUnused.base : int
+      local x0.0  ty=demo.CaptureUnused  bci=4
+      const 2  ty=int  bci=5
+    return

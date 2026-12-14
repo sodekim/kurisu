@@ -1,0 +1,4 @@
+body <init> (demo.AccessorInline) -> void access=-
+  seq
+    ctor-call super
+    return

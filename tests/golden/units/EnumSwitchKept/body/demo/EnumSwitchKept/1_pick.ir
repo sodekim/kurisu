@@ -1,0 +1,20 @@
+body pick (demo.Color) -> java.lang.String access=private
+  seq
+    decl x2.0 : int[]
+      fieldget static demo.EnumSwitchKept.$SwitchMap$demo$Color : int[]  ty=int[]  bci=0
+    switch
+      selector
+        arrayload  ty=int  bci=7
+          local x2.0  ty=int[]  bci=0
+          invoke virtual demo.Color.ordinal() -> int  ty=int  bci=4
+            local x1.0  ty=demo.Color  bci=3
+      case 1:
+        return
+          const "r"  ty=java.lang.String  bci=36
+      case 2:
+        return
+          const "g"  ty=java.lang.String  bci=39
+      default:
+        seq
+          return
+            const "?"  ty=java.lang.String  bci=42

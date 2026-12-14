@@ -1,0 +1,14 @@
+body run (demo.Color) -> java.lang.String access=-
+  seq
+    decl x2.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=9
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=4
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=0
+        const "S"  ty=java.lang.String  bci=7
+    return
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=20
+        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=17
+          local x2.0  ty=java.lang.StringBuilder  bci=9
+          invoke special demo.EnumSwitchKept.pick(demo.Color) -> java.lang.String  ty=java.lang.String  bci=14
+            local x0.0  ty=demo.EnumSwitchKept  bci=12
+            local x1.0  ty=demo.Color  bci=13

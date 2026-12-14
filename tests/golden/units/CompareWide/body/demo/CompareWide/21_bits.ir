@@ -1,0 +1,30 @@
+body bits (boolean, boolean, boolean, boolean, boolean, boolean) -> java.lang.String access=static
+  seq
+    return
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=63
+        invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=60
+          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=55
+            invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=50
+              invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=45
+                invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=40
+                  invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=36
+                    invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=31
+                      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=27
+                        invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=22
+                          invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=18
+                            invoke virtual java.lang.StringBuilder.append(boolean) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=13
+                              invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=9
+                                invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=4
+                                  new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=0
+                                const " "  ty=java.lang.String  bci=7
+                              local x0.0  ty=boolean  bci=12
+                            const " "  ty=java.lang.String  bci=16
+                          local x1.0  ty=boolean  bci=21
+                        const " "  ty=java.lang.String  bci=25
+                      local x2.0  ty=boolean  bci=30
+                    const " "  ty=java.lang.String  bci=34
+                  local x3.0  ty=boolean  bci=39
+                const " "  ty=java.lang.String  bci=43
+              local x4.0  ty=boolean  bci=48
+            const " "  ty=java.lang.String  bci=53
+          local x5.0  ty=boolean  bci=58

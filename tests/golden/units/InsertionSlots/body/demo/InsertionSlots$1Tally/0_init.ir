@@ -1,0 +1,7 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.InsertionSlots.1Tally.val$k : int
+      local x0.0  ty=demo.InsertionSlots.1Tally  bci=0
+      local x1.0  ty=int  bci=1
+    return

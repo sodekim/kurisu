@@ -1,0 +1,45 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.EnumBodyStatic.ALPHA : demo.EnumBodyStatic
+      invoke special demo.EnumBodyStatic.1.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStatic.1  bci=7
+        new demo.EnumBodyStatic.1  ty=demo.EnumBodyStatic.1  bci=0
+        const "ALPHA"  ty=java.lang.String  bci=4
+        const 0  ty=int  bci=6
+    assign field static demo.EnumBodyStatic.BETA : demo.EnumBodyStatic
+      invoke special demo.EnumBodyStatic.2.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStatic.2  bci=20
+        new demo.EnumBodyStatic.2  ty=demo.EnumBodyStatic.2  bci=13
+        const "BETA"  ty=java.lang.String  bci=17
+        const 1  ty=int  bci=19
+    assign field static demo.EnumBodyStatic.PLAIN : demo.EnumBodyStatic
+      invoke special demo.EnumBodyStatic.<init>(java.lang.String, int) -> void  ty=demo.EnumBodyStatic  bci=33
+        new demo.EnumBodyStatic  ty=demo.EnumBodyStatic  bci=26
+        const "PLAIN"  ty=java.lang.String  bci=30
+        const 2  ty=int  bci=32
+    decl x4.0 : demo.EnumBodyStatic[]
+      arrayinit demo.EnumBodyStatic[]  ty=demo.EnumBodyStatic[]  bci=40
+        fieldget static demo.EnumBodyStatic.ALPHA : demo.EnumBodyStatic  ty=demo.EnumBodyStatic  bci=45
+        fieldget static demo.EnumBodyStatic.BETA : demo.EnumBodyStatic  ty=demo.EnumBodyStatic  bci=51
+        fieldget static demo.EnumBodyStatic.PLAIN : demo.EnumBodyStatic  ty=demo.EnumBodyStatic  bci=57
+    assign field static demo.EnumBodyStatic.$VALUES : demo.EnumBodyStatic[]
+      local x4.0  ty=demo.EnumBodyStatic[]  bci=40
+    assign field static demo.EnumBodyStatic.LABELS : java.util.Map
+      cast java.util.Map  ty=java.util.Map  bci=68
+        invoke special java.util.HashMap.<init>() -> void  ty=java.util.HashMap  bci=68
+          new java.util.HashMap  ty=java.util.HashMap  bci=64
+    foreach x3.0 : demo.EnumBodyStatic
+      iterable
+        invoke static demo.EnumBodyStatic.values() -> demo.EnumBodyStatic[]  ty=demo.EnumBodyStatic[]  bci=74
+      body
+        seq
+          decl x5.0 : java.util.Map
+            fieldget static demo.EnumBodyStatic.LABELS : java.util.Map  ty=java.util.Map  bci=92
+          decl x6.0 : java.lang.String
+            invoke virtual demo.EnumBodyStatic.name() -> java.lang.String  ty=java.lang.String  bci=96
+              local x3.0  ty=demo.EnumBodyStatic  bci=95
+          decl x7.0 : java.lang.Object
+            invoke interface java.util.Map.put(java.lang.Object, java.lang.Object) -> java.lang.Object  ty=java.lang.Object  bci=103
+              local x5.0  ty=java.util.Map  bci=92
+              local x6.0  ty=java.lang.String  bci=96
+              invoke virtual demo.EnumBodyStatic.label() -> java.lang.String  ty=java.lang.String  bci=100
+                local x3.0  ty=demo.EnumBodyStatic  bci=99
+    return

@@ -43,6 +43,7 @@ v0.2 换了两件事，这套口径整体失效：
 - 两条 `META-INF/versions/9/module-info.class` 被整片忽略，各单元一条 `UnsupportedMultiRelease` warn；asm 的顶层 `module-info.class` 是 `UnsupportedEntry` 跳过条目。因此 `commons classes = 403`、`asm classes = 39`，与现有 `file_count` 一致。
 - **`-cp` 恒空**：v0.2 不引入兄弟 jar（会改语料组成）。jackson-databind 的缺失依赖走 `ClassPool` 的 `Missing` 负缓存，这是保守面；`-cp` 正例归 #53 的 T0 矩阵。
 - **语料不变式**（每次运行断言，不靠 baseline）：全语料 `DuplicateClass`、`MissingHost`、`MisplacedClass` 必须为 0；`UnsupportedEntry` 只允许 asm 那 1 条；`UnsupportedMultiRelease` 只允许 commons/jackson 各 1 条。出现即硬失败——它们说明语料装配或同名/宿主解析坏了，不是统计波动。
+  - **M5 验收勘误（只改本句的期望值，不改不变式）：**「只允许 asm 那 1 条」只对顶层 `module-info` 成立。rt/commons/guava/jackson 各有 23/18/15/20 个 `package-info.class`，按 ADR 0017 §3 与规格 §9.2 P17 是**每个条目一条** `warn[UnsupportedEntry]`，实测共 77 条。harness 因此断言 `UnsupportedEntry == 单元内按名跳过的条目数`（`DuplicateClass == 0` 时即 `skipped`，期望值由单元清单现场算出），见 `docs/release/v0.2-acceptance.md` §1.1。
 - **`MANIFEST.toml` 升 `schema = 2`**：条目 6 → 10（5 jar + 5 边缘变体），`subdir` 对 file 条目可选；5 个新 `tree_sha256` 必须由生成器重算（相对路径基线变了，不能从旧摘要拆）。
 
 ### 3 baseline 的分层 ratchet 语义

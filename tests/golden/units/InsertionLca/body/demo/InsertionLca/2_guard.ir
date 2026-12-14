@@ -1,0 +1,34 @@
+body guard (int) -> int access=static
+  seq
+    try
+      body
+        seq
+          if
+            cond
+              binop ge  ty=boolean  bci=1
+                local x0.0  ty=int  bci=0
+                const 0  ty=int  bci=1
+            then
+              seq
+                decl x2.0 : int
+                  invoke virtual demo.InsertionLca.1Guard.value() -> int  ty=int  bci=22
+                    invoke special demo.InsertionLca.1Guard.<init>(int) -> void  ty=demo.InsertionLca.1Guard  bci=19
+                      new demo.InsertionLca.1Guard  ty=demo.InsertionLca.1Guard  bci=14
+                      local x0.0  ty=int  bci=18
+                return
+                  local x2.0  ty=int  bci=22
+            else
+              seq
+                throw
+                  invoke special java.lang.IllegalStateException.<init>(java.lang.String) -> void  ty=java.lang.IllegalStateException  bci=10
+                    new java.lang.IllegalStateException  ty=java.lang.IllegalStateException  bci=4
+                    const "negative"  ty=java.lang.String  bci=8
+      catch [java.lang.IllegalStateException] (x1.0):
+        seq
+          return
+            binop add  ty=int  bci=41
+              invoke virtual demo.InsertionLca.1Guard.value() -> int  ty=int  bci=35
+                invoke special demo.InsertionLca.1Guard.<init>(int) -> void  ty=demo.InsertionLca.1Guard  bci=32
+                  new demo.InsertionLca.1Guard  ty=demo.InsertionLca.1Guard  bci=27
+                  local x0.0  ty=int  bci=31
+              const 1000  ty=int  bci=38

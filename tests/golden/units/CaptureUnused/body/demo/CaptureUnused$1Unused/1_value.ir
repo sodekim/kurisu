@@ -1,0 +1,9 @@
+body value () -> int access=-
+  seq
+    return
+      binop add  ty=int  bci=11
+        fieldget virtual demo.CaptureUnused.1Unused.val$q : int  ty=int  bci=1
+          local x0.0  ty=demo.CaptureUnused.1Unused  bci=0
+        fieldget virtual demo.CaptureUnused.base : int  ty=int  bci=8
+          fieldget virtual demo.CaptureUnused.1Unused.this$0 : demo.CaptureUnused  ty=demo.CaptureUnused  bci=5
+            local x0.0  ty=demo.CaptureUnused.1Unused  bci=4

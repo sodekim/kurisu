@@ -1,0 +1,10 @@
+body <init> (demo.JarTree, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.JarTree.1Local.this$0 : demo.JarTree
+      local x0.0  ty=demo.JarTree.1Local  bci=0
+      local x1.0  ty=demo.JarTree  bci=1
+    assign field virtual demo.JarTree.1Local.val$seed : int
+      local x0.0  ty=demo.JarTree.1Local  bci=5
+      local x2.0  ty=int  bci=6
+    return

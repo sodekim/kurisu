@@ -1,0 +1,10 @@
+body run (int) -> int access=-
+  seq
+    decl x2.0 : demo.AnonLocalBase.1Base
+      invoke special demo.AnonLocalBase.1.<init>(demo.AnonLocalBase, int) -> void  ty=demo.AnonLocalBase.1  bci=6
+        new demo.AnonLocalBase.1  ty=demo.AnonLocalBase.1  bci=0
+        local x0.0  ty=demo.AnonLocalBase  bci=4
+        local x1.0  ty=int  bci=5
+    return
+      invoke virtual demo.AnonLocalBase.1Base.seed() -> int  ty=int  bci=11
+        local x2.0  ty=demo.AnonLocalBase.1Base  bci=10

@@ -1,0 +1,16 @@
+body name (demo.Color) -> java.lang.String access=-
+  seq
+    empty
+    switch
+      selector
+        local x1.0  ty=demo.Color  bci=3
+      case BLUE:
+        return
+          const "blue"  ty=java.lang.String  bci=36
+      case GREEN:
+        return
+          const "green"  ty=java.lang.String  bci=39
+      default:
+        seq
+          return
+            const "other"  ty=java.lang.String  bci=42

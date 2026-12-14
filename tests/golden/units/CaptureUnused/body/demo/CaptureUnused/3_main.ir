@@ -1,0 +1,26 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.CaptureUnused
+      invoke special demo.CaptureUnused.<init>() -> void  ty=demo.CaptureUnused  bci=4
+        new demo.CaptureUnused  ty=demo.CaptureUnused  bci=0
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    decl x3.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=20
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=15
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=11
+        const "R"  ty=java.lang.String  bci=18
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=34
+        local x2.0  ty=java.io.PrintStream  bci=8
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=31
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=28
+            local x3.0  ty=java.lang.StringBuilder  bci=20
+            invoke virtual demo.CaptureUnused.multi(int) -> int  ty=int  bci=25
+              local x1.0  ty=demo.CaptureUnused  bci=23
+              const 2  ty=int  bci=24
+    expr
+      invoke virtual demo.CaptureUnused.unused(int) -> void  ty=void  bci=39
+        local x1.0  ty=demo.CaptureUnused  bci=37
+        const 1  ty=int  bci=38
+    return

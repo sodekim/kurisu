@@ -1,0 +1,39 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=9
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+        fieldget virtual demo.EnumBodyArgs.code : int  ty=int  bci=6
+          fieldget static demo.EnumBodyArgs.A : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=3
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=21
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=12
+        fieldget virtual demo.EnumBodyArgs.code : int  ty=int  bci=18
+          fieldget static demo.EnumBodyArgs.B : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=15
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=33
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=24
+        fieldget virtual demo.EnumBodyArgs.code : int  ty=int  bci=30
+          fieldget static demo.EnumBodyArgs.C : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=27
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=36
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=45
+        local x1.0  ty=java.io.PrintStream  bci=36
+        invoke virtual demo.EnumBodyArgs.tag() -> java.lang.String  ty=java.lang.String  bci=42
+          fieldget static demo.EnumBodyArgs.A : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=39
+    decl x2.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=48
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=57
+        local x2.0  ty=java.io.PrintStream  bci=48
+        invoke virtual demo.EnumBodyArgs.tag() -> java.lang.String  ty=java.lang.String  bci=54
+          fieldget static demo.EnumBodyArgs.B : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=51
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=60
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=69
+        local x3.0  ty=java.io.PrintStream  bci=60
+        invoke virtual demo.EnumBodyArgs.tag() -> java.lang.String  ty=java.lang.String  bci=66
+          fieldget static demo.EnumBodyArgs.C : demo.EnumBodyArgs  ty=demo.EnumBodyArgs  bci=63
+    return

@@ -1,0 +1,10 @@
+body <init> (demo.FoldMember.Inner, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.FoldMember.Inner.1Local.this$0 : demo.FoldMember.Inner
+      local x0.0  ty=demo.FoldMember.Inner.1Local  bci=0
+      local x1.0  ty=demo.FoldMember.Inner  bci=1
+    assign field virtual demo.FoldMember.Inner.1Local.val$x : int
+      local x0.0  ty=demo.FoldMember.Inner.1Local  bci=5
+      local x2.0  ty=int  bci=6
+    return

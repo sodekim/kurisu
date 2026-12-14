@@ -1,0 +1,12 @@
+body <init> (demo.LambdaPromote, int) -> void access=-
+  seq
+    ctor-call super
+      local x1.0  ty=demo.LambdaPromote  bci=11
+      local x2.0  ty=int  bci=12
+    assign field virtual demo.LambdaPromote.1Sub.this$0 : demo.LambdaPromote
+      local x0.0  ty=demo.LambdaPromote.1Sub  bci=0
+      local x1.0  ty=demo.LambdaPromote  bci=1
+    assign field virtual demo.LambdaPromote.1Sub.val$seed : int
+      local x0.0  ty=demo.LambdaPromote.1Sub  bci=5
+      local x2.0  ty=int  bci=6
+    return

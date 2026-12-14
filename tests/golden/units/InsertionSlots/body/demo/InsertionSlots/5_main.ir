@@ -1,0 +1,25 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=0
+    expr
+      invoke virtual java.io.PrintStream.println(java.lang.String) -> void  ty=void  bci=56
+        local x1.0  ty=java.io.PrintStream  bci=0
+        binop add  ty=java.lang.String  bci=11
+          binop add  ty=java.lang.String  bci=11
+            binop add  ty=java.lang.String  bci=11
+              binop add  ty=java.lang.String  bci=11
+                binop add  ty=java.lang.String  bci=11
+                  binop add  ty=java.lang.String  bci=11
+                    invoke static demo.InsertionSlots.forHeaderOnly(int) -> int  ty=int  bci=11
+                      const 3  ty=int  bci=10
+                    const ","  ty=java.lang.String  bci=17
+                  invoke static demo.InsertionSlots.forInit(int) -> int  ty=int  bci=23
+                    const 1  ty=int  bci=22
+                const ","  ty=java.lang.String  bci=29
+              invoke static demo.InsertionSlots.forUpdate(int) -> int  ty=int  bci=35
+                const 2  ty=int  bci=34
+            const ","  ty=java.lang.String  bci=41
+          invoke static demo.InsertionSlots.tryResources(int) -> int  ty=int  bci=47
+            const 4  ty=int  bci=46
+    return

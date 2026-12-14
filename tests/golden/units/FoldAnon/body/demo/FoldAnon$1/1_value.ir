@@ -1,0 +1,9 @@
+body value () -> int access=public
+  seq
+    return
+      binop add  ty=int  bci=11
+        fieldget virtual demo.FoldAnon.1.val$q : int  ty=int  bci=1
+          local x0.0  ty=demo.FoldAnon.1  bci=0
+        fieldget virtual demo.FoldAnon.base : int  ty=int  bci=8
+          fieldget virtual demo.FoldAnon.1.this$0 : demo.FoldAnon  ty=demo.FoldAnon  bci=5
+            local x0.0  ty=demo.FoldAnon.1  bci=4

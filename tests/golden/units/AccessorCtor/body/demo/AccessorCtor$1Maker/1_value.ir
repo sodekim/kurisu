@@ -1,0 +1,10 @@
+body value () -> int access=-
+  seq
+    decl x1.0 : demo.AccessorCtor.Box
+      invoke special demo.AccessorCtor.Box.<init>(int, demo.AccessorCtor.1) -> void  ty=demo.AccessorCtor.Box  bci=7
+        new demo.AccessorCtor.Box  ty=demo.AccessorCtor.Box  bci=0
+        const 7  ty=int  bci=4
+        const null  ty=java.lang.Object  bci=6
+    return
+      invoke virtual demo.AccessorCtor.Box.read() -> int  ty=int  bci=12
+        local x1.0  ty=demo.AccessorCtor.Box  bci=11

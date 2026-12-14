@@ -1,0 +1,4 @@
+body count () -> int access=static
+  seq
+    return
+      fieldget static demo.EnumBodyStaticOwner.counter : int  ty=int  bci=0

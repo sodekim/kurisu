@@ -1,0 +1,28 @@
+body pick (int) -> int access=static
+  seq
+    switch
+      selector
+        local x0.0  ty=int  bci=0
+      case 1:
+        return
+          invoke virtual demo.InsertionLca.1Probe.value() -> int  ty=int  bci=36
+            invoke special demo.InsertionLca.1Probe.<init>(int) -> void  ty=demo.InsertionLca.1Probe  bci=33
+              new demo.InsertionLca.1Probe  ty=demo.InsertionLca.1Probe  bci=28
+              local x0.0  ty=int  bci=32
+      case 2:
+        return
+          binop add  ty=int  bci=53
+            invoke virtual demo.InsertionLca.1Probe.value() -> int  ty=int  bci=48
+              invoke special demo.InsertionLca.1Probe.<init>(int) -> void  ty=demo.InsertionLca.1Probe  bci=45
+                new demo.InsertionLca.1Probe  ty=demo.InsertionLca.1Probe  bci=40
+                local x0.0  ty=int  bci=44
+            const 10  ty=int  bci=51
+      default:
+        seq
+          return
+            binop add  ty=int  bci=68
+              invoke virtual demo.InsertionLca.1Probe.value() -> int  ty=int  bci=63
+                invoke special demo.InsertionLca.1Probe.<init>(int) -> void  ty=demo.InsertionLca.1Probe  bci=60
+                  new demo.InsertionLca.1Probe  ty=demo.InsertionLca.1Probe  bci=55
+                  local x0.0  ty=int  bci=59
+              const 100  ty=int  bci=66

@@ -1,0 +1,18 @@
+body run (int) -> int access=-
+  seq
+    decl x2.0 : demo.JarTree.Node
+      invoke special demo.JarTree.Node.<init>(int) -> void  ty=demo.JarTree.Node  bci=5
+        new demo.JarTree.Node  ty=demo.JarTree.Node  bci=0
+        local x1.0  ty=int  bci=4
+    decl x3.0 : demo.JarTree.1Local
+      invoke special demo.JarTree.1Local.<init>(demo.JarTree, int) -> void  ty=demo.JarTree.1Local  bci=15
+        new demo.JarTree.1Local  ty=demo.JarTree.1Local  bci=9
+        local x0.0  ty=demo.JarTree  bci=13
+        local x1.0  ty=int  bci=14
+    return
+      binop add  ty=int  bci=26
+        invoke virtual demo.JarTree.1Local.plus(int) -> int  ty=int  bci=22
+          local x3.0  ty=demo.JarTree.1Local  bci=15
+          invoke virtual demo.JarTree.Node.twice() -> int  ty=int  bci=19
+            local x2.0  ty=demo.JarTree.Node  bci=18
+        const 1  ty=int  bci=25

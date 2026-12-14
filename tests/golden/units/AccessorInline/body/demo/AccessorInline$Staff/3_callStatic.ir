@@ -1,0 +1,5 @@
+body callStatic (int) -> int access=-
+  seq
+    return
+      invoke static demo.AccessorInline.addStatic(int) -> int  ty=int  bci=1
+        local x1.0  ty=int  bci=0
