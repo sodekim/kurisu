@@ -15,7 +15,6 @@ use crate::model::{ClassRef, TypeRef};
 #[derive(Clone, Debug)]
 pub(crate) struct NameTable {
     root: ClassRef,
-    root_standalone: bool,
     /// Inline local classes, printed by their `InnerClasses.inner_name`.
     locals: BTreeMap<ClassRef, String>,
     /// Enum constant bodies (ADR 0021): body → host enum. A promoted body has
@@ -36,7 +35,6 @@ impl NameTable {
         collect_constant_bodies(&unit.root, &mut constant_bodies);
         Self {
             root: unit.root.name.clone(),
-            root_standalone: unit.root.standalone,
             locals,
             constant_bodies,
         }
@@ -52,13 +50,16 @@ impl NameTable {
         class == &self.root
     }
 
+    /// The source spelling of a class reference (ADR 0033 §1–§3).
+    ///
+    /// The three unit-local facts come first — the root's declared name, a
+    /// promoted enum constant body, an inlined local class's `inner_name` — and
+    /// everything else is [`ClassRef::source_type_name`]. There is exactly one
+    /// spelling rule, and this is the only place a render path should ask.
     pub(crate) fn class_name(&self, class: &ClassRef) -> String {
         if class == &self.root {
-            return if self.root_standalone {
-                class.binary_simple_name().to_string()
-            } else {
-                class.top_level_simple_name().to_string()
-            };
+            // ADR 0033 §2: the root is declared under its binary simple name.
+            return class.binary_simple_name().to_string();
         }
         if let Some(host) = self.constant_bodies.get(class) {
             // A constant body is never printed; anything left that names it is
@@ -68,16 +69,7 @@ impl NameTable {
         if let Some(name) = self.locals.get(class) {
             return name.clone();
         }
-        if crate::model::is_local_like(class) {
-            // A standalone local/anonymous class is a flat top-level name;
-            // `Outer$1Local` must not become `Outer.1Local`.
-            let binary = class.binary_simple_name();
-            return match class.package() {
-                Some(package) => format!("{package}.{binary}"),
-                None => binary.to_string(),
-            };
-        }
-        let source = class.source_name();
+        let source = class.source_type_name();
         match source.strip_prefix("java.lang.") {
             Some(simple) if !simple.contains('.') => simple.to_string(),
             _ => source,

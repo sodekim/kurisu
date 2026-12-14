@@ -55,6 +55,8 @@ const MATRIX: &[&str] = &[
     "StaticInitDropped",
     "AnonInnerBase",
     "OuterLevels",
+    // M3, family D: the `$` source-spelling rule (ADR 0033).
+    "DollarNames",
     // Negative / abnormal (exit 2/3/6/7).
     "NoSuchPath",
     "EmptyUnit",

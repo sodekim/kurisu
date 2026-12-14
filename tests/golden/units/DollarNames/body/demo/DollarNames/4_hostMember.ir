@@ -1,0 +1,4 @@
+body hostMember () -> java.lang.String access=static
+  seq
+    return
+      const "host"  ty=java.lang.String  bci=0

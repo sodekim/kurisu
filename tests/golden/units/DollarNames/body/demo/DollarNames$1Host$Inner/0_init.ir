@@ -1,0 +1,4 @@
+body <init> (demo.DollarNames.1Host) -> void access=-
+  seq
+    ctor-call super
+    return

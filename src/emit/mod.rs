@@ -638,6 +638,20 @@ fn prepare_input_class_inner(
     referenced: &BTreeSet<(String, String)>,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
+    // ADR 0033 §1: a binary simple name that is not a Java identifier has no
+    // source spelling at all. The class fails instead of the emitter inventing
+    // a name; the declaration name and the file name are the same binary
+    // simple name (§2), so the whole class has nowhere to go.
+    if !crate::model::is_identifier(class.this_class.binary_simple_name()) {
+        return Err(DiagError::new(
+            Stage::Emit,
+            DiagCode::EmitFailed,
+            format!(
+                "{} has no legal Java spelling: its binary simple name is not an identifier",
+                class.this_class.as_str()
+            ),
+        ));
+    }
     let outer_field = nest.outer_field_name().cloned();
     // ADR 0029 §3: a `<clinit>` the pipeline could not lift has no method-level
     // placeholder, and dropping it silently would change class initialization.
@@ -2536,12 +2550,11 @@ fn accessor_helper_body(shape: &crate::model::AccessorShape, desc: &MethodDescri
     Body { root, types, vars }
 }
 
+/// ADR 0033 §2: the file name is the root's binary simple name, the same name
+/// the root declares itself under. Truncating at the first `$` would rename the
+/// class and could collide with a real `Outer` output path (ADR 0019 §6).
 pub(crate) fn file_name(unit: &Unit) -> String {
-    if unit.root.standalone {
-        format!("{}.java", unit.root.name.binary_simple_name())
-    } else {
-        format!("{}.java", unit.root.name.top_level_simple_name())
-    }
+    format!("{}.java", unit.root.name.binary_simple_name())
 }
 
 pub(crate) fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError> {
@@ -2702,6 +2715,26 @@ mod tests {
             },
             None => None,
         }
+    }
+
+    /// ADR 0033 §1: only the whole binary simple name being an illegal Java
+    /// identifier is a rejection. A `$` name is legal (and so is `A$B`); a `-`
+    /// name is not, and the class fails rather than getting an invented name.
+    #[test]
+    fn only_an_unspellable_binary_simple_name_fails_the_class() {
+        let mut class = sample_class(Vec::new(), Vec::new());
+        class.this_class = ClassRef::new("demo/Foo-Bar");
+        let error = match prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[]) {
+            Err(error) => error,
+            Ok(_) => panic!("no source spelling exists, so the class must fail"),
+        };
+        assert_eq!(error.code, DiagCode::EmitFailed);
+
+        let mut spellable = sample_class(Vec::new(), Vec::new());
+        spellable.this_class = ClassRef::new("demo/A$B");
+        let prepared = prepare(&spellable, &NestPlan::default(), &SyntheticPlan::new(), &[])
+            .expect("A$B is a legal identifier");
+        assert_eq!(prepared.unit.root.name.as_str(), "demo/A$B");
     }
 
     /// ADR 0022 §7.3: a retained body that still references a member the plan

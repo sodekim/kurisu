@@ -10,7 +10,7 @@ public class AccessorKept {
         return;
     }
 
-    java.util.function.Supplier<java.lang.Integer> reader() {
+    java.util.function.Supplier<Integer> reader() {
         return () -> new demo.AccessorKept$1Reader(this).read();
     }
 

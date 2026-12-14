@@ -6,7 +6,7 @@ public class AccessorCtor {
         return;
     }
 
-    java.util.function.Supplier<java.lang.Integer> maker() {
+    java.util.function.Supplier<Integer> maker() {
         return () -> new demo.AccessorCtor$1Maker(this).value();
     }
 

@@ -37,12 +37,15 @@ impl ClassRef {
         }
     }
 
-    /// Source simple name for a top-level class: `Outer` for `pkg/Outer$Inner`.
-    pub(crate) fn top_level_simple_name(&self) -> &str {
-        let binary = self.binary_simple_name();
-        match binary.find('$') {
-            Some(ix) => &binary[..ix],
-            None => binary,
+    /// Dotted source spelling (ADR 0033 §1): the binary simple name decides
+    /// how far the `$` segments nest, the package stays dotted. This is the
+    /// *only* implementation of the rule; `NameTable`, signature rendering and
+    /// class literals all reach it.
+    pub(crate) fn source_type_name(&self) -> String {
+        let spelled = spell_simple_name(self.binary_simple_name());
+        match self.package() {
+            Some(package) => format!("{package}.{spelled}"),
+            None => spelled,
         }
     }
 }
@@ -57,6 +60,56 @@ impl fmt::Debug for ClassRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&*self.0, f)
     }
+}
+
+/// ADR 0033 §1, the three-part rule on one **binary simple name**: an empty
+/// segment flattens the whole name; otherwise the *last* segment that starts
+/// with an ASCII digit is the top-level boundary (prefix flat, rest nested);
+/// otherwise every segment after the first must be a legal identifier, and one
+/// that is not flattens the whole name.
+fn spell_simple_name(simple: &str) -> String {
+    let segments: Vec<&str> = simple.split('$').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return simple.to_string();
+    }
+    if let Some(boundary) = segments
+        .iter()
+        .rposition(|segment| starts_with_ascii_digit(segment))
+    {
+        let mut text = segments[..=boundary].join("$");
+        for segment in &segments[boundary + 1..] {
+            text.push('.');
+            text.push_str(segment);
+        }
+        return text;
+    }
+    if segments
+        .iter()
+        .skip(1)
+        .all(|segment| is_identifier(segment))
+    {
+        return segments.join(".");
+    }
+    simple.to_string()
+}
+
+/// Whether `name` is a legal Java identifier. This is the same approximation as
+/// `Character.isJavaIdentifierStart/Part` the local-class ladder uses (ADR 0015
+/// §7), and the only rejection predicate of ADR 0033 §1.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first == '_' || first == '$' || first.is_alphabetic())
+        && chars.all(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric())
+}
+
+fn starts_with_ascii_digit(segment: &str) -> bool {
+    segment
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_digit())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -392,6 +445,106 @@ mod tests {
         // A truncated descriptor is one lost fact, not a failure.
         assert!(class_name_to_type("[Ljava/lang/String").is_unknown());
         assert!(class_name_to_type("[").is_unknown());
+    }
+
+    #[test]
+    fn spells_a_nested_binary_name_with_dots() {
+        // ADR 0033 §1: a `$` chain of legal identifiers is a member chain.
+        assert_eq!(
+            ClassRef::new("Outer$Inner").source_type_name(),
+            "Outer.Inner"
+        );
+        assert_eq!(
+            ClassRef::new("pkg/Outer$Deep$Inner").source_type_name(),
+            "pkg.Outer.Deep.Inner"
+        );
+        assert_eq!(
+            ClassRef::new("java/util/Map$Entry").source_type_name(),
+            "java.util.Map.Entry"
+        );
+        // A member name may itself carry `$`: the rule splits greedily.
+        assert_eq!(ClassRef::new("Outer$A$B").source_type_name(), "Outer.A.B");
+        // Unicode letters are identifier characters.
+        assert_eq!(ClassRef::new("Outer$Ä").source_type_name(), "Outer.Ä");
+    }
+
+    #[test]
+    fn spells_the_last_digit_segment_as_the_top_level_boundary() {
+        // ADR 0033 §1 rule two: everything up to the *last* segment that starts
+        // with an ASCII digit stays flat, the rest nests.
+        assert_eq!(
+            ClassRef::new("Outer$1Foo$Inner").source_type_name(),
+            "Outer$1Foo.Inner"
+        );
+        assert_eq!(
+            ClassRef::new("Outer$1Foo$Mid$Inner").source_type_name(),
+            "Outer$1Foo.Mid.Inner"
+        );
+        assert_eq!(
+            ClassRef::new("Outer$1$Inner").source_type_name(),
+            "Outer$1.Inner"
+        );
+        assert_eq!(
+            ClassRef::new("pkg/Outer$1Foo$Inner").source_type_name(),
+            "pkg.Outer$1Foo.Inner"
+        );
+        // The last marker segment is the class itself.
+        assert_eq!(
+            ClassRef::new("Outer$1Foo$1Bar").source_type_name(),
+            "Outer$1Foo$1Bar"
+        );
+        // The two corpus shapes: a local class's self-reference and a local
+        // class under a generic member class.
+        assert_eq!(
+            ClassRef::new("java/util/stream/ReduceOps$1ReducingSink").source_type_name(),
+            "java.util.stream.ReduceOps$1ReducingSink"
+        );
+        assert_eq!(
+            ClassRef::new("com/google/common/reflect/Types$ClassOwnership$1LocalClass")
+                .source_type_name(),
+            "com.google.common.reflect.Types$ClassOwnership$1LocalClass"
+        );
+    }
+
+    #[test]
+    fn spells_an_empty_segment_flat() {
+        // ADR 0033 §1 rule one: an empty segment cannot be told apart from a
+        // separator, so the whole name stays flat.
+        assert_eq!(ClassRef::new("Outer$$").source_type_name(), "Outer$$");
+        assert_eq!(
+            ClassRef::new("Outer$$Inner").source_type_name(),
+            "Outer$$Inner"
+        );
+        assert_eq!(ClassRef::new("Outer$").source_type_name(), "Outer$");
+        assert_eq!(ClassRef::new("$Foo").source_type_name(), "$Foo");
+        assert_eq!(ClassRef::new("pkg/$Foo").source_type_name(), "pkg.$Foo");
+    }
+
+    #[test]
+    fn spells_an_illegal_segment_flat() {
+        // ADR 0033 §1 rule three: one illegal segment flattens the whole name.
+        assert_eq!(ClassRef::new("Foo-Bar").source_type_name(), "Foo-Bar");
+        assert_eq!(
+            ClassRef::new("Outer$Foo-Bar").source_type_name(),
+            "Outer$Foo-Bar"
+        );
+        assert_eq!(
+            ClassRef::new("pkg/Outer$1x-Nope").source_type_name(),
+            "pkg.Outer$1x-Nope"
+        );
+    }
+
+    #[test]
+    fn a_legal_identifier_is_the_rejection_predicate() {
+        // ADR 0033 §1: only "the whole binary simple name is not a legal Java
+        // identifier" has no source spelling at all (class-level `EmitFailed`).
+        assert!(is_identifier("Outer"));
+        assert!(is_identifier("Outer$1Foo"));
+        assert!(is_identifier("_$x1"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("1Outer"));
+        assert!(!is_identifier("Foo-Bar"));
+        assert!(!is_identifier("Outer$Foo-Bar"));
     }
 
     #[test]

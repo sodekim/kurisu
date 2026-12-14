@@ -1,0 +1,4 @@
+body tag () -> java.lang.String access=-
+  seq
+    return
+      const "proxy"  ty=java.lang.String  bci=0
