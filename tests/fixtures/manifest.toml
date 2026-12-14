@@ -447,6 +447,20 @@ exit = 0
 code = ""
 args = ["--struct-limit=0"]
 
+# P25 (ADR 0029 §2): every `putstatic` in `<clinit>` marks its field as
+# written, so a blank `static final` keeps a blank declaration and the store
+# stays in `static {}` even when it sits in a `try`, a loop, a branch or after
+# a conditional throw. Writing `= 0` at the declaration makes javac 8 reject
+# the generated source (`cannot assign a value to final variable`).
+[[case]]
+name = "BlankStaticFinal"
+kind = "semantic"
+src = "java/BlankStaticFinal/BlankStaticFinal.java"
+main = "demo.BlankStaticFinal"
+stdout = "java/BlankStaticFinal/expected.txt"
+exit = 0
+code = ""
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # v0.2 跨 classfile 单元用例（ADR 0027）

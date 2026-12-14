@@ -1187,6 +1187,15 @@ fn render_stmt(
     class_params: &[signature::TypeParam],
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
+    // A `<clinit>` ends with the JVM's `return`, which has no statement form
+    // inside `static {}`. `render_static_init` skips a top-level one, but
+    // structure folds the terminal return into a branch when the method's last
+    // block is a merge point, so skip it wherever it lands. It is always the
+    // method's terminal instruction, so no statement can follow it in the same
+    // scope (ADR 0029 §1: the block keeps statement order, minus `return`).
+    if blank_static_finals.is_some() && matches!(stmt, Stmt::Return(None)) {
+        return Ok(());
+    }
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {

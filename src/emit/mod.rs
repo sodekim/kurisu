@@ -16,7 +16,7 @@ use crate::ir::unit::{ClassDecl, ClassKind, FieldDecl, FieldInit, MethodDecl, Me
 use crate::ir::value::{CtorTarget, LocalId};
 use crate::ir::walk::find_class_mut;
 use crate::model::{
-    zero_value, AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, InvokeKind,
+    zero_value, AccessFlags, ClassFile, ClassRef, Constant, Ctx, FieldInfo, Instr, InvokeKind,
     MethodDecision, MethodDescriptor, MethodInfo, NestLevel, NestPlan, Primitive, SyntheticPlan,
     TypeRef, UnitPlan,
 };
@@ -353,7 +353,7 @@ pub(crate) fn prepare_unit(
             ));
         }
         check_class_signature(member.class, synth)?;
-        let static_writes = collect_static_writes(member.class, member.bodies);
+        let static_writes = collect_static_writes(member.class);
         let promoted = plan.is_promoted_enum(&member.class.this_class);
         let enum_mode = enum_mode(member.class, member.bodies, promoted);
         let referenced = collect_field_references(member.class, member.bodies);
@@ -414,7 +414,7 @@ pub(crate) fn prepare_local_decl(
     stubs: &[Option<DiagCode>],
 ) -> Result<(ClassDecl, Vec<(usize, DiagError)>), DiagError> {
     let mut diags = Vec::new();
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let enum_mode = enum_mode(class, bodies, false);
     let referenced = collect_field_references(class, bodies);
     let mut decl = prepare_input_class(
@@ -478,7 +478,7 @@ fn prepare_root(
         ));
     }
     check_class_signature(class, synth)?;
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let enum_mode = enum_mode(class, bodies, promoted);
     let referenced = collect_field_references(class, bodies);
     prepare_input_class(
@@ -1833,7 +1833,7 @@ pub(crate) fn prepare_enum_body_decl(
         ));
     }
     let mut diags = Vec::new();
-    let static_writes = collect_static_writes(class, bodies);
+    let static_writes = collect_static_writes(class);
     let referenced = collect_field_references(class, bodies);
     let mut decl = prepare_input_class(
         class,
@@ -2284,64 +2284,38 @@ fn field_key(class: &ClassFile, name: &str, desc: &TypeRef) -> (String, String) 
     )
 }
 
-/// Static field stores in `<clinit>`, keyed like `field_key`; nested
-/// statements (`if`, `switch`) are walked so a conditional store still blanks
-/// a `final` field's declaration initializer.
-fn collect_static_writes(class: &ClassFile, bodies: &[Option<Body>]) -> BTreeSet<(String, String)> {
+/// Static field stores in `<clinit>`, keyed like `field_key`.
+///
+/// The fact lives in the bytecode: every `putstatic` whose owner is this class
+/// marks its field as written, no matter how deep the store sits in a `try`, a
+/// loop, a `switch` or a conditional. An IR-B walker was a second, incomplete
+/// model of the same fact, and was blind exactly when the body was a placeholder
+/// — the case that must still keep a blank `final` blank (ADR 0029 §2).
+fn collect_static_writes(class: &ClassFile) -> BTreeSet<(String, String)> {
     let mut writes = BTreeSet::new();
-    for (index, method) in class.methods.iter().enumerate() {
+    for method in &class.methods {
         if &*method.name != "<clinit>" {
             continue;
         }
-        if let Some(body) = bodies.get(index).and_then(Option::as_ref) {
-            collect_static_writes_in(&body.root, class, &mut writes);
+        let Some(code) = &method.code else {
+            continue;
+        };
+        for instruction in &code.instrs {
+            let Instr::FieldPut {
+                owner,
+                name,
+                desc,
+                is_static: true,
+            } = &instruction.op
+            else {
+                continue;
+            };
+            if owner == &class.this_class {
+                writes.insert(field_key(class, name, desc));
+            }
         }
     }
     writes
-}
-
-fn collect_static_writes_in(
-    stmt: &Stmt,
-    class: &ClassFile,
-    writes: &mut BTreeSet<(String, String)>,
-) {
-    match stmt {
-        Stmt::Seq(stmts) => {
-            for stmt in stmts {
-                collect_static_writes_in(stmt, class, writes);
-            }
-        }
-        Stmt::Assign {
-            target:
-                LValue::Field {
-                    target: None,
-                    owner,
-                    name,
-                    desc,
-                    is_static: true,
-                },
-            ..
-        } if owner == &class.this_class => {
-            writes.insert(field_key(class, name, desc));
-        }
-        Stmt::If { then_, else_, .. } => {
-            collect_static_writes_in(then_, class, writes);
-            if let Some(else_) = else_ {
-                collect_static_writes_in(else_, class, writes);
-            }
-        }
-        Stmt::Switch { cases, default, .. } => {
-            for case in cases {
-                for stmt in &case.body {
-                    collect_static_writes_in(stmt, class, writes);
-                }
-            }
-            if let Some(default) = default {
-                collect_static_writes_in(default, class, writes);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// A kept accessor constructor's body: it delegates to the real constructor,
@@ -2524,7 +2498,8 @@ mod tests {
     use crate::ir::table::{TypeTable, VarInfo, VarTable};
     use crate::ir::unit::FieldInit;
     use crate::model::{
-        ClassRef, Constant, FieldInfo, MethodDescriptor, NestPlan, SignatureRef, TypeRef,
+        ClassRef, CodeView, Constant, FieldInfo, Instruction, MethodDescriptor, NestPlan,
+        SignatureRef, TypeRef,
     };
 
     fn int_field(flags: AccessFlags, name: &str, constant: Option<Constant>) -> Arc<FieldInfo> {
@@ -2579,6 +2554,79 @@ mod tests {
                         is_static: true,
                     },
                     value: Expr::new(ExprKind::Const(Constant::Int(value)), int, 0),
+                },
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        }
+    }
+
+    /// A `<clinit>` whose bytecode carries one `putstatic` per `(name, desc)`.
+    /// The write test is an address test on the classfile, so the unit tests
+    /// must express the store the way javac does (ADR 0029 §2).
+    fn clinit_with_writes(writes: &[(&str, TypeRef)]) -> Arc<MethodInfo> {
+        clinit_with_writes_to("demo/T", writes)
+    }
+
+    fn clinit_with_writes_to(owner: &str, writes: &[(&str, TypeRef)]) -> Arc<MethodInfo> {
+        let instrs = writes
+            .iter()
+            .enumerate()
+            .map(|(index, (name, desc))| Instruction {
+                pc: u32::try_from(index).expect("test pc"),
+                len: 3,
+                op: Instr::FieldPut {
+                    owner: ClassRef::new(owner),
+                    name: Arc::from(*name),
+                    desc: desc.clone(),
+                    is_static: true,
+                },
+            })
+            .collect();
+        Arc::new(MethodInfo {
+            flags: AccessFlags::STATIC,
+            name: Arc::from("<clinit>"),
+            desc: MethodDescriptor::parse("()V").expect("test descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: Some(CodeView {
+                max_stack: 1,
+                max_locals: 0,
+                code_len: 3,
+                instrs,
+                handlers: Vec::new(),
+                lvt: Vec::new(),
+                lvtt: Vec::new(),
+                frames: Vec::new(),
+            }),
+        })
+    }
+
+    /// The same store as [`putstatic_body`], but nested in a `try`: the IR-B
+    /// walker that `prepare` used to run never entered `Stmt::Try`, so a field
+    /// written here looked unwritten (ADR 0029 §2).
+    fn try_putstatic_body(name: &str, value: i32) -> Body {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let assign = Stmt::Assign {
+            op: None,
+            target: LValue::Field {
+                target: None,
+                owner: ClassRef::new("demo/T"),
+                name: Arc::from(name),
+                desc: TypeRef::int(),
+                is_static: true,
+            },
+            value: Expr::new(ExprKind::Const(Constant::Int(value)), int, 0),
+        };
+        Body {
+            root: Stmt::Seq(vec![
+                Stmt::Try {
+                    resources: Vec::new(),
+                    body: Box::new(assign),
+                    catches: Vec::new(),
+                    finally_: Some(Box::new(Stmt::Empty)),
                 },
                 Stmt::Return(None),
             ]),
@@ -3040,7 +3088,9 @@ mod tests {
             )],
             Vec::new(),
         );
-        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &[])
+        // The IR body still claims the store; only the classfile decides.
+        let bodies = vec![Some(putstatic_body("MISSING", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
             .expect("prepare")
             .unit;
         assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
@@ -3082,7 +3132,7 @@ mod tests {
                 "COMPUTED",
                 None,
             )],
-            vec![method("<clinit>", "()V", AccessFlags::STATIC)],
+            vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("COMPUTED", 3))];
         let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
@@ -3101,7 +3151,7 @@ mod tests {
                 "X",
                 Some(Constant::Int(7)),
             )],
-            vec![method("<clinit>", "()V", AccessFlags::STATIC)],
+            vec![clinit_with_writes(&[("X", TypeRef::int())])],
         );
         let bodies = vec![Some(putstatic_body("X", 3))];
         let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
@@ -3113,5 +3163,55 @@ mod tests {
             .diags
             .iter()
             .any(|diag| diag.code == DiagCode::SugarDiverged));
+    }
+
+    /// ADR 0029 §2: the write test reads `<clinit>`'s bytecode, not the IR-B
+    /// body. A store the old walker could not see still keeps the declaration
+    /// blank and the assignment in `static {}`.
+    #[test]
+    fn a_store_inside_a_try_still_blanks_the_declaration() {
+        let class = sample_class(
+            vec![int_field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "COMPUTED",
+                None,
+            )],
+            vec![clinit_with_writes(&[("COMPUTED", TypeRef::int())])],
+        );
+        let bodies = vec![Some(try_putstatic_body("COMPUTED", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
+        assert!(unit.root.fields[0].init.is_none());
+        assert!(unit.root.static_init.is_some());
+        assert!(unit.diags.is_empty());
+    }
+
+    /// The address part of the predicate: a `putstatic` whose owner is another
+    /// class says nothing about this class's field, so the truly unwritten
+    /// blank final keeps its zero-value fallback and its diagnostic.
+    #[test]
+    fn a_store_to_another_class_does_not_blank_the_declaration() {
+        let class = sample_class(
+            vec![int_field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "MISSING",
+                None,
+            )],
+            vec![clinit_with_writes_to(
+                "demo/Other",
+                &[("MISSING", TypeRef::int())],
+            )],
+        );
+        // The IR body still claims the store; only the classfile decides.
+        let bodies = vec![Some(putstatic_body("MISSING", 3))];
+        let unit = prepare(&class, &NestPlan::default(), &SyntheticPlan::new(), &bodies)
+            .expect("prepare")
+            .unit;
+        assert_eq!(constant_int(&unit.root.fields[0].init), Some(0));
+        assert!(unit
+            .diags
+            .iter()
+            .any(|diag| diag.code == DiagCode::Unrepresentable));
     }
 }
