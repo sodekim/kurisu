@@ -100,6 +100,8 @@ v0.2 的 T1 要面对三个新事实：
 - 档 2（宿主方法失败 + 独立回退，退出 4）不进 T1；独立回退的 `.java` 形态由档 3/4 的 exit-0 unit 覆盖。占位体与档 2 的退出码在 #53 断言。
 - 沿用 v0.1 §9.3：golden 变更必须人工评审，CI 没有 `--bless`；提交说明写清哪个 pass/ADR 导致变化；region dump 继续留在 `tests/regions/`。
 
+> **v0.3 补充（[ADR 0036](./0036-v03-verification-matrix.md) §3）**：registry 30 → 38、单类 golden 33 → 39；v0.1 单类 golden 的内容 churn 被接受（布局与注册方式仍按 §1 不动），大面积变化按「一 pass 一提交 + 机械谓词 + `@Override` 最后」评审。三形态与双跑保持全量。
+
 ## 考虑过的选项
 
 - **批次也平铺成 `tests/golden/<Unit>/<pkg>.<Class>.java`。** 被拒。v0.2 T1 的目的就是钉输出目录结构；平铺会丢掉包路径、折叠后「没有 `Outer$Inner.java`」和独立回退「有 `Outer$1.java`」这两个断言。
