@@ -15,7 +15,7 @@ v0.1 实测（`temurin-8.0.504+1` 编译，本票基线的二进制）：
 
 v0.1 还有三条明确边界：`@Override` 零输出；`MethodParameters` 不读；`Signature` 只打印不进格。本 ADR 不改变这三条。
 
-> **v0.3 修订（[ADR 0029](./0029-sugar-restoration.md) §5）**：「`@Override` 零输出」被 §9.1 收窄成「只合成 `@Override` 这一种注解，且只是祖先方法的存在性查询」；成员重解析、注解输出框架、`MethodParameters` 与泛型实参推断仍不做。
+> **v0.3 修订（[ADR 0030](./0030-sugar-restoration.md) §5）**：「`@Override` 零输出」被 §9.1 收窄成「只合成 `@Override` 这一种注解，且只是祖先方法的存在性查询」；成员重解析、注解输出框架、`MethodParameters` 与泛型实参推断仍不做。
 
 > 与 ADR 0014/0022 的「单类输入未给 `-cp` 时逐字节保持 v0.1」的关系：本 ADR 的唯一例外是 §2 中**两支类型不同**的三元/phi 形状——v0.1 取某一支，可能取到较窄的一支，产出不可编译或运行期 CCE 的代码。两支类型相同的形状（含声明父类、两支同为 `Derived` 的常见形状）逐字节不变。
 
@@ -117,7 +117,7 @@ fn is_subtype(&self, from: &ClassRef, to: &ClassRef) -> Verdict
 - 不读 `MethodParameters`；参数名仍是 LVT 优先、`p0..pn` 兜底（ADR 0006）。
 - 不输出 `@Override`（注解输出不在 v0.2；`analyseOverrides` 类能力留到注解立项之后）。
 
-> **v0.3 修订（[ADR 0029](./0029-sugar-restoration.md) §5）**：`@Override` 改为合成，但只此一种注解，且判定是只读的祖先成员存在性查询（§9.1）；注解输出框架、成员重解析仍不做。
+> **v0.3 修订（[ADR 0030](./0030-sugar-restoration.md) §5）**：`@Override` 改为合成，但只此一种注解，且判定是只读的祖先成员存在性查询（§9.1）；注解输出框架、成员重解析仍不做。
 
 ### 9 明确不做与降级表
 
@@ -143,7 +143,7 @@ fn is_subtype(&self, from: &ClassRef, to: &ClassRef) -> Verdict
 
 ### 9.1 `@Override`：存在性查询（v0.3 修订）
 
-`@Override` 是 `RetentionPolicy.SOURCE`，classfile 里没有 `java/lang/Override`，只能从继承关系合成。v0.3 做它，但**只做存在性查询**，判定条件与三态口径见 [ADR 0029](./0029-sugar-restoration.md) §5（本 ADR 不重复）。
+`@Override` 是 `RetentionPolicy.SOURCE`，classfile 里没有 `java/lang/Override`，只能从继承关系合成。v0.3 做它，但**只做存在性查询**，判定条件与三态口径见 [ADR 0030](./0030-sugar-restoration.md) §5（本 ADR 不重复）。
 
 划界（本 ADR 的承诺从 v0.1/v0.2 延续下来）：
 
