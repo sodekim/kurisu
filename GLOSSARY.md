@@ -400,7 +400,7 @@ _Avoid_: 期望值、golden、阈值表
 _Avoid_: 回归、差异
 
 **重签 (Re-sign)**:
-用一次**全量**运行重新产生**基线**并单独提交、人工评审的动作；`schema` 变化后的首次签名也是重签（没有旧基线可回退时仍要带起点表）。重签允许计数合法上升，但必须在提交说明的 delta 表里解释；v0.3 起的签名时点与终签三条线见 [ADR 0035](docs/adr/0035-v03-verification-matrix.md)，baseline 再生纪律见 [ADR 0026](docs/adr/0026-t2-unit-baseline-ratchet.md)。
+用一次**全量**运行重新产生**基线**并单独提交、人工评审的动作；`schema` 变化后的首次签名也是重签（没有旧基线可回退时仍要带起点表）。重签允许计数合法上升，但必须在提交说明的 delta 表里解释；v0.3 起的签名时点与终签三条线见 [ADR 0036](docs/adr/0036-v03-verification-matrix.md)，baseline 再生纪律见 [ADR 0026](docs/adr/0026-t2-unit-baseline-ratchet.md)。
 _Avoid_: 更新基线、bless、刷新期望
 
 ### 验证

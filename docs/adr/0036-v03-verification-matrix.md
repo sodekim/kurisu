@@ -2,6 +2,8 @@
 
 状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#89](https://github.com/sodekim/kurisu/issues/89)「v0.3 验证矩阵与 golden/baseline 重签」。输入是 [ADR 0019](./0019-recompile-contract.md)（整树重编译契约与 §6.1–§6.3 身份边界，v0.3 修订来自票 [#87](https://github.com/sodekim/kurisu/issues/87)）、[ADR 0024](./0024-t1-unit-golden.md)（T1 单元 golden）、[ADR 0026](./0026-t2-unit-baseline-ratchet.md)（T2 分层 ratchet）、[ADR 0027](./0027-t0-cross-classfile-fixtures.md)（T0 矩阵）、[ADR 0029](./0029-static-init-drop.md)（静态初始化丢弃）、[ADR 0030](./0030-sugar-restoration.md)（四项糖）、[ADR 0031](./0031-array-type-shape.md)（数组形态）、[ADR 0032](./0032-t2-compile-gate.md)（可编译性门）、[ADR 0033](./0033-dotted-or-flat-class-names.md)（`$` 拼写）、[ADR 0034](./0034-nested-outer-instance-levels.md)（嵌套外部实例），以及 v0.2 在 `main@cac8765` 上的矩阵实测。
 
+> **编号说明**：本票与 [#93](https://github.com/sodekim/kurisu/issues/93) 并发落定，对方先占 0035（`0035-standalone-self-containment.md`，分支 `t3/standalone-fallback-host-private-nested-types`），本文因此取 **0036**。全局索引由 [#90](https://github.com/sodekim/kurisu/issues/90) 统一复核。
+
 本文只定**证据的组织方式**：哪些修复族用什么容器证明、T0/T1 的增量、`schema = 3` 什么时候签、大面积 golden 变化怎么评审、三条率怎么算「不回退」、哪些门进 CI、验收文档长什么样。判据、字段与产物形态分别属于上面各篇 ADR，本文不重开。
 
 ## 背景
