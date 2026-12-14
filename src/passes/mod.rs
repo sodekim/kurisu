@@ -12,6 +12,7 @@ mod names;
 mod new_object;
 mod short_circuit;
 mod string_concat;
+mod string_switch;
 mod synchronized;
 mod ternary;
 mod try_resources;
@@ -23,6 +24,7 @@ use crate::model::{Ctx, SyntheticPlan, UnitPlan};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PassId {
     Coalesce,
+    StringSwitch,
     Accessors,
     EnumSwitch,
     TryResources,
@@ -39,8 +41,9 @@ pub enum PassId {
 }
 
 impl PassId {
-    pub const ALL: [PassId; 14] = [
+    pub const ALL: [PassId; 15] = [
         PassId::Coalesce,
+        PassId::StringSwitch,
         PassId::Accessors,
         PassId::EnumSwitch,
         PassId::TryResources,
@@ -59,6 +62,7 @@ impl PassId {
     pub fn name(self) -> &'static str {
         match self {
             PassId::Coalesce => "coalesce",
+            PassId::StringSwitch => "string_switch",
             PassId::Accessors => "accessors",
             PassId::EnumSwitch => "enum_switch",
             PassId::TryResources => "try_resources",
@@ -109,6 +113,7 @@ pub(crate) fn pipeline(
                 diags.extend(pass_diags);
                 stats
             }
+            PassId::StringSwitch => string_switch::run(body),
             PassId::Accessors => accessors::run(body, ctx, unit, synth, &mut diags)?,
             PassId::EnumSwitch => enum_switch::run(body, ctx, unit, synth, &mut diags)?,
             PassId::TryResources => try_resources::run(body),
@@ -129,4 +134,42 @@ pub(crate) fn pipeline(
         }
     }
     Ok((report, diags, snapshot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PassId;
+
+    #[test]
+    fn pass_registry_has_fifteen_with_string_switch_second() {
+        assert_eq!(PassId::ALL.len(), 15);
+        assert_eq!(PassId::ALL[0], PassId::Coalesce);
+        assert_eq!(PassId::ALL[1], PassId::StringSwitch);
+        assert_eq!(PassId::ALL[2], PassId::Accessors);
+        let names: Vec<&str> = PassId::ALL.iter().map(|pass| pass.name()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "coalesce",
+                "string_switch",
+                "accessors",
+                "enum_switch",
+                "try_resources",
+                "finally",
+                "synchronized",
+                "names",
+                "new_object",
+                "short_circuit",
+                "ternary",
+                "string_concat",
+                "loop_form",
+                "array_init",
+                "compound_assign",
+            ]
+        );
+        assert_eq!(
+            PassId::from_name("string_switch"),
+            Some(PassId::StringSwitch)
+        );
+    }
 }
