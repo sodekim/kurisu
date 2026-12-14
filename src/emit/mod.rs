@@ -766,6 +766,7 @@ fn prepare_input_class_inner(
                 accessor_marker: false,
                 override_annotation,
                 stub: None,
+                param_slots: None,
             }),
             MethodDecision::Drop => {
                 // javac regenerates `$deserializeLambda$` from the source's
@@ -797,6 +798,7 @@ fn prepare_input_class_inner(
                     accessor_marker: true,
                     override_annotation,
                     stub: None,
+                    param_slots: None,
                 });
             }
             MethodDecision::Helper => {
@@ -820,6 +822,7 @@ fn prepare_input_class_inner(
                     accessor_marker: false,
                     override_annotation,
                     stub: None,
+                    param_slots: None,
                 });
             }
         }
@@ -1443,6 +1446,7 @@ fn apply_unit_refs(
             accessor_marker: false,
             override_annotation: false,
             stub: Some(DiagCode::Unrepresentable),
+            param_slots: None,
         });
     }
     for ((owner, _), ctor) in &refs.ctors {
@@ -1487,6 +1491,7 @@ fn apply_unit_refs(
             accessor_marker: false,
             override_annotation: false,
             stub: Some(DiagCode::Unrepresentable),
+            param_slots: None,
         });
     }
     Ok(())

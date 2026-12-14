@@ -1426,6 +1426,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub,
+            param_slots: None,
         }
     }
 

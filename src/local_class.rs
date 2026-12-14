@@ -523,11 +523,11 @@ fn place_one(
             &decl_name,
             host_is_static,
         );
-        let (mode, bindings) = match folded {
+        let (mode, bindings, capture_params) = match folded {
             Some(folded) => folded,
             // ADR 0035 §2: a class that must not fall back standalone can keep
             // its synthetic capture members (tier 1) instead of failing.
-            None if illegal.contains(&decl_name) => (FoldMode::Snapshot, Vec::new()),
+            None if illegal.contains(&decl_name) => (FoldMode::Snapshot, Vec::new(), Vec::new()),
             None => return standalone(candidate, outcome, DiagCode::CaptureDiverged, illegal),
         };
         candidate.decl.captures = bindings;
@@ -542,9 +542,9 @@ fn place_one(
             &host_name,
             host_slot,
             if mode == FoldMode::Clean {
-                capture_fields(&class).len()
+                &capture_params
             } else {
-                0
+                &[]
             },
         ) {
             return standalone(
@@ -2118,15 +2118,15 @@ fn fold_captures(
     call_sites: &[Vec<Expr>],
     target: &ClassRef,
     host_is_static: bool,
-) -> Option<(FoldMode, Vec<CaptureBinding>)> {
+) -> Option<(FoldMode, Vec<CaptureBinding>, Vec<usize>)> {
     let captures = capture_fields(class);
     if captures.is_empty() {
-        return Some((FoldMode::Clean, Vec::new()));
+        return Some((FoldMode::Clean, Vec::new(), Vec::new()));
     }
     // ADR 0035 §2: a local class with no use point still inlines at the start
     // of the host body; its captures stay as synthetic fields/parameters.
     if call_sites.is_empty() {
-        return Some((FoldMode::Snapshot, Vec::new()));
+        return Some((FoldMode::Snapshot, Vec::new(), Vec::new()));
     }
     let ctor = decl
         .methods
@@ -2144,7 +2144,16 @@ fn fold_captures(
     let body = decl.methods.get(ctor)?.body.clone()?;
     let desc = decl.methods.get(ctor)?.info.desc.clone();
     let param_map = capture_param_map(&body, &captures, &desc);
-    if param_map.len() != captures.len() || call_sites.is_empty() {
+    let mut capture_params: Vec<usize> = param_map.values().copied().collect();
+    capture_params.sort_unstable();
+    capture_params.dedup();
+    if param_map.len() != captures.len()
+        || capture_params.len() != captures.len()
+        || capture_params
+            .iter()
+            .any(|index| *index >= desc.params.len())
+        || call_sites.is_empty()
+    {
         return None;
     }
     let mut sources: Vec<Option<Expr>> = vec![None; captures.len()];
@@ -2166,7 +2175,7 @@ fn fold_captures(
         })
     });
     if !safe {
-        return Some((FoldMode::Snapshot, Vec::new()));
+        return Some((FoldMode::Snapshot, Vec::new(), Vec::new()));
     }
     let bindings: Vec<CaptureBinding> = sources
         .iter()
@@ -2189,7 +2198,7 @@ fn fold_captures(
             continue;
         };
         if field_names.contains(&name) {
-            return Some((FoldMode::Snapshot, Vec::new()));
+            return Some((FoldMode::Snapshot, Vec::new(), Vec::new()));
         }
         if var_names.contains(&name) {
             conflicting.insert(name);
@@ -2221,27 +2230,38 @@ fn fold_captures(
         );
         method.body = Some(body);
     }
-    let capture_count = captures.len();
+    // javac appends the captured values after the declared parameters, so
+    // captures are not a leading run: remove exactly the parameters
+    // `capture_param_map` identified and keep each remaining parameter's
+    // original JVM slot. The body still references those slots.
+    let slots = ctor_param_slots(&desc);
+    let mut params = Vec::with_capacity(desc.params.len() - capture_params.len());
+    let mut param_slots = Vec::with_capacity(params.capacity());
+    for (index, param) in desc.params.iter().enumerate() {
+        if capture_params.binary_search(&index).is_ok() {
+            continue;
+        }
+        params.push(param.clone());
+        param_slots.push(slots[index]);
+    }
+    let mut desc = desc;
+    desc.params = params;
     for method in &mut decl.methods {
         if &*method.info.name != "<init>" {
             continue;
         }
-        let mut desc = method.info.desc.clone();
-        if desc.params.len() < capture_count {
-            return None;
-        }
-        desc.params.drain(0..capture_count);
         method.info = Arc::new(MethodInfo {
             flags: method.info.flags,
             name: method.info.name.clone(),
-            desc,
+            desc: desc.clone(),
             signature: None,
             exceptions: method.info.exceptions.clone(),
             code: None,
         });
         method.elided_params = 0;
+        method.param_slots = Some(param_slots.clone());
     }
-    Some((FoldMode::Clean, bindings))
+    Some((FoldMode::Clean, bindings, capture_params))
 }
 
 /// Captured arguments from different call sites are the same source when
@@ -2390,17 +2410,24 @@ fn is_synthetic_this(name: &str) -> bool {
     })
 }
 
-fn capture_param_map(
-    body: &Body,
-    captures: &[Arc<FieldInfo>],
-    desc: &MethodDescriptor,
-) -> BTreeMap<String, usize> {
-    let mut slots = Vec::new();
+/// JVM slots of a constructor descriptor's parameters: `this` occupies slot 0,
+/// so the first descriptor parameter starts at slot 1.
+fn ctor_param_slots(desc: &MethodDescriptor) -> Vec<u16> {
+    let mut slots = Vec::with_capacity(desc.params.len());
     let mut slot = 1u16;
     for param in &desc.params {
         slots.push(slot);
         slot = slot.saturating_add(param.slot_width());
     }
+    slots
+}
+
+fn capture_param_map(
+    body: &Body,
+    captures: &[Arc<FieldInfo>],
+    desc: &MethodDescriptor,
+) -> BTreeMap<String, usize> {
+    let slots = ctor_param_slots(desc);
     let mut map = BTreeMap::new();
     let names: BTreeSet<&str> = captures.iter().map(|field| &*field.name).collect();
     let Stmt::Seq(stmts) = &body.root else {
@@ -2590,7 +2617,7 @@ fn insert_local_class(
     target: &ClassRef,
     host: &ClassRef,
     slot: HostSlot,
-    drop_args: usize,
+    drop_params: &[usize],
 ) -> bool {
     let decl = candidate.decl.clone();
     let host_decl = if let Some(decl) = find_class_mut(&mut unit.root, host.as_str()) {
@@ -2608,8 +2635,8 @@ fn insert_local_class(
     let Some(body) = host_body_mut(host_decl, slot) else {
         return false;
     };
-    if drop_args > 0 {
-        prune_capture_args(&mut body.root, target, drop_args);
+    if !drop_params.is_empty() {
+        prune_capture_args(&mut body.root, target, drop_params);
     }
     insert_local_in_body(body, target, decl) > 0
 }
@@ -2621,49 +2648,49 @@ fn host_body_mut(decl: &mut ClassDecl, slot: HostSlot) -> Option<&mut Body> {
     }
 }
 
-fn prune_capture_args(stmt: &mut Stmt, target: &ClassRef, drop_args: usize) {
+fn prune_capture_args(stmt: &mut Stmt, target: &ClassRef, drop_params: &[usize]) {
     if let Stmt::LocalClass(class) = stmt {
-        prune_capture_args_decl(class, target, drop_args);
+        prune_capture_args_decl(class, target, drop_params);
     }
     for expr in stmt_exprs_mut(stmt) {
-        prune_capture_args_expr(expr, target, drop_args);
+        prune_capture_args_expr(expr, target, drop_params);
     }
     for child in stmt_children_mut(stmt) {
-        prune_capture_args(child, target, drop_args);
+        prune_capture_args(child, target, drop_params);
     }
 }
 
-fn prune_capture_args_decl(decl: &mut ClassDecl, target: &ClassRef, drop_args: usize) {
+fn prune_capture_args_decl(decl: &mut ClassDecl, target: &ClassRef, drop_params: &[usize]) {
     for field in &mut decl.fields {
         if let Some(init) = &mut field.init {
-            prune_capture_args_expr(&mut init.expr, target, drop_args);
+            prune_capture_args_expr(&mut init.expr, target, drop_params);
         }
     }
     for method in &mut decl.methods {
         if let Some(body) = &mut method.body {
-            prune_capture_args(&mut body.root, target, drop_args);
+            prune_capture_args(&mut body.root, target, drop_params);
         }
     }
     if let Some(body) = &mut decl.initializer {
-        prune_capture_args(&mut body.root, target, drop_args);
+        prune_capture_args(&mut body.root, target, drop_params);
     }
     if let Some(body) = &mut decl.static_init {
-        prune_capture_args(&mut body.root, target, drop_args);
+        prune_capture_args(&mut body.root, target, drop_params);
     }
     for inner in &mut decl.inner {
-        prune_capture_args_decl(inner, target, drop_args);
+        prune_capture_args_decl(inner, target, drop_params);
     }
     for constant in &mut decl.enum_constants {
         for arg in &mut constant.args {
-            prune_capture_args_expr(arg, target, drop_args);
+            prune_capture_args_expr(arg, target, drop_params);
         }
         if let Some(body) = &mut constant.body {
-            prune_capture_args_decl(body, target, drop_args);
+            prune_capture_args_decl(body, target, drop_params);
         }
     }
 }
 
-fn prune_capture_args_expr(expr: &mut Expr, target: &ClassRef, drop_args: usize) {
+fn prune_capture_args_expr(expr: &mut Expr, target: &ClassRef, drop_params: &[usize]) {
     if let ExprKind::Invoke {
         kind: crate::model::InvokeKind::Special,
         name,
@@ -2674,15 +2701,23 @@ fn prune_capture_args_expr(expr: &mut Expr, target: &ClassRef, drop_args: usize)
         if &**name == "<init>"
             && matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::New(class)) if class == target)
         {
-            let end = (1 + drop_args).min(args.len());
-            args.drain(1..end);
+            // `args[0]` is the `new` receiver; `args[1 + i]` is the value of
+            // descriptor parameter `i`. Captures are not a leading run, so
+            // drop exactly the recorded parameter positions.
+            let old = std::mem::take(args);
+            *args = old
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| *index == 0 || !drop_params.contains(&(index - 1)))
+                .map(|(_, arg)| arg)
+                .collect();
         }
     }
     if let ExprKind::NewAnon { class, .. } = &mut expr.kind {
-        prune_capture_args_decl(class, target, drop_args);
+        prune_capture_args_decl(class, target, drop_params);
     }
     for_each_expr_child_mut(expr, &mut |child| {
-        prune_capture_args_expr(child, target, drop_args)
+        prune_capture_args_expr(child, target, drop_params)
     });
 }
 
@@ -3827,6 +3862,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         }
     }
 
@@ -3983,6 +4019,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         });
         let (mut used, fields) = collect_decl_names(&decl);
         used.extend(fields);
@@ -4046,6 +4083,158 @@ mod tests {
             code: None,
         }));
         assert!(has_static_members(&with_clinit));
+    }
+
+    #[test]
+    fn fold_captures_keeps_declared_parameters_and_their_slots() {
+        // javac orders a local class constructor as `(outer this?, declared
+        // parameters..., captured values...)`: captures are not a leading run.
+        // This descriptor is `(H, String value, int seed)` with `value`
+        // declared and `seed` captured.
+        let host = ClassRef::new("demo/H");
+        let target = ClassRef::new("demo/H$1Local");
+        let string = TypeRef::Class(ClassRef::new("java/lang/String"));
+        let class = ClassFile {
+            major: 52,
+            access: AccessFlags::empty(),
+            signature: None,
+            this_class: target.clone(),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            fields: vec![
+                Arc::new(FieldInfo {
+                    flags: AccessFlags::FINAL,
+                    name: Arc::from("value"),
+                    desc: string.clone(),
+                    signature: None,
+                    constant: None,
+                }),
+                Arc::new(FieldInfo {
+                    flags: AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+                    name: Arc::from("this$0"),
+                    desc: TypeRef::Class(host.clone()),
+                    signature: None,
+                    constant: None,
+                }),
+                Arc::new(FieldInfo {
+                    flags: AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+                    name: Arc::from("val$seed"),
+                    desc: TypeRef::int(),
+                    signature: None,
+                    constant: None,
+                }),
+            ],
+            methods: Vec::new(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        };
+
+        let mut ctor_types = TypeTable::default();
+        let this_ty = ctor_types.add_resolved(TypeRef::Class(target.clone()));
+        let string_ty = ctor_types.add_resolved(string.clone());
+        let int_ty = ctor_types.add_resolved(TypeRef::int());
+        let local0 = LocalId::new(0, 0);
+        let local1 = LocalId::new(1, 0);
+        let local2 = LocalId::new(2, 0);
+        let local3 = LocalId::new(3, 0);
+        let field_assign = |name: &str, desc: TypeRef, slot: LocalId, slot_ty| Stmt::Assign {
+            target: LValue::Field {
+                target: Some(Expr::new(ExprKind::Local(local0), this_ty, 0)),
+                owner: target.clone(),
+                name: Arc::from(name),
+                desc,
+                is_static: false,
+            },
+            op: None,
+            value: Expr::new(ExprKind::Local(slot), slot_ty, 0),
+        };
+        let ctor_body = Body {
+            root: Stmt::Seq(vec![
+                field_assign("this$0", TypeRef::Class(host.clone()), local1, this_ty),
+                field_assign("value", string.clone(), local2, string_ty),
+                field_assign("val$seed", TypeRef::int(), local3, int_ty),
+            ]),
+            types: ctor_types,
+            vars: VarTable::default(),
+        };
+        let mut decl = decl("demo/H$1Local");
+        let mut ctor = method_decl(method_info(
+            "<init>",
+            "(Ldemo/H;Ljava/lang/String;I)V",
+            None,
+        ));
+        ctor.body = Some(ctor_body);
+        decl.methods.push(ctor);
+
+        let mut host_types = TypeTable::default();
+        let host_int = host_types.add_resolved(TypeRef::int());
+        let mut host_vars = VarTable::default();
+        host_vars.insert(crate::ir::table::VarInfo {
+            local: local1,
+            name: Some(Arc::from("seed")),
+            ty: host_int,
+            decl_bci: None,
+            range: None,
+            is_param: true,
+            is_this: false,
+            synthetic: false,
+        });
+        let host_body = Body {
+            root: Stmt::Seq(Vec::new()),
+            types: host_types,
+            vars: host_vars,
+        };
+        let call_sites = vec![vec![
+            Expr::new(ExprKind::New(target.clone()), host_int, 0),
+            Expr::new(ExprKind::Local(local0), host_int, 0),
+            Expr::new(ExprKind::Const(crate::model::Constant::Int(1)), host_int, 0),
+            Expr::new(ExprKind::Local(local1), host_int, 0),
+        ]];
+
+        let folded = fold_captures(&mut decl, &class, &host_body, &call_sites, &target, false)
+            .expect("captures fold");
+        assert!(matches!(folded.0, FoldMode::Clean));
+        assert_eq!(folded.1.len(), 2);
+        let ctor = &decl.methods[0];
+        assert_eq!(ctor.info.desc.to_string(), "(Ljava/lang/String;)V");
+        assert_eq!(ctor.param_slots, Some(vec![2]));
+        assert_eq!(folded.2, vec![0, 2]);
+    }
+
+    #[test]
+    fn prune_capture_args_drops_the_captured_parameter_positions() {
+        let target = ClassRef::new("demo/H$1Local");
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let arg =
+            |value: i32| Expr::new(ExprKind::Const(crate::model::Constant::Int(value)), int, 0);
+        let mut expr = Expr::new(
+            ExprKind::Invoke {
+                kind: crate::model::InvokeKind::Special,
+                owner: target.clone(),
+                name: Arc::from("<init>"),
+                desc: MethodDescriptor::parse("(Ldemo/H;Ljava/lang/String;I)V")
+                    .expect("descriptor"),
+                args: vec![
+                    Expr::new(ExprKind::New(target.clone()), int, 0),
+                    arg(1), // this$0
+                    arg(2), // declared `value`
+                    arg(3), // captured seed
+                ],
+            },
+            int,
+            0,
+        );
+        prune_capture_args_expr(&mut expr, &target, &[0, 2]);
+        let ExprKind::Invoke { args, .. } = &expr.kind else {
+            panic!("expected an invoke");
+        };
+        assert_eq!(args.len(), 2, "New plus the declared argument");
+        assert!(matches!(
+            args[1].kind,
+            ExprKind::Const(crate::model::Constant::Int(2))
+        ));
     }
 
     #[test]
