@@ -326,7 +326,7 @@ _Avoid_: 可解析、语法正确
 _Avoid_: 全量编译、增量编译（用于指代本概念时）
 
 **重编译门 (Recompile Gate)**:
-验证层对**输出树**执行**整树重编译**、断言每个输出单元的顶层类与**独立回退类**身份、并对带入口的 fixture 比较行为 diff 的硬门。
+验证层对**输出树**执行**整树重编译**、断言每个输出单元的顶层类与**独立回退类**身份、并对带入口的 fixture 比较行为 diff 的硬门；T0/T1 的硬门，T2 的**可编译性门**不是它，只计数不断言身份。
 _Avoid_: 编译检查、构建验证
 
 **goto 等价物**:
@@ -376,7 +376,7 @@ _Avoid_: 回退、忽略
 ### 语料与基线
 
 **基线 (Baseline)**:
-按**输入单元**聚合的 T2 计数快照，用来判定「不回退」；它不是 golden，不记逐类 verdict，不重编译，也不做绝对值判定。
+按**输入单元**聚合的 T2 计数快照，用来判定「不回退」；它不是 golden，不记逐类 verdict；编译面以 `[compile]` 子表只记计数与**错误族**，不做行为或身份判定，也不做绝对值判定（[ADR 0029](docs/adr/0029-t2-compile-gate.md)）。
 _Avoid_: 期望值、golden、阈值表
 
 **翻转 (Verdict Flip)**:
@@ -400,3 +400,19 @@ _Avoid_: 输出文本、日志行
 **物化变更 (Fixture Mutation)**:
 物化时对 javac 产物做的确定性改写：剔除/复制/重定位条目、改 major、截断、损坏 zip；只声明在**单元用例**上，不进单元 fixture 本身（[ADR 0027](docs/adr/0027-t0-cross-classfile-fixtures.md)）。
 _Avoid_: 预处理、样本篡改
+
+**可编译性门 (Compile Gate)**:
+T2 对每个**输入单元**的**输出树**执行一次**整树重编译**、按**错误族**计数的验证面；只做 ratchet，不做行为或身份判定（[ADR 0029](docs/adr/0029-t2-compile-gate.md)）。
+_Avoid_: 编译门、T2 重编译门、编译检查
+
+**错误族 (Error Family)**:
+javac 诊断按 `compiler.err.*` key 归入 syntax / symbol / semantic / other 四桶的分类单位；一条诊断算一个不同出错位置，key 跨版本稳定、文案不稳定。
+_Avoid_: 错误类型、错误类别、诊断族
+
+**区制 (Regime)**:
+一次**整树重编译**实际到达的 javac 阶段（`parse` / `enter` / `attr` / `flow` / `complete`）；解析族有错时语义族一条不出，所以族计数只在同一区制内可比（[ADR 0029](docs/adr/0029-t2-compile-gate.md)）。
+_Avoid_: 阶段、停止阶段、phase
+
+**编译门依赖 (Compile Classpath)**:
+只服务**可编译性门**的 per-unit 依赖 jar 清单（`MANIFEST.toml` 的 `compile_cp`），与 ADR 0019 §3 的 javac classpath、运行时 classpath 并列为第三条；不喂给解压运行。
+_Avoid_: 依赖清单、第三方依赖
