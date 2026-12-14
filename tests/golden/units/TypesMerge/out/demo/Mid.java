@@ -6,7 +6,6 @@ public class Mid extends demo.Top {
         return;
     }
 
-    @Override
     public String name() {
         return "mid";
     }

@@ -142,12 +142,27 @@ impl<'a> TypeHierarchy<'a> {
     /// only `Yes` may print `@Override`. Interfaces are excluded as the
     /// declaration class, and any unresolved, truncated or cyclic ancestor
     /// degrades the whole query to `Unknown` (which prints nothing).
+    #[cfg(test)]
     pub(crate) fn overrides(&self, declaring: &ClassRef, method: &MethodInfo) -> Verdict {
+        self.overrides_with(declaring, method, &|_| true)
+    }
+
+    /// Same query with an ancestor-scope predicate. The batch layer restricts
+    /// ancestors to the same output unit (or classes outside the input unit)
+    /// because a failed or missing sibling class is not printed in the
+    /// decompiled tree; a printed `@Override` must be provable there.
+    pub(crate) fn overrides_with(
+        &self,
+        declaring: &ClassRef,
+        method: &MethodInfo,
+        ancestor_allowed: &dyn Fn(&ClassRef) -> bool,
+    ) -> Verdict {
         if &*method.name == "<init>"
             || &*method.name == "<clinit>"
             || method
                 .flags
                 .intersects(AccessFlags::STATIC | AccessFlags::PRIVATE)
+            || method_signature_has_vars(method)
         {
             return Verdict::No;
         }
@@ -162,7 +177,16 @@ impl<'a> TypeHierarchy<'a> {
             return Verdict::Unknown;
         }
         for ancestor in &ancestors.classes {
-            if ancestor == declaring {
+            if ancestor == declaring || !ancestor_allowed(ancestor) {
+                continue;
+            }
+            // Annotation types lose their element methods in the printed
+            // `@interface` form; never synthesize `@Override` against them.
+            if self
+                .ctx
+                .class_flags(ancestor)
+                .is_some_and(|flags| flags.contains(AccessFlags::ANNOTATION))
+            {
                 continue;
             }
             for candidate in self.ctx.methods_named(ancestor, &method.name) {
@@ -312,6 +336,47 @@ impl<'a> TypeHierarchy<'a> {
         self.ctx
             .class_flags(class)
             .is_some_and(|flags| flags.contains(AccessFlags::INTERFACE))
+    }
+}
+
+/// A declaring method whose own generic signature mentions type variables
+/// cannot be safely matched against erased ancestor methods: javac checks
+/// the source signature, not the erased descriptor. Missing or unparsable
+/// signatures are also treated as unsafe (conservative, never prints).
+fn method_signature_has_vars(method: &MethodInfo) -> bool {
+    let Some(raw) = &method.signature else {
+        return false;
+    };
+    let Ok(sig) = crate::model::signature::parse_method(raw.as_str()) else {
+        return true;
+    };
+    !sig.type_params.is_empty()
+        || sig.params.iter().any(type_sig_has_vars)
+        || type_sig_has_vars(&sig.ret)
+        || sig.throws.iter().any(type_sig_has_vars)
+}
+
+fn type_sig_has_vars(ty: &crate::model::signature::TypeSig) -> bool {
+    use crate::model::signature::TypeSig;
+    match ty {
+        TypeSig::Var(_) => true,
+        TypeSig::Array(elem) => type_sig_has_vars(elem),
+        TypeSig::Class(class) => {
+            class
+                .segments
+                .iter()
+                .any(|segment| segment.args.iter().any(type_arg_has_vars))
+                || class.args.iter().any(type_arg_has_vars)
+        }
+        TypeSig::Primitive(_) => false,
+    }
+}
+
+fn type_arg_has_vars(arg: &crate::model::signature::TypeArg) -> bool {
+    use crate::model::signature::TypeArg;
+    match arg {
+        TypeArg::Any => false,
+        TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => type_sig_has_vars(ty),
     }
 }
 
@@ -710,6 +775,69 @@ mod tests {
             ),
             Verdict::Unknown
         );
+    }
+
+    #[test]
+    fn override_query_skips_generic_declarers_annotations_and_out_of_scope_ancestors() {
+        let mut ctx = MapCtx::new("demo/Child");
+        ctx.see_super("demo/Child", Some("demo/Base"));
+        ctx.see_super("demo/Base", Some(OBJECT));
+        ctx.see_flags("demo/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Base", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_method(
+            "demo/Base",
+            "get",
+            "()Ljava/lang/Object;",
+            AccessFlags::PUBLIC,
+        );
+        ctx.see_flags(
+            "demo/Ann",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE | AccessFlags::ANNOTATION,
+        );
+        ctx.see_interfaces("demo/Child", &["demo/Ann"]);
+        ctx.see_super("demo/Ann", Some(OBJECT));
+        ctx.see_method(
+            "demo/Ann",
+            "value",
+            "()Ljava/lang/String;",
+            AccessFlags::PUBLIC,
+        );
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&ctx, &report, &cache);
+
+        // The candidate's generic signature is fine: P32's covariant bridge
+        // declaring method itself has no type variables.
+        let bridge = method("get", "()Ljava/lang/String;", AccessFlags::empty());
+        assert_eq!(
+            overrides_hierarchy.overrides(&class("demo/Child"), &bridge),
+            Verdict::Yes
+        );
+
+        // A declaring method whose own signature mentions a type variable is
+        // not provable from erased descriptors.
+        let mut generic_declarer = method("get", "()Ljava/lang/Object;", AccessFlags::empty());
+        generic_declarer.signature = Some(crate::model::SignatureRef::new("()TT;"));
+        assert_eq!(
+            overrides_hierarchy.overrides(&class("demo/Child"), &generic_declarer),
+            Verdict::No
+        );
+
+        // Annotation types are skipped even when their element matches.
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Child"),
+                &method("value", "()Ljava/lang/String;", AccessFlags::empty())
+            ),
+            Verdict::No
+        );
+
+        // The batch scope refuses a sibling ancestor outside the output unit.
+        let scoped =
+            overrides_hierarchy.overrides_with(&class("demo/Child"), &bridge, &|ancestor| {
+                ancestor.as_str() == "demo/Iface"
+            });
+        assert_eq!(scoped, Verdict::No);
     }
 
     #[test]

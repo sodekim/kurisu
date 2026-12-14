@@ -477,9 +477,16 @@ pub(crate) fn decompile_methods(
     let mut override_cache: BTreeMap<(String, String), crate::hierarchy::Verdict> = BTreeMap::new();
     for (index, method) in class.methods.iter().enumerate() {
         let key = (method.name.to_string(), method.desc.to_string());
+        let unit_scope = |ancestor: &crate::model::ClassRef| {
+            if unit.is_real(ancestor) {
+                unit.same_output_unit(&class.this_class, ancestor)
+            } else {
+                true
+            }
+        };
         let verdict = *override_cache
             .entry(key)
-            .or_insert_with(|| hierarchy.overrides(&class.this_class, method));
+            .or_insert_with(|| hierarchy.overrides_with(&class.this_class, method, &unit_scope));
         overrides.insert(
             MethodId(index as u16),
             verdict == crate::hierarchy::Verdict::Yes,

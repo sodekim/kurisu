@@ -11,7 +11,6 @@ public class SelfContainedInlinedAnon {
     int anonFieldShadow(int this$0) {
         int cap$32768 = this$0;
         demo.SelfContainedInlinedAnon.Sink sink = new demo.SelfContainedInlinedAnon.Sink() {
-                @Override
                 public int size() {
                     return cap$32768 + SelfContainedInlinedAnon.this.base;
                 }
@@ -26,13 +25,11 @@ public class SelfContainedInlinedAnon {
                 return;
             }
 
-            @Override
             public int size() {
                 return this.secret() + 1;
             }
         }
         return new demo.SelfContainedInlinedAnon.Factory() {
-                @Override
                 public demo.SelfContainedInlinedAnon.Sink make() {
                     return new Local();
                 }

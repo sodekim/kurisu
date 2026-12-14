@@ -6,7 +6,6 @@ public class Leaf extends demo.Mid {
         return;
     }
 
-    @Override
     public String name() {
         return "leaf";
     }

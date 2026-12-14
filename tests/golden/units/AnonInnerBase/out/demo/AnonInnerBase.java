@@ -10,13 +10,11 @@ public class AnonInnerBase {
 
     int run(int k) {
         demo.AnonInnerBase.Open a = new demo.AnonInnerBase.Open(4) {
-                @Override
                 int value() {
                     return super.value() + k;
                 }
             };
         demo.AnonInnerBase.Sealed b = new demo.AnonInnerBase.Sealed(5) {
-                @Override
                 int value() {
                     return super.value() + k;
                 }

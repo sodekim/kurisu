@@ -145,20 +145,33 @@ fn override_annotation_is_computed_on_single_and_batch_entries() {
         "single-class entry must print @Override:\n{text}"
     );
 
-    let out = work.join("out");
+    // Batch root/member path: a member class overrides a sibling member in
+    // the same output unit, so the annotation is written on both entries.
+    let unit_work = work_dir("override-entries-batch");
+    let classes = compile(
+        &unit_work,
+        &[(
+            "demo/Holder.java",
+            "package demo; public class Holder { static class Base { int value() { return 1; } } static class Child extends Base { @Override int value() { return 2; } } }\n",
+        )],
+    );
+    let out = unit_work.join("out");
     let options = Options {
         out: Some(out.clone()),
-        classpath: vec![classes],
+        classpath: vec![classes.clone()],
         ..Options::default()
     };
-    decompile_unit(&work.join("classes"), &options).expect("batch decompile");
-    let child = fs::read_to_string(out.join("demo/Child.java")).expect("Child.java");
-    assert!(
-        child.contains("@Override"),
-        "batch child must print @Override:\n{child}"
+    decompile_unit(&classes, &options).expect("batch decompile");
+    let holder = fs::read_to_string(out.join("demo/Holder.java")).expect("Holder.java");
+    assert_eq!(
+        holder.matches("@Override").count(),
+        1,
+        "batch member child must print @Override once:\n{holder}"
     );
-    let base = fs::read_to_string(out.join("demo/Base.java")).expect("Base.java");
-    assert!(!base.contains("@Override"), "Base has no override:\n{base}");
+    assert!(
+        holder.contains("@Override\n        int value()"),
+        "batch member child must print @Override on value:\n{holder}"
+    );
 }
 
 fn summary_line(stderr: &str) -> &str {

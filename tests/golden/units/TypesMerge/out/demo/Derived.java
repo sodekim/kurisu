@@ -6,7 +6,6 @@ public class Derived extends demo.Base {
         return;
     }
 
-    @Override
     public String name() {
         return "derived";
     }

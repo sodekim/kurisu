@@ -12,7 +12,6 @@ class AnonLocalBase$1 extends demo.AnonLocalBase$1Base {
         return;
     }
 
-    @Override
     int seed() {
         return super.seed() + 1;
     }

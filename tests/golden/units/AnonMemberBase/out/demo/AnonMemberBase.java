@@ -10,7 +10,6 @@ public class AnonMemberBase {
 
     int run(int k) {
         demo.AnonMemberBase.Inner probe = new demo.AnonMemberBase.Inner(4) {
-                @Override
                 int value() {
                     return super.value() + k;
                 }

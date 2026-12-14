@@ -15,7 +15,6 @@ public class DollarNames {
                 return;
             }
 
-            @Override
             public Integer size() {
                 return 3;
             }
@@ -49,7 +48,6 @@ public class DollarNames {
                 return;
             }
 
-            @Override
             public Integer size() {
                 return 5;
             }

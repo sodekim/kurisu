@@ -10,7 +10,6 @@ public class FoldAnon {
 
     Runnable make(int q) {
         demo.FoldAnon.Val v = new demo.FoldAnon.Val() {
-                @Override
                 public int value() {
                     return q + FoldAnon.this.base;
                 }

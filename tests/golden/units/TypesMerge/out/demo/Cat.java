@@ -6,7 +6,6 @@ public class Cat extends demo.Animal {
         return;
     }
 
-    @Override
     public String name() {
         return "cat";
     }
