@@ -1,0 +1,16 @@
+body manual (int) -> void access=static
+  seq
+    if
+      cond
+        binop ge  ty=boolean  bci=1
+          local x0.0  ty=int  bci=0
+          const 0  ty=int  bci=1
+      then
+        seq
+          return
+      else
+        seq
+          throw
+            invoke special java.lang.AssertionError.<init>(java.lang.Object) -> void  ty=java.lang.AssertionError  bci=10
+              new java.lang.AssertionError  ty=java.lang.AssertionError  bci=4
+              const "manual"  ty=java.lang.String  bci=8

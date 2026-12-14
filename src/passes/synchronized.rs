@@ -391,6 +391,12 @@ fn visit_reads(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             visit_expr_reads(expr, visit)
         }
+        Stmt::Assert { cond, detail } => {
+            visit_expr_reads(cond, visit);
+            if let Some(detail) = detail {
+                visit_expr_reads(detail, visit);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_expr_reads(expr, visit),
         Stmt::Synchronized { lock, body } => {
             visit_expr_reads(lock, visit);

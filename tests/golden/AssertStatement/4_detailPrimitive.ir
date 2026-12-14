@@ -1,0 +1,13 @@
+body detailPrimitive (boolean, int, long) -> void access=static
+  seq
+    assert
+      cond
+        local x0.0  ty=boolean  bci=6
+      detail
+        local x1.0  ty=int  bci=14
+    assert
+      cond
+        local x0.0  ty=boolean  bci=25
+      detail
+        local x2.0  ty=long  bci=33
+    return

@@ -1122,6 +1122,12 @@ fn collect_stmt_refs(stmt: &Stmt, types: &TypeTable, refs: &mut UnitRefs) {
         }
         Stmt::Return(Some(expr)) => collect_expr_refs(expr, refs),
         Stmt::Throw(expr) => collect_expr_refs(expr, refs),
+        Stmt::Assert { cond, detail } => {
+            collect_expr_refs(cond, refs);
+            if let Some(detail) = detail {
+                collect_expr_refs(detail, refs);
+            }
+        }
     }
 }
 
@@ -1773,6 +1779,12 @@ fn stmt_uses_slot(stmt: &Stmt, slot: u16) -> bool {
         }
         Stmt::Return(Some(expr)) => expr_uses_slot(expr, slot),
         Stmt::Throw(expr) => expr_uses_slot(expr, slot),
+        Stmt::Assert { cond, detail } => {
+            expr_uses_slot(cond, slot)
+                || detail
+                    .as_ref()
+                    .is_some_and(|expr| expr_uses_slot(expr, slot))
+        }
         Stmt::Return(None) | Stmt::Empty => false,
     }
 }
@@ -2174,6 +2186,12 @@ fn collect_field_refs_in(stmt: &Stmt, class: &ClassFile, refs: &mut BTreeSet<(St
         }
         Stmt::Return(Some(expr)) => collect_expr_field_refs(expr, class, refs),
         Stmt::Throw(expr) => collect_expr_field_refs(expr, class, refs),
+        Stmt::Assert { cond, detail } => {
+            collect_expr_field_refs(cond, class, refs);
+            if let Some(detail) = detail {
+                collect_expr_field_refs(detail, class, refs);
+            }
+        }
         Stmt::Return(None) | Stmt::Empty => {}
     }
 }

@@ -1429,6 +1429,7 @@ fn stmt_self_contained(
         }
         Stmt::CtorCall { args, .. } => args.iter().all(expr_ok),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_ok(expr),
+        Stmt::Assert { cond, detail } => expr_ok(cond) && detail.as_ref().is_none_or(expr_ok),
         Stmt::If { cond, then_, else_ } => {
             expr_ok(cond)
                 && stmt_self_contained(then_, body, class_name, class_params, captures, host_meta)

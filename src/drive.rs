@@ -462,6 +462,22 @@ pub(crate) fn decompile_methods(
         }
     }
 
+    // Class-level `assert` restoration (ADR 0030 §3): after every method's
+    // pass chain and before `prepare` / the `--dump=body` projection. It is
+    // atomic per class and never a `PassId`; `--dump-after` snapshots stay on
+    // the desugared guard.
+    crate::assert_sugar::restore(class, &mut bodies);
+    if dump_after.is_none() {
+        for (index, body) in bodies.iter().enumerate() {
+            if let Some(body) = body {
+                if let Some(ir) = irs.get_mut(index) {
+                    if ir.body.is_some() {
+                        ir.body = Some(body.clone());
+                    }
+                }
+            }
+        }
+    }
     if nest.restore_rejected {
         // The instance level is annotation only (ADR 0034 §1): it names the
         // field javac would have written, while the rejection itself is shape

@@ -1,0 +1,16 @@
+body message (int) -> void access=static
+  seq
+    assert
+      cond
+        binop gt  ty=boolean  bci=7
+          local x0.0  ty=int  bci=6
+          const 0  ty=int  bci=7
+      detail
+        invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=30
+          invoke virtual java.lang.StringBuilder.append(int) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=27
+            invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=23
+              invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=18
+                new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=14
+              const "bad "  ty=java.lang.String  bci=21
+            local x0.0  ty=int  bci=26
+    return

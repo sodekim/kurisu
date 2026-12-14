@@ -1,0 +1,24 @@
+body shapes (int, int) -> void access=static
+  seq
+    assert
+      cond
+        binop logical-and  ty=boolean  bci=7
+          binop gt  ty=boolean  bci=7
+            local x0.0  ty=int  bci=6
+            const 0  ty=int  bci=7
+          binop gt  ty=boolean  bci=11
+            local x1.0  ty=int  bci=10
+            const 0  ty=int  bci=11
+    assert
+      cond
+        binop logical-or  ty=boolean  bci=29
+          binop gt  ty=boolean  bci=29
+            local x0.0  ty=int  bci=28
+            const 0  ty=int  bci=29
+          binop gt  ty=boolean  bci=33
+            local x1.0  ty=int  bci=32
+            const 0  ty=int  bci=33
+    assert
+      cond
+        const false  ty=boolean  bci=44
+    return

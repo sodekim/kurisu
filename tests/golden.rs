@@ -204,6 +204,12 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.TryResourcesMulti",
     },
     Fixture {
+        name: "AssertStatement",
+        dir: "AssertStatement",
+        source: "AssertStatement",
+        main: "demo.AssertStatement",
+    },
+    Fixture {
         name: "SyncBlock",
         dir: "SyncBlock",
         source: "SyncBlock",

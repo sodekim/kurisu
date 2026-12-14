@@ -296,6 +296,12 @@ fn walk_stmt(stmt: &Stmt, names: &mut BTreeSet<String>, nested: &mut BTreeSet<St
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             walk_expr(expr, names, nested)
         }
+        Stmt::Assert { cond, detail } => {
+            walk_expr(cond, names, nested);
+            if let Some(detail) = detail {
+                walk_expr(detail, names, nested);
+            }
+        }
         Stmt::If { cond, then_, else_ } => {
             walk_expr(cond, names, nested);
             walk_stmt(then_, names, nested);

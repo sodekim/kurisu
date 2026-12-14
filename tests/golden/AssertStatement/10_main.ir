@@ -1,0 +1,45 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x1.0 : demo.AssertStatement
+      invoke special demo.AssertStatement.<init>(int) -> void  ty=demo.AssertStatement  bci=5
+        new demo.AssertStatement  ty=demo.AssertStatement  bci=0
+        const 1  ty=int  bci=4
+    expr
+      invoke static demo.AssertStatement.simple(int) -> void  ty=void  bci=10
+        const 1  ty=int  bci=9
+    expr
+      invoke static demo.AssertStatement.message(int) -> void  ty=void  bci=14
+        const 2  ty=int  bci=13
+    expr
+      invoke static demo.AssertStatement.shapes(int, int) -> void  ty=void  bci=19
+        const 1  ty=int  bci=17
+        const 1  ty=int  bci=18
+    expr
+      invoke static demo.AssertStatement.detailPrimitive(boolean, int, long) -> void  ty=void  bci=27
+        const true  ty=boolean  bci=22
+        const 1  ty=int  bci=23
+        const 2L  ty=long  bci=24
+    expr
+      invoke static demo.AssertStatement.detailFloating(boolean, float, double) -> void  ty=void  bci=36
+        const true  ty=boolean  bci=30
+        const 3.0f  ty=float  bci=31
+        const 4.0  ty=double  bci=33
+    expr
+      invoke static demo.AssertStatement.detailChar(boolean, char) -> void  ty=void  bci=42
+        const true  ty=boolean  bci=39
+        const 120  ty=char  bci=40
+    expr
+      invoke static demo.AssertStatement.detailObject(boolean, int) -> void  ty=void  bci=47
+        const true  ty=boolean  bci=45
+        const 1  ty=int  bci=46
+    expr
+      invoke static demo.AssertStatement.loop(int) -> void  ty=void  bci=51
+        const 3  ty=int  bci=50
+    expr
+      invoke static demo.AssertStatement.manual(int) -> void  ty=void  bci=55
+        const 1  ty=int  bci=54
+    expr
+      invoke virtual java.io.PrintStream.println(int) -> void  ty=void  bci=64
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=58
+        fieldget static demo.AssertStatement.state : int  ty=int  bci=61
+    return

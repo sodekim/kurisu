@@ -1,0 +1,8 @@
+body simple (int) -> void access=static
+  seq
+    assert
+      cond
+        binop gt  ty=boolean  bci=7
+          local x0.0  ty=int  bci=6
+          const 0  ty=int  bci=7
+    return

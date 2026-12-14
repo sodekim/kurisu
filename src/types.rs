@@ -169,6 +169,12 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
             }
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => refine_expr(expr, types),
+        Stmt::Assert { cond, detail } => {
+            refine_expr(cond, types);
+            if let Some(detail) = detail {
+                refine_expr(detail, types);
+            }
+        }
         Stmt::If { cond, then_, else_ } => {
             refine_expr(cond, types);
             refine_stmt(then_, types);
@@ -589,6 +595,12 @@ fn walk_uses_stmt(
         Stmt::Return(Some(expr)) => walk_uses_expr(expr, expected, uses),
         Stmt::Return(None) | Stmt::Empty => {}
         Stmt::Throw(expr) => walk_uses_expr(expr, Context::Reference, uses),
+        Stmt::Assert { cond, detail } => {
+            walk_uses_expr(cond, Context::Boolean, uses);
+            if let Some(detail) = detail {
+                walk_uses_expr(detail, Context::Any, uses);
+            }
+        }
     }
 }
 
@@ -858,6 +870,13 @@ impl<'a, 'h> Walker<'a, 'h> {
                 }
             }
             Stmt::Throw(expr) => self.expr_any(expr),
+            Stmt::Assert { cond, detail } => {
+                let boolean = TypeRef::boolean();
+                self.expr(cond, &boolean);
+                if let Some(detail) = detail {
+                    self.expr_any(detail);
+                }
+            }
             Stmt::Empty => {}
         }
     }
@@ -1413,6 +1432,12 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             sanitize_expr(expr, diags)
+        }
+        Stmt::Assert { cond, detail } => {
+            sanitize_expr(cond, diags);
+            if let Some(detail) = detail {
+                sanitize_expr(detail, diags);
+            }
         }
         Stmt::If { cond, then_, else_ } => {
             sanitize_expr(cond, diags);

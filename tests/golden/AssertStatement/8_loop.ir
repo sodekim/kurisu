@@ -1,0 +1,23 @@
+body loop (int) -> void access=static
+  seq
+    decl x1.0 : int
+      const 0  ty=int  bci=0
+    while
+      cond
+        unop not  ty=boolean  bci=4
+          binop ge  ty=boolean  bci=4
+            local x1.0  ty=int  bci=2
+            local x0.0  ty=int  bci=3
+      body
+        seq
+          assert
+            cond
+              binop ge  ty=boolean  bci=14
+                local x1.0  ty=int  bci=13
+                const 0  ty=int  bci=14
+            detail
+              local x1.0  ty=int  bci=21
+          assign x1.0 op=add
+            const 1  ty=int  bci=26
+          continue
+    return

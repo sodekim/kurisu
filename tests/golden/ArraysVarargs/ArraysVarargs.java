@@ -3,12 +3,9 @@ package demo;
 public class ArraysVarargs {
     int value;
 
-    static final boolean $assertionsDisabled;
-
     static {
         boolean t0;
         t0 = !ArraysVarargs.class.desiredAssertionStatus();
-        $assertionsDisabled = t0;
     }
 
     public ArraysVarargs() {
@@ -103,11 +100,8 @@ public class ArraysVarargs {
     }
 
     static void requirePositive(int n) {
-        if (!ArraysVarargs.$assertionsDisabled && n <= 0) {
-            throw new AssertionError("negative");
-        } else {
-            return;
-        }
+        assert n > 0 : "negative";
+        return;
     }
 
     public static void main(String[] args) {
