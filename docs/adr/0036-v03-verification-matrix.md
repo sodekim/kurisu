@@ -187,7 +187,7 @@ v0.2 的验证矩阵有三块：T0 的 47 条单类 + 40 条单元（21 正 / 19
 ## 后果
 
 - `corpus/baseline.toml` 与 `corpus/MANIFEST.toml` 升 `schema = 3`，由 v0.3 第一档的零修复全量运行首签（ADR 0032 §7/§8）。
-- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 12 条 `[[unit]]`（P28–P35、N20–N23）；`tests/t0_units.rs::MATRIX` 40 → 58。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
+- `tests/fixtures/manifest.toml` 增 6 条 `[[case]]`（P22–P27）与 12 条 `[[unit]]`（P28–P35、N20–N23）；容器分开数：`tests/t0_units.rs::MATRIX` 40 → **52**，`tests/t0.rs` 的 `[[case]]` 47 → **53**。§2 与 §3 说的「58 条矩阵（35 正 / 23 负）」是两类容器的**合计编号**（52 unit + 6 case），不是 `MATRIX` 的长度（勘误由规格票 [#90](https://github.com/sodekim/kurisu/issues/90) 发现并回写，权威口径见 [规格](../spec/kurisu-v0.3.md) §9.2）。新增单类 fixture 各带 `src`、`expected.txt` 与 probe `main`（打印可观察结果）。
 - `tests/golden_units.rs::UNITS` 30 → 38；`tests/golden.rs::FIXTURES` 31 → 37；`tests/golden/units/` 新增 8 个目录、`tests/golden/` 新增 6 个目录。
 - `tests/t2.rs` 的 `SCHEMA` 升 3 与 `CompileTable` 落地（ADR 0032 §7）。
 - `tools/release_check.sh` 增 T2 段与 `KURISU_RELEASE_SKIP_T2`；`docs/release/v0.3-acceptance.md` 按 §6 建骨架，数字由末档签名填入。

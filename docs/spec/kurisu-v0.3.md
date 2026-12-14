@@ -441,7 +441,7 @@ v0.3 的影响只有一条**推论**：静态初始化丢弃与自足性降级�
   - `tests/t0_units.rs::MATRIX` 40 → **52**：P28–P32（5 正）、P33–P35（3 正，自足性）、N20（1 负）、N21–N23（3 负，自足性）。
   - `tests/t0.rs` 的 `[[case]]` 47 → **53**：P22–P27（6 正，单类）。
   - 正例 21 + 5 + 3 + 6 = 35；负例 19 + 1 + 3 = 23。
-  - > **计数勘误**：ADR 0036「后果」节写「`tests/t0_units.rs::MATRIX` 40 → 58」，那是把两类容器的合计当成了 unit 数。**以本节为准**：unit 40 → 52，case 47 → 53，矩阵合计 58。判决与用例文案仍以 ADR 0036 §2 的表为唯一来源。
+  - > **计数勘误（已回写）**：ADR 0036「后果」节曾把两类容器的合计写成 `MATRIX` 的增量（「`tests/t0_units.rs::MATRIX` 40 → 58」）；该句已在 ADR 正文回写为「`MATRIX` 40 → 52、`[[case]]` 47 → 53」，与本节一致。判决与用例文案仍以 ADR 0036 §2 的表为唯一来源。
 - **用例来源**：P22–P35 / N20–N23 的文案与容器裁决由 ADR 0036 §2 给出，本规格不复制覆盖描述；P1–P21 / N1–N19 原样保留、只加不改。
 - **四条口径**（ADR 0036 §2，原样执行）：每条糖的 fixture 自带「不可还原」方法；病态输入不新增改写种类（`[unit.mutate]` 的七种仍是穷举面）；降级用例的行为门只证**可运行**（`P29` 的 fixture 必须让被丢的副作用不可观察）；红→绿证据放提交说明，**不制造红提交**、**不用 `#[ignore]`**。
 - **identity 组的声明耦合**（ADR [0019](../adr/0019-recompile-contract.md) §6.2）：单元用例的 `diagnostics` 出现 §6.1 的**四个 standalone 码**之一（`AnonymousShapeDiverged`／`LocalAnonEscaped`／`LocalClassHostFailed`／`LocalClassInLambda`）时，该用例**必须**声明 `identity` 组，由 `validate_cases` 在清单期断言（违者是矩阵错误，不是运行时失败）。既有触发面是 `AccessorKept`／`LocalInLambda`／`CaptureUnused`／`JarTree` 四条用例。identity 组钉 `N|`／`top`／`anonymous`／`local`／`simple`，条件加 `outer`／`outerSynthetic`；**不钉** `canonical`／类 `modifiers`／类 `isSynthetic`／默认 SUID。矩阵条数不因这条规则变化。
