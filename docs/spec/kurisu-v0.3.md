@@ -206,6 +206,8 @@ tests/
 
 三条都在 `PassId` 面之外产生：`Str` 由 `string_switch` 写，`Assert` 由类级步骤写，`override_annotation` 由 `prepare` 按类级步骤给的布尔写。
 
+**实现期补充：`MethodDecl.param_slots`（#109）**。`MethodDecl` 的第四个形状增量是 `param_slots: Option<Vec<u16>>`：它只服务局部类构造器捕获折叠后的原始槽位映射（改写后的描述符形参 → 原 JVM 槽位；`None` 按描述符顺序推），不参与任何表达式、类型或调用目标决策。形状与渲染约定以 [`src/emit/CONTRACT.md`](../../src/emit/CONTRACT.md) §2 为准。
+
 ### 4.2 不变量变更（不加变体，5 条）
 
 | 不变量 | 从 | 到 | ADR / 票 |
@@ -463,6 +465,7 @@ v0.3 的影响只有一条**推论**：静态初始化丢弃与自足性降级�
 - **四条纪律**：一个 pass/族一个提交，实现与 golden 同提交（`--bless` 仍不存在）；提交说明列 pass 名 + `out/` 变化文件数 + `body/` 变化 section 数 + 一句话理由；**大面积变化必须过机械谓词**并在提交里贴命令与结果（谓词是临时命令，**不入库**）；`@Override` 放最后，族内顺序为「帧解码 → 拼写 → 静态初始化 → for/括号 → TWR → assert → String switch → @Override」。
 - **三形态与双跑保持全量**：`dir` / 规范 entry 序 jar / 逆序 jar + 库双跑 + CLI 对照，对每个单元全量跑；**不缩水**。
 - **不做**：`plan.txt` 入 golden、`.class` 集合断言、`B|`/summary 进 T1（ADR 0024 的拒绝清单原样有效）。
+- **实现期勘误**：`WhileDoFor` / `TypesMerge` 实测零变化（原 v0.1 fixture 未含触发形状），覆盖由 T0 的 `P22`–`P24` 与新增 T1 单类 golden `ForInitHeader` / `ArrayFrames` / `NewArrayOperand` 承担；`ArraysVarargs` 的变化来自族 F 的 `assert`，不是数组/帧形状。
 
 ### 9.4 T2（含语料整树可编译门）
 
@@ -481,6 +484,7 @@ v0.3 的影响只有一条**推论**：静态初始化丢弃与自足性降级�
 - **开发内环**：`KURISU_T2_CORPUS=a,b` 只跑指定单元、只比这些表，**不写 baseline**、不作任何档的退出条件。
 - **侧车**：`target/t2/verdicts/<corpus>.tsv`（既有）与 `target/t2/compile/<unit>.tsv`（token 级，`file/line/col/kind/code/token`）**都不入 git、不设门、每次运行重写**。
 - **时间与内存**：`[timing]` 只有 `total_ms`/`peak_rss_kb`；门本身 1–2 分钟（`rt` 热 3.5s / 冷 75.9s，600s 有 8 倍余量）。
+- **实现期勘误**：JDK 8 的 `javac` 不接受 `-XDshould-stop=INIT`（实测 `shouldStopPolicyIfError=INIT` 会吞掉所有错），门当前跑完整 javac；ADR 0032 §6 的「下界证明」在当前工具链未实现，`stage` / `errors` 的解释以完整 javac 为准。
 
 ### 9.5 T3
 

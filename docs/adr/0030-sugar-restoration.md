@@ -107,6 +107,8 @@ bridge 方法在 v0.2 本就被丢弃（`SyntheticFamily::Bridge`），所以「
 
 继承面边界与 ADR 0023 §9 的窄化修订见该 ADR（本票修订）。
 
+**v0.3 实施期收紧（code-review 记录）**：`@Override` 判定目前只认同输出单元或 classpath 上可证的祖先、声明方法自身的泛型签名不含类型变量、并跳过 `@interface` 祖先；因此跨交付单元与泛型方法的 override 会漏打（保守，不误打）。原因是最初按 §5 完整规则落地时，编译门出现 234 条 `method.does.not.override.superclass`（`jdk8_rt` +142、`guava` +92），而错打 `@Override` 不可接受，故实现期收紧。这是记录下来的实现限制，不是规格已承诺的完整跨单元查询。
+
 ### 6 pass 顺序与落点
 
 - `PassId::ALL` 14 → 15：`Coalesce → StringSwitch → Accessors → EnumSwitch → TryResources → Finally → Synchronized → Names → NewObject → ShortCircuit → Ternary → StringConcat → LoopForm → ArrayInit → CompoundAssign`。`string_switch` 必须早于 `Names`（它要吃掉 `decl M = -1`、别名链这些合成变量），紧跟在 `Coalesce` 之后（先让 `coalesce` 收过一次冗余副本）。

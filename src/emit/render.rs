@@ -257,40 +257,8 @@ fn render_class_inner(
     // temporary line buffer and a temporary diagnostic buffer. On failure drop
     // both, clone the field table and default every blank final; the output
     // order stays fields-then-block, so the rollback is invisible in the text.
-    let mut static_init_output = None;
-    let mut dropped_fields = None;
-    let mut drop_diag = None;
-    if let Some(static_init) = &class.static_init {
-        match render_static_init(
-            static_init,
-            class,
-            table,
-            indent + 1,
-            None,
-            &class_params,
-            captures,
-        ) {
-            Ok(rendered) => static_init_output = Some(rendered),
-            Err(error) => {
-                let mut fields = class.fields.clone();
-                let defaulted = super::default_blank_static_finals(&mut fields);
-                dropped_fields = Some(fields);
-                drop_diag = Some(
-                    DiagError::new(
-                        Stage::Emit,
-                        DiagCode::StaticInitDropped,
-                        format!(
-                            "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
-                            class.name.source_name(),
-                            error.message
-                        ),
-                    )
-                    .for_class(class.name.clone()),
-                );
-            }
-        }
-    }
-    let fields = dropped_fields.as_deref().unwrap_or(&class.fields);
+    let rollback = static_init_with_rollback(class, table, indent + 1, &class_params, captures);
+    let fields = rollback.dropped_fields.as_deref().unwrap_or(&class.fields);
     for field in fields {
         if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
             continue;
@@ -300,10 +268,10 @@ fn render_class_inner(
         diags.extend(field_diags);
         members.push(field_lines);
     }
-    if let Some(diag) = drop_diag {
+    if let Some(diag) = rollback.drop_diag {
         diags.push(diag);
     }
-    if let Some((init_lines, init_diags)) = static_init_output {
+    if let Some((init_lines, init_diags)) = rollback.output {
         diags.extend(init_diags);
         members.push(init_lines);
     }
@@ -422,38 +390,14 @@ fn render_constant_body_members_inner(
     // A constant body's members are rendered in classfile order (fields,
     // instance initializer, static initializer), so the block is computed
     // first and rolled back exactly like the class path (ADR 0029 §5).
-    let mut static_init_output = None;
-    let mut dropped_fields = None;
-    let mut drop_diag = None;
-    if let Some(static_init) = &class.static_init {
-        match render_static_init(static_init, class, table, indent, None, &[], None) {
-            Ok(rendered) => static_init_output = Some(rendered),
-            Err(error) => {
-                let mut fields = class.fields.clone();
-                let defaulted = super::default_blank_static_finals(&mut fields);
-                dropped_fields = Some(fields);
-                drop_diag = Some(
-                    DiagError::new(
-                        Stage::Emit,
-                        DiagCode::StaticInitDropped,
-                        format!(
-                            "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
-                            class.name.source_name(),
-                            error.message
-                        ),
-                    )
-                    .for_class(class.name.clone()),
-                );
-            }
-        }
-    }
-    let fields = dropped_fields.as_deref().unwrap_or(&class.fields);
+    let rollback = static_init_with_rollback(class, table, indent, &[], None);
+    let fields = rollback.dropped_fields.as_deref().unwrap_or(&class.fields);
     for field in fields {
         let (lines, field_diags) = render_field(field, class, table, indent, &[], None)?;
         diags.extend(field_diags);
         members.push(lines);
     }
-    if let Some(diag) = drop_diag {
+    if let Some(diag) = rollback.drop_diag {
         diags.push(diag);
     }
     if let Some(initializer) = &class.initializer {
@@ -472,7 +416,7 @@ fn render_constant_body_members_inner(
         lines.push(format!("{}}}", "    ".repeat(indent)));
         members.push(lines);
     }
-    if let Some((lines, init_diags)) = static_init_output {
+    if let Some((lines, init_diags)) = rollback.output {
         diags.extend(init_diags);
         members.push(lines);
     }
@@ -679,6 +623,61 @@ fn render_field(
     }
     line.push(';');
     Ok((vec![line], diags))
+}
+
+/// The rollback state of one class-level static initializer (ADR 0029 §5):
+/// rendered lines on success, or defaulted fields plus the single
+/// `StaticInitDropped` diagnostic on failure.
+struct StaticInitRollback {
+    output: Option<(Vec<String>, Vec<DiagError>)>,
+    dropped_fields: Option<Vec<FieldDecl>>,
+    drop_diag: Option<DiagError>,
+}
+
+fn static_init_with_rollback(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
+) -> StaticInitRollback {
+    let mut rollback = StaticInitRollback {
+        output: None,
+        dropped_fields: None,
+        drop_diag: None,
+    };
+    let Some(static_init) = &class.static_init else {
+        return rollback;
+    };
+    match render_static_init(
+        static_init,
+        class,
+        table,
+        indent,
+        None,
+        class_params,
+        captures,
+    ) {
+        Ok(rendered) => rollback.output = Some(rendered),
+        Err(error) => {
+            let mut fields = class.fields.clone();
+            let defaulted = super::default_blank_static_finals(&mut fields);
+            rollback.dropped_fields = Some(fields);
+            rollback.drop_diag = Some(
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::StaticInitDropped,
+                    format!(
+                        "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
+                        class.name.source_name(),
+                        error.message
+                    ),
+                )
+                .for_class(class.name.clone()),
+            );
+        }
+    }
+    rollback
 }
 
 fn render_static_init(
