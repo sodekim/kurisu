@@ -394,7 +394,8 @@ fn drive_output_unit(
         &hierarchy_cache,
         opts.budget.max_hierarchy_nodes,
     );
-    let root_nest = nest::plan(&root_class);
+    let mut root_nest = nest::plan(&root_class);
+    root_nest.hosts_in_emit_unit = true;
     let root_outcome = match isolate(|| {
         drive::decompile_methods(
             &root_class,
@@ -438,7 +439,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
@@ -499,7 +501,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let local_nest = nest::plan(&local_class);
+        let mut local_nest = nest::plan(&local_class);
+        local_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &local_class,
@@ -551,7 +554,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
@@ -593,7 +597,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let body_nest = nest::plan(&body_class);
+        let mut body_nest = nest::plan(&body_class);
+        body_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &body_class,
@@ -657,7 +662,8 @@ fn drive_output_unit(
     let mut body_decls: BTreeMap<ClassRef, BodyDecl> = BTreeMap::new();
     for (body_ref, body_class, outcome) in driven_bodies {
         let mut outcome = outcome;
-        let body_nest = nest::plan(&body_class);
+        let mut body_nest = nest::plan(&body_class);
+        body_nest.hosts_in_emit_unit = true;
         match emit::prepare_enum_body_decl(
             &body_class,
             &body_nest,
@@ -710,7 +716,8 @@ fn drive_output_unit(
     let mut candidates: Vec<LocalCandidate> = Vec::new();
     for (local_ref, local_class, outcome) in driven_locals {
         let mut outcome = outcome;
-        let local_nest = nest::plan(&local_class);
+        let mut local_nest = nest::plan(&local_class);
+        local_nest.hosts_in_emit_unit = true;
         match emit::prepare_local_decl(
             &local_class,
             &local_nest,
@@ -751,7 +758,8 @@ fn drive_output_unit(
     for (member_ref, parent, member_class, outcome) in driven_deferred {
         let mut outcome = outcome;
         let member_dump = outcome.dump.clone();
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         match emit::prepare_local_decl(
             &member_class,
             &member_nest,

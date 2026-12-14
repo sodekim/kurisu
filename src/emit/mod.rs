@@ -505,14 +505,14 @@ fn prepare_root(
 /// Attach one member declaration at its host, replacing a stub of the same
 /// name so a member is never declared twice.
 fn insert_member(root: &mut ClassDecl, decl: ClassDecl, nest: &NestPlan) -> Result<(), DiagError> {
-    let Some(level) = nest.chain.len().checked_sub(2) else {
+    let Some(level) = nest.outer_index() else {
         return Err(DiagError::new(
             Stage::Emit,
             DiagCode::EmitFailed,
             "member class without a host chain",
         ));
     };
-    let parent_name = nest.chain[level].class.clone();
+    let parent_name = nest.chain[level as usize].class.clone();
     let Some(parent) = find_class_mut(root, parent_name.as_str()) else {
         return Err(DiagError::new(
             Stage::Emit,
@@ -638,7 +638,7 @@ fn prepare_input_class_inner(
     referenced: &BTreeSet<(String, String)>,
     diags: &mut Vec<DiagError>,
 ) -> Result<ClassDecl, DiagError> {
-    let outer_name = nest.outer_level().map(|level| format!("this${level}"));
+    let outer_field = nest.outer_field_name().cloned();
     // ADR 0029 §3: a `<clinit>` the pipeline could not lift has no method-level
     // placeholder, and dropping it silently would change class initialization.
     // The printable, compilable answer is to drop the block and give every
@@ -657,7 +657,7 @@ fn prepare_input_class_inner(
         if enum_mode.is_printed_enum() && &*field.name == "$VALUES" {
             continue;
         }
-        if outer_name
+        if outer_field
             .as_deref()
             .is_some_and(|name| &*field.name == name)
         {

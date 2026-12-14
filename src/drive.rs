@@ -463,13 +463,19 @@ pub(crate) fn decompile_methods(
     }
 
     if nest.restore_rejected {
+        // The instance level is annotation only (ADR 0034 §1): it names the
+        // field javac would have written, while the rejection itself is shape
+        // based.
+        let field = nest
+            .outer_field_level()
+            .map_or_else(|| "this$k".to_string(), |level| format!("this${level}"));
         collected.push((
             usize::MAX,
             DiagError::new(
                 Stage::Nest,
                 DiagCode::SugarDiverged,
                 format!(
-                    "{} keeps its this$k field: the external-instance conditions do not hold",
+                    "{} keeps its {field} field: the external-instance conditions do not hold",
                     class.this_class.source_name()
                 ),
             ),

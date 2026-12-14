@@ -1,0 +1,22 @@
+body run (int) -> int access=-
+  seq
+    decl x2.0 : demo.AnonInnerBase.Open
+      invoke special demo.AnonInnerBase.1.<init>(demo.AnonInnerBase, int, int) -> void  ty=demo.AnonInnerBase.1  bci=7
+        new demo.AnonInnerBase.1  ty=demo.AnonInnerBase.1  bci=0
+        local x0.0  ty=demo.AnonInnerBase  bci=4
+        const 4  ty=int  bci=5
+        local x1.0  ty=int  bci=6
+    decl x3.0 : demo.AnonInnerBase.Sealed
+      invoke special demo.AnonInnerBase.2.<init>(demo.AnonInnerBase, int, int) -> void  ty=demo.AnonInnerBase.2  bci=18
+        new demo.AnonInnerBase.2  ty=demo.AnonInnerBase.2  bci=11
+        local x0.0  ty=demo.AnonInnerBase  bci=15
+        const 5  ty=int  bci=16
+        local x1.0  ty=int  bci=17
+    decl x4.0 : int
+      invoke virtual demo.AnonInnerBase.Open.value() -> int  ty=int  bci=23
+        local x2.0  ty=demo.AnonInnerBase.Open  bci=22
+    return
+      binop add  ty=int  bci=30
+        local x4.0  ty=int  bci=23
+        invoke virtual demo.AnonInnerBase.Sealed.value() -> int  ty=int  bci=27
+          local x3.0  ty=demo.AnonInnerBase.Sealed  bci=26

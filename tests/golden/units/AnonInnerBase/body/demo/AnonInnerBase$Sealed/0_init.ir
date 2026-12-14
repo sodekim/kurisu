@@ -1,0 +1,7 @@
+body <init> (demo.AnonInnerBase, int) -> void access=private
+  seq
+    ctor-call super
+    assign field virtual demo.AnonInnerBase.Sealed.seed : int
+      local x0.0  ty=demo.AnonInnerBase.Sealed  bci=9
+      local x2.0  ty=int  bci=10
+    return

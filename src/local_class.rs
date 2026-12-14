@@ -314,6 +314,18 @@ fn place_one(
         None => ClassKind::Anonymous,
     };
     let call_sites = collect_call_sites(&body, &decl_name);
+    let host_is_static = method
+        .info
+        .flags
+        .contains(crate::model::AccessFlags::STATIC);
+    // ADR 0015 §8 (v0.3): a base that wants a foreign enclosing instance has no
+    // source form, inline or standalone. Decide that before the inline shape
+    // checks so a second use point cannot turn it into a tier-4 fallback.
+    if kind == ClassKind::Anonymous
+        && anonymous_foreign_outer(&class, &candidate.decl, &call_sites, host_is_static)
+    {
+        return standalone(candidate, outcome, DiagCode::StandaloneIllegal, illegal);
+    }
     if kind == ClassKind::Anonymous && !anonymous_shape(&class, &decl_name, &call_sites) {
         return standalone(
             candidate,
@@ -339,10 +351,6 @@ fn place_one(
         );
     }
 
-    let host_is_static = method
-        .info
-        .flags
-        .contains(crate::model::AccessFlags::STATIC);
     let mode = if kind == ClassKind::Anonymous {
         candidate.decl.kind = ClassKind::Anonymous;
         candidate.decl.inner_name = None;
@@ -419,6 +427,59 @@ fn place_one(
     Placement::Inline
 }
 
+/// ADR 0015 §8 (v0.3): an anonymous class whose base is a non-static member
+/// class takes the caller's own enclosing instance as the invisible first base
+/// constructor argument, so only `new Base(visible) { ... }` is expressible.
+/// `other.new Inner(...) { ... }` passes a foreign instance: it cannot be
+/// inlined and cannot be written as a standalone class either (the base
+/// constructor still wants that instance and standalone `super(...)` cannot
+/// name it), so it is tier 5 `StandaloneIllegal`.
+fn anonymous_foreign_outer(
+    class: &ClassFile,
+    decl: &ClassDecl,
+    sites: &[Vec<Expr>],
+    host_is_static: bool,
+) -> bool {
+    let Some(base) = anonymous_base(class) else {
+        return false;
+    };
+    if !crate::model::nest_plan(class).is_non_static_member(&base) {
+        return false;
+    }
+    let Some(site) = sites.first() else {
+        return false;
+    };
+    let Some(ctor) = decl
+        .methods
+        .iter()
+        .find(|method| &*method.info.name == "<init>")
+    else {
+        return false;
+    };
+    let Some(body) = ctor.body.as_ref() else {
+        return false;
+    };
+    let Some((_, super_args, _)) = anonymous_parts(class, body) else {
+        return false;
+    };
+    let Some(first) = super_args.first() else {
+        return false;
+    };
+    let mut slots = Vec::new();
+    let mut slot = 1u16;
+    for param in &ctor.info.desc.params {
+        slots.push(slot);
+        slot = slot.saturating_add(param.slot_width());
+    }
+    let arg = substitute_direct(first, &slots, site);
+    let own = match &arg.kind {
+        ExprKind::Local(local) => local.version == 0 && is_host_this(local, host_is_static),
+        ExprKind::OuterThis { .. } => true,
+        _ => false,
+    };
+    !own
+}
+
 /// ADR 0020 §2: the host method is a lambda body when `EnclosingMethod`
 /// names the `implMethod` of some `invokedynamic` site in the host class. The
 /// `lambda$` prefix is only the documented fallback for a rejected/absent
@@ -439,17 +500,59 @@ fn is_lambda_host(
     })
 }
 
+/// The class's `super(...)` head carried a trailing accessor marker
+/// (`<top-level>$<digits>`, same top-level as the base): `nest` trimmed it,
+/// which is only legal inside the nest. A standalone top-level class cannot
+/// reach the base's private constructor, so the fallback is tier 5 (ADR 0012
+/// §7 / ADR 0015 §8 v0.3).
+fn accessor_head_trimmed(class: &ClassFile) -> bool {
+    let Some(base) = class.super_class.as_ref() else {
+        return false;
+    };
+    class
+        .methods
+        .iter()
+        .filter(|method| &*method.name == "<init>")
+        .filter_map(|method| method.code.as_ref())
+        .any(|code| {
+            code.instrs.iter().any(|instruction| {
+                matches!(
+                    &instruction.op,
+                    crate::model::Instr::Invoke {
+                        kind: crate::model::InvokeKind::Special,
+                        owner,
+                        name,
+                        desc,
+                    } if &**name == "<init>"
+                        && owner == base
+                        && desc
+                            .params
+                            .last()
+                            .is_some_and(|param| crate::nest::accessor_marker(param, base))
+                )
+            })
+        })
+}
+
 fn standalone(
     candidate: &mut LocalCandidate,
     outcome: &mut LocalOutcome,
     code: DiagCode,
     illegal: &BTreeSet<ClassRef>,
 ) -> Placement {
-    let fatal = if code == DiagCode::StandaloneIllegal || illegal.contains(&candidate.decl.name) {
-        DiagCode::StandaloneIllegal
-    } else {
-        code
-    };
+    // ADR 0015 §8 (v0.3): a class whose base constructor needed an accessor
+    // marker cannot be written as a same-package top-level class — the private
+    // constructor is not reachable from outside the nest, and the standalone
+    // form cannot change the marker type to `Object` either. `nest` already
+    // trimmed the marker for the inlined form, so the fallback is tier 5.
+    let trimmed = accessor_head_trimmed(&candidate.class);
+    let fatal =
+        if trimmed || code == DiagCode::StandaloneIllegal || illegal.contains(&candidate.decl.name)
+        {
+            DiagCode::StandaloneIllegal
+        } else {
+            code
+        };
     outcome.diags.push(
         DiagError::new(
             Stage::Emit,
@@ -2204,6 +2307,62 @@ mod tests {
         assert!(is_identifier("Local"));
         assert!(!is_identifier("1Local"));
         assert!(!is_identifier(""));
+    }
+
+    fn class_with_super_head(super_head: &str) -> ClassFile {
+        let method = MethodInfo {
+            flags: AccessFlags::empty(),
+            name: Arc::from("<init>"),
+            desc: MethodDescriptor::parse("()V").expect("descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: Some(crate::model::CodeView {
+                max_stack: 1,
+                max_locals: 1,
+                code_len: 3,
+                instrs: vec![crate::model::Instruction {
+                    pc: 0,
+                    len: 3,
+                    op: crate::model::Instr::Invoke {
+                        kind: crate::model::InvokeKind::Special,
+                        owner: ClassRef::new("demo/H$Base"),
+                        name: Arc::from("<init>"),
+                        desc: MethodDescriptor::parse(super_head).expect("descriptor"),
+                    },
+                }],
+                handlers: Vec::new(),
+                lvt: Vec::new(),
+                lvtt: Vec::new(),
+                frames: Vec::new(),
+            }),
+        };
+        ClassFile {
+            major: 52,
+            access: AccessFlags::empty(),
+            signature: None,
+            this_class: ClassRef::new("demo/H$1Local"),
+            super_class: Some(ClassRef::new("demo/H$Base")),
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: vec![Arc::new(method)],
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    #[test]
+    fn an_accessor_marker_on_the_super_head_is_detected_from_bytecode() {
+        // `super(...)` targets a private base constructor: the source form lost
+        // the marker, so the class cannot be written as a top-level class.
+        assert!(accessor_head_trimmed(&class_with_super_head(
+            "(ILdemo/H$1;)V"
+        )));
+        assert!(!accessor_head_trimmed(&class_with_super_head("(I)V")));
+        // A marker from another top-level nest is not this nest's accessor.
+        assert!(!accessor_head_trimmed(&class_with_super_head(
+            "(ILdemo/P$1;)V"
+        )));
     }
 
     #[test]

@@ -42,6 +42,16 @@ pub(crate) struct NestPlan {
     /// The input is a non-static member class but `this$k` could not be
     /// recovered; the field and constructor parameter stay (`SugarDiverged`).
     pub restore_rejected: bool,
+    /// Name of the input class's own enclosing-instance field (ADR 0034 §1).
+    /// Annotation only: javac renames it to `this$0$` when the source declares
+    /// the same name, so it is never the identity of the field. `Some` exactly
+    /// when `restored` came from a field (not the zero-field forwarding shape).
+    pub outer_field_name: Option<Arc<str>>,
+    /// Whether the host classes are written into the same output unit (batch).
+    /// A single-class input's host shell has no inheritance header, so the
+    /// subtype branch of `nest::drop_super_inner_arg` must not fire there
+    /// (ADR 0034 §4).
+    pub hosts_in_emit_unit: bool,
     /// Every member/linked nesting entry from `InnerClasses`, for classifying
     /// referenced types (`new` targets, sibling stubs, local classes).
     pub members: Vec<NestLevel>,
@@ -64,13 +74,32 @@ impl NestPlan {
         self.chain.len().saturating_sub(1)
     }
 
-    /// `this$k` level of the omitted external-instance parameter: the
-    /// immediate host's index in the host chain.
-    pub(crate) fn outer_level(&self) -> Option<u32> {
-        if !self.restored {
-            return None;
-        }
-        self.chain.len().checked_sub(2).map(|level| level as u32)
+    /// Chain index of the immediate host: the `OuterThis` level of the omitted
+    /// external-instance parameter (ADR 0034 §1). This is the only quantity the
+    /// IR, the `super` head and the field elision consume.
+    pub(crate) fn outer_index(&self) -> Option<u32> {
+        self.chain.len().checked_sub(2).map(|index| index as u32)
+    }
+
+    /// Instance level of the immediate host: javac's `k` in `this$k`, where a
+    /// static nesting level does not advance the count. Annotation and
+    /// diagnostics only — never a field-name criterion (ADR 0034 §1).
+    pub(crate) fn outer_field_level(&self) -> Option<u32> {
+        let index = self.outer_index()? as usize;
+        let count = self
+            .chain
+            .iter()
+            .take(index + 1)
+            .filter(|level| !level.is_static())
+            .count();
+        count.checked_sub(1).map(|level| level as u32)
+    }
+
+    /// The input class's own enclosing-instance field name, when that is how
+    /// the restore happened. `None` for a top-level class, a rejected restore
+    /// and the zero-field forwarding shape.
+    pub(crate) fn outer_field_name(&self) -> Option<&Arc<str>> {
+        self.outer_field_name.as_ref()
     }
 
     pub(crate) fn level(&self, class: &ClassRef) -> Option<&NestLevel> {
@@ -148,7 +177,7 @@ pub(crate) fn nest_plan(class: &ClassFile) -> NestPlan {
                 outer: Some(outer.clone()),
             });
             plan.chain = chain;
-            plan.restored = can_restore(class, &plan);
+            plan.restored = restore(class, &mut plan);
             plan.restore_rejected = wants_restore(&plan) && !plan.restored;
         } else if class.enclosing.is_some() {
             plan.local_or_anonymous = true;
@@ -167,38 +196,36 @@ fn wants_restore(plan: &NestPlan) -> bool {
         .is_some_and(|input| input.outer.is_some() && !input.is_static())
 }
 
-/// ADR 0011 §6: the `this$<depth-1>` field must carry the immediate host's
-/// type and be `final` + `synthetic`; every other condition is metadata the
-/// input classfile owns, so no sibling classfile is read.
+/// ADR 0034 §1: the input class's own enclosing-instance field is identified by
+/// shape — `desc == chain[outer_index]` plus `final + synthetic` — and its name
+/// is recorded as an annotation only. javac renames it (`this$0` → `this$0$`)
+/// when the source declares the same name, so the old `this$<k>` spelling is not
+/// a usable criterion.
 ///
 /// javac elides the field entirely when the class only forwards its enclosing
 /// instance to `super(...)`/`this(...)` (`final class Sub extends Base`, both
 /// member classes of one outer). Nothing is stored then, so the parameter is
 /// purely passing through and the source form elides it the same way.
-fn can_restore(class: &ClassFile, plan: &NestPlan) -> bool {
+fn restore(class: &ClassFile, plan: &mut NestPlan) -> bool {
     if !wants_restore(plan) {
         return false;
     }
-    let Some(level) = plan.chain.len().checked_sub(2) else {
+    let Some(index) = plan.outer_index() else {
         return false;
     };
-    let Some(host) = plan.chain.get(level) else {
+    let Some(host) = plan.chain.get(index as usize) else {
         return false;
     };
-    let name = format!("this${level}");
-    if !class
-        .fields
-        .iter()
-        .any(|field| field.name.starts_with("this$"))
-    {
-        return forwards_only(class, host);
-    }
-    class.fields.iter().any(|field| {
-        *field.name == name
-            && field.desc == crate::model::TypeRef::Class(host.class.clone())
+    let expected = crate::model::TypeRef::Class(host.class.clone());
+    if let Some(field) = class.fields.iter().find(|field| {
+        field.desc == expected
             && field.flags.contains(AccessFlags::FINAL)
             && field.flags.contains(AccessFlags::SYNTHETIC)
-    })
+    }) {
+        plan.outer_field_name = Some(field.name.clone());
+        return true;
+    }
+    forwards_only(class, host)
 }
 
 /// No enclosing-instance field at all: every constructor still takes the
@@ -298,6 +325,15 @@ mod tests {
         })
     }
 
+    fn entry(inner: &str, outer: &str, name: &str, flags: AccessFlags) -> InnerClassEntry {
+        InnerClassEntry {
+            inner: ClassRef::new(inner),
+            outer: Some(ClassRef::new(outer)),
+            inner_name: Some(Arc::from(name)),
+            flags,
+        }
+    }
+
     #[test]
     fn member_chain_and_this_field_restore() {
         let plan = nest_plan(&class(
@@ -310,7 +346,9 @@ mod tests {
         assert_eq!(plan.chain[1].inner_name.as_deref(), Some("I"));
         assert!(plan.restored);
         assert!(!plan.restore_rejected);
-        assert_eq!(plan.outer_level(), Some(0));
+        assert_eq!(plan.outer_index(), Some(0));
+        assert_eq!(plan.outer_field_level(), Some(0));
+        assert_eq!(plan.outer_field_name().map(|name| &**name), Some("this$0"));
     }
 
     #[test]
@@ -318,7 +356,9 @@ mod tests {
         let plan = nest_plan(&class(vec![self_entry(AccessFlags::empty())], Vec::new()));
         assert!(!plan.restored);
         assert!(plan.restore_rejected);
-        assert_eq!(plan.outer_level(), None);
+        // The chain index is a structural fact; the field name is the restore.
+        assert_eq!(plan.outer_index(), Some(0));
+        assert!(plan.outer_field_name().is_none());
     }
 
     #[test]
@@ -348,7 +388,8 @@ mod tests {
         let plan = nest_plan(&class);
         assert!(plan.restored);
         assert!(!plan.restore_rejected);
-        assert_eq!(plan.outer_level(), Some(0));
+        assert_eq!(plan.outer_index(), Some(0));
+        assert!(plan.outer_field_name().is_none());
     }
 
     #[test]
@@ -395,8 +436,105 @@ mod tests {
         let plan = nest_plan(&class);
         assert_eq!(plan.chain.len(), 3);
         assert_eq!(plan.input_depth(), 2);
-        assert_eq!(plan.outer_level(), Some(1));
+        assert_eq!(plan.outer_index(), Some(1));
+        assert_eq!(plan.outer_field_level(), Some(1));
+        assert_eq!(plan.outer_field_name().map(|name| &**name), Some("this$1"));
         assert!(plan.restored);
+    }
+
+    /// `Mix { static class S { class M } }`: the static level does not advance
+    /// the `this$k` count, so `M` keeps `this$0` although its chain index is 1.
+    #[test]
+    fn a_static_host_zeroes_the_instance_level_not_the_chain_index() {
+        let mut class = class(vec![], Vec::new());
+        class.this_class = ClassRef::new("demo/Mix$S$M");
+        class.inner_classes = vec![
+            InnerClassEntry {
+                inner: ClassRef::new("demo/Mix$S"),
+                outer: Some(ClassRef::new("demo/Mix")),
+                inner_name: Some(Arc::from("S")),
+                flags: AccessFlags::STATIC,
+            },
+            InnerClassEntry {
+                inner: ClassRef::new("demo/Mix$S$M"),
+                outer: Some(ClassRef::new("demo/Mix$S")),
+                inner_name: Some(Arc::from("M")),
+                flags: AccessFlags::empty(),
+            },
+        ];
+        class.fields = vec![Arc::new(FieldInfo {
+            flags: AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            name: Arc::from("this$0"),
+            desc: TypeRef::Class(ClassRef::new("demo/Mix$S")),
+            signature: None,
+            constant: None,
+        })];
+        let plan = nest_plan(&class);
+        assert!(plan.restored);
+        assert_eq!(plan.outer_index(), Some(1));
+        assert_eq!(plan.outer_field_level(), Some(0));
+        assert_eq!(plan.outer_field_name().map(|name| &**name), Some("this$0"));
+    }
+
+    /// A deep non-static chain: `Outer$B$C$D` keeps `this$2:C` and the chain
+    /// index of its host is also 2; only the static prefix separates the two
+    /// quantities.
+    #[test]
+    fn a_deep_chain_keeps_both_quantities_distinct_but_equal() {
+        let mut class = class(vec![], Vec::new());
+        class.this_class = ClassRef::new("demo/O$B$C$D");
+        class.inner_classes = vec![
+            entry("demo/O$B", "demo/O", "B", AccessFlags::empty()),
+            entry("demo/O$B$C", "demo/O$B", "C", AccessFlags::empty()),
+            entry("demo/O$B$C$D", "demo/O$B$C", "D", AccessFlags::empty()),
+        ];
+        class.fields = vec![Arc::new(FieldInfo {
+            flags: AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            name: Arc::from("this$2"),
+            desc: TypeRef::Class(ClassRef::new("demo/O$B$C")),
+            signature: None,
+            constant: None,
+        })];
+        let plan = nest_plan(&class);
+        assert!(plan.restored);
+        assert_eq!(plan.outer_index(), Some(2));
+        assert_eq!(plan.outer_field_level(), Some(2));
+    }
+
+    /// The field is identified by shape, not by its `this$<k>` name; javac
+    /// renames it to `this$0$` when the source declares `this$0` itself.
+    #[test]
+    fn a_renamed_this_field_is_still_the_enclosing_instance() {
+        let mut plan_class = class(vec![self_entry(AccessFlags::empty())], Vec::new());
+        plan_class.fields = vec![Arc::new(FieldInfo {
+            flags: AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            name: Arc::from("this$0$"),
+            desc: TypeRef::Class(ClassRef::new("demo/O")),
+            signature: None,
+            constant: None,
+        })];
+        let plan = nest_plan(&plan_class);
+        assert!(plan.restored);
+        assert_eq!(plan.outer_field_name().map(|name| &**name), Some("this$0$"));
+    }
+
+    /// A user field that merely shares the type and the `this$0` name is not
+    /// the enclosing instance; without `final + synthetic` and without a
+    /// forwarding constructor the restore is rejected.
+    #[test]
+    fn a_user_field_with_the_enclosing_type_does_not_restore() {
+        let mut plan_class = class(vec![self_entry(AccessFlags::empty())], Vec::new());
+        plan_class.fields = vec![Arc::new(FieldInfo {
+            flags: AccessFlags::empty(),
+            name: Arc::from("this$0"),
+            desc: TypeRef::Class(ClassRef::new("demo/O")),
+            signature: None,
+            constant: None,
+        })];
+        let plan = nest_plan(&plan_class);
+        assert!(!plan.restored);
+        assert!(plan.restore_rejected);
+        assert!(plan.outer_field_name().is_none());
     }
 
     #[test]

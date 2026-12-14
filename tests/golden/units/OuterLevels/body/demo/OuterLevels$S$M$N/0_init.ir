@@ -1,0 +1,4 @@
+body <init> (demo.OuterLevels.S.M) -> void access=-
+  seq
+    ctor-call super
+    return

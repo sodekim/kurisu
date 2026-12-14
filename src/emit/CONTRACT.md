@@ -141,7 +141,8 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 **成员嵌套类作输入**（`InnerClasses` 自条目给出 `outer_class_info` + `inner_name`，且无 `EnclosingMethod`）：`Unit.root` 是宿主链顶端的**宿主壳**，输入类挂在壳的 `inner` 里逐层递归；文件名取壳的简单名（`Outer$Inner` 输入 → `Outer.java`）。
 
 - 壳只含输出所需的最小声明：宿主链上每一层的类声明、输入类、被输入类引用的宿主字段（`private <desc> <name>;`，`static` 按引用点定，`final` 丢弃，有 `ConstantValue` 才写初值）与方法（`private <ret> <name>(<params>)` + `stub: Some(Unrepresentable)`）。
-- 桩/壳类为单元内每个被引用的构造器描述符声明桩构造器（`stub: Some(Unrepresentable)`、`body: None`），参数按源码可见形态：丢掉尾部访问器标记参数；非 static 成员类再丢掉首个外部实例参数（`elided_params = 1`）。这样 `super(args)` 与 `new S(args)` 可编译（ADR 0012 §7）。
+- 桩/壳类为单元内每个被引用的构造器描述符声明桩构造器（`stub: Some(Unrepresentable)`、`body: None`），参数按源码可见形态：丢掉尾部访问器标记参数；非 static 成员类再丢掉首个外部实例参数（`elided_params = 1`）。两组隐藏参数按目标构造器的形状识别（尾部 `<top-level>$<digits>` 标记形参 + 非 static 成员类的首参），`this$k` 的名字不参与；这样 `super(args)` 与 `new S(args)` 可编译（ADR 0012 §7、ADR 0034 §1）。
+- **壳不输出继承关系**：`shell_class` 的 `super_: None`，因为壳的类头不可知。因此「父类要求的外层实例是 `super` 首参的子类型」分支在单类入口（`hosts_in_emit_unit = false`）不生效，只认**相等**；子类型分支只在 batch 入口（宿主随输出单元写出）可用（ADR 0034 §4）。
 - 被引用的兄弟嵌套类型（宿主链上任一类的成员）以**桩**声明在所属类里：`interfaces` 出现处 → `interface`，其余 → `class`；类型参数按引用点实参个数合成 `T0..Tn-1`（无边界）；无成员、无体。
 - 壳类的类头不可知 → 一律包级 `class`，不输出 `public`/`final`/`abstract`；输入类自己的修饰符取 `InnerClasses.inner_class_access_flags`（§5.2）。
 - 壳是**部分视图**：只保证「输入类引用到的形状可编译」，不是宿主类的等价物。
@@ -171,9 +172,9 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 `local_class` 先把每个局部/匿名类准备成 `ClassDecl`（`emit::prepare_local_decl`，跳过 `check_class_signature` 的关键字面判定），再按 ADR 0015 决定形态：
 
 - **内联局部类**：`Stmt::LocalClass` 放在宿主 body 的最低公共 block；类名 = `InnerClasses.inner_name`；`NameTable` 注册它，引用打印简单名。
-- **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
+- **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`args` 是目标构造器的**源码可见实参**：`nest` 已按隐藏参数掩码裁掉尾部访问器 marker，`local_class` 再丢掉非 static 成员基类的首个外层实例实参（ADR 0034 §1、ADR 0015 §8 v0.3）。`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
 - **捕获**：`ClassDecl.captures` 按 `ExprKind::Capture` 下标解析；`this$k` 捕获渲染为 `Outer.this`（`OuterThis`），其余源表达式沿用外层 body 的类型/变量空间。
-- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0033 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。
+- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0033 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。独立回退的构造器头曾裁掉访问器 marker（类的 `super` 调用描述符尾形参是 `<top-level>$<digits>` 且目标同 top-level）或基类要求的外层实例不是本类词法外层（`o.new Inner(...) { }`）时没有源码形态，落档 5 `StandaloneIllegal`：不新增档位，也不把 marker 改写成 `Object`（ADR 0015 §8 v0.3）。
 - 局部/匿名类不进入 `inner`；成员类仍按 §3.3 折叠。宿主写失败时依赖它的独立回退类不写（ADR 0019 §7）。
 
 ## 4. 名字解析
@@ -314,7 +315,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | --- | --- |
 | `Const` | §5.7 |
 | `Local` | `NameTable` 的变量名 |
-| `OuterThis` | `X.this`：`level` 0 = 顶层类、`level n` = 宿主链第 n 层；名字走 §4.2 的嵌套展开 |
+| `OuterThis` | `X.this`：`level` 是**宿主链索引**，0 = 顶层类、`n` = 链上第 `n` 层（不是 `this$k` 的 `k`，后者是直接宿主的实例层）；名字走 §4.2 的嵌套展开 |
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
 | `ArrayLoad` | `array[index]`；数组操作数是 `NewArray` 时加括号（`(new int[3])[0]`），`ArrayInit`（`new int[]{1,2}[0]`）与 `.length`（`new int[3].length`）不加（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策二） |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
@@ -369,7 +370,7 @@ pub struct EmitOutput {
 - **引用闭包的覆盖范围**：`close_references` 走查每个方法体（含 lambda 体，`ir::walk::for_each_body_stmt`）与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用整块丢弃并记 `StaticInitDropped`（ADR 0029 §3），不是类级失败。
 - `decl.initializer`（内联匿名类 `super(...)` 之后的语句、常量体的残余 `<init>`）**不需要**第二次走查，不是漏项：它的语句就是被 demote 之前的 `<init>` 体（或匿名类的 `<init>` 体），而那个方法体在 `prepare` 时已经被 `close_references` 走过一遍；demote 只搬语句、不引入新引用（M4c 收窄口径，取代 #68 里「单元级兜底」的写法）。
 - body 里的局部/匿名类声明同样不在 `close_references` 里走查：它们是独立的 `ClassDecl`（各自一份 classfile），分别走自己的 `close_references`，`local_class` 只决定它们挂在哪里。顺序上是「`prepare` → `enum_body` → `local_class` → `inits`/`emit`」；任何新增的走查都必须证明自己覆盖的是新语句，而不是已走查语句的搬运。
-- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类且 `super(...)` 首参不是本类自己的外层实例（`expr.super(...)` 不可表达，ADR 0012 §7）。**静态初始化的不可打印与接口折叠不完整不在其中**：它们是 `StaticInitDropped` 的 degraded 面（ADR 0029 §3/§4）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
+- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类且 `super(...)` 首参不是本类自己的外层实例（`expr.super(...)` 不可表达，ADR 0012 §7；单类入口的壳不输出继承关系，子类型分支在壳模式下只认相等，ADR 0034 §4）。**静态初始化的不可打印与接口折叠不完整不在其中**：它们是 `StaticInitDropped` 的 degraded 面（ADR 0029 §3/§4）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
 - **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）、`TypeRef::Class` 仍带数组描述符（内部不变量违反，`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
 - **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。静态初始化丢弃是**类级 degraded**（每类一条 `StaticInitDropped`），不是方法级占位。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
