@@ -695,6 +695,9 @@ pub struct BlockResult {
 13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
+16. `Stmt::For.init` 只有两种合法形态，互斥：① 全是 `VarDecl`，且两两 `resolved` 的 `TypeRef` 相等（JLS 8 §14.4 的「一个类型 + 一个 declarator 列表」；`TypeVarId` 相等不代表文本相等）；② 完全不含 `VarDecl`（`StatementExpressionList`）。混排或两种类型非法。
+17. `Stmt::For.init` 允许为空（`for (; cond; update)`）；`loop_form` 实际不产生空 `init`。`Stmt::For.update` 不含 `VarDecl`（JLS 8 §14.14.1 的 `ForUpdate` 是 `StatementExpressionList`）。
+18. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；运行在它之后的 pass 必须保持 16/17 两条。
 
 ### 5.5 IR-B v0.2 局部/匿名类增量
 

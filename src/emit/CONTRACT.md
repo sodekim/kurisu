@@ -292,7 +292,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Expr` | `expr;` |
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
-| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init` 全为 `VarDecl` 时合并成一条声明（类型只打一次，`T a = e0, b = e1, c`），不含 `VarDecl` 时打成表达式列表，混排或两种类型 → 方法级 `Unrepresentable`；`update` 只接受 `Assign`/`Expr`（`VarDecl` → 方法级 `Unrepresentable`）；空 `init` 打 `for (; cond; update)` |
 | `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
 | `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名） |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |

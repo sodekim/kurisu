@@ -1480,22 +1480,16 @@ fn render_stmt(
             update,
             body: loop_body,
         } => {
-            let init = init
-                .iter()
-                .map(|stmt| {
-                    for_clause_text(
-                        stmt,
-                        body,
-                        class,
-                        table,
-                        blank_static_finals,
-                        diags,
-                        method_index,
-                        captures,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
+            let init = for_init_text(
+                init,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             let cond = match cond {
                 Some(cond) => expr_text(
                     cond,
@@ -1511,22 +1505,16 @@ fn render_stmt(
                 )?,
                 None => String::new(),
             };
-            let update = update
-                .iter()
-                .map(|stmt| {
-                    for_clause_text(
-                        stmt,
-                        body,
-                        class,
-                        table,
-                        blank_static_finals,
-                        diags,
-                        method_index,
-                        captures,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
+            let update = for_update_text(
+                update,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
             render_stmt(
                 loop_body,
@@ -1902,7 +1890,142 @@ fn assign_text(target: &str, op: Option<BinOpKind>, value: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn for_clause_text(
+fn for_init_text(
+    init: &[Stmt],
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    if init.is_empty() {
+        return Ok(String::new());
+    }
+    let declarations = init
+        .iter()
+        .filter(|stmt| matches!(stmt, Stmt::VarDecl { .. }))
+        .count();
+    if declarations == init.len() {
+        // One `LocalVariableDeclaration` (JLS 8 §14.4): a single type followed
+        // by the declarator list, so the type is printed exactly once. Two
+        // different types have no source form and must not be merged.
+        let ty = match init.first() {
+            Some(Stmt::VarDecl { ty, .. }) => body.types.resolved(*ty),
+            _ => TypeRef::Unknown,
+        };
+        let uniform = init.iter().all(|stmt| {
+            matches!(stmt, Stmt::VarDecl { ty: other, .. } if body.types.resolved(*other) == ty)
+        });
+        if !uniform {
+            return Err(for_clause_error(
+                "for initializer declares more than one type",
+            ));
+        }
+        let mut text = table.type_name(&ty);
+        let declarators = init
+            .iter()
+            .map(|stmt| {
+                for_declarator_text(stmt, body, class, table, diags, method_index, captures)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        text.push(' ');
+        text.push_str(&declarators.join(", "));
+        return Ok(text);
+    }
+    if declarations == 0 {
+        let clauses = init
+            .iter()
+            .map(|stmt| {
+                for_expr_clause_text(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    blank_static_finals,
+                    diags,
+                    method_index,
+                    captures,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(clauses.join(", "));
+    }
+    Err(for_clause_error(
+        "for initializer mixes declarations and expressions",
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn for_update_text(
+    update: &[Stmt],
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    let clauses = update
+        .iter()
+        .map(|stmt| {
+            for_expr_clause_text(
+                stmt,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(clauses.join(", "))
+}
+
+fn for_clause_error(message: &str) -> DiagError {
+    DiagError::new(Stage::Emit, DiagCode::Unrepresentable, message)
+}
+
+/// One declarator of a `for` header: `name` or `name = init`.
+#[allow(clippy::too_many_arguments)]
+fn for_declarator_text(
+    stmt: &Stmt,
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    let Stmt::VarDecl { local, ty, init } = stmt else {
+        return Err(for_clause_error("not a declarator"));
+    };
+    let name = local_name(body, *local)?;
+    let Some(init) = init else {
+        return Ok(name);
+    };
+    let value = expr_text(
+        init,
+        &body.types,
+        Some(&body.vars),
+        captures,
+        class,
+        table,
+        &body.types.resolved(*ty),
+        PREC_TERNARY,
+        diags,
+        method_index,
+    )?;
+    Ok(format!("{name} = {value}"))
+}
+
+/// One entry of a `ForInit`/`ForUpdate` expression list.
+#[allow(clippy::too_many_arguments)]
+fn for_expr_clause_text(
     stmt: &Stmt,
     body: &Body,
     class: &ClassDecl,
@@ -1913,27 +2036,9 @@ fn for_clause_text(
     captures: Option<&CaptureMap<'_>>,
 ) -> Result<String, DiagError> {
     match stmt {
-        Stmt::VarDecl { local, ty, init } => {
-            let name = local_name(body, *local)?;
-            let mut text = format!("{} {name}", table.type_name(&body.types.resolved(*ty)));
-            if let Some(init) = init {
-                let value = expr_text(
-                    init,
-                    &body.types,
-                    Some(&body.vars),
-                    captures,
-                    class,
-                    table,
-                    &body.types.resolved(*ty),
-                    PREC_TERNARY,
-                    diags,
-                    method_index,
-                )?;
-                text.push_str(" = ");
-                text.push_str(&value);
-            }
-            Ok(text)
-        }
+        Stmt::VarDecl { .. } => Err(for_clause_error(
+            "declaration cannot be rendered in an expression list",
+        )),
         Stmt::Assign { target, op, value } => {
             let target = lvalue_text(
                 target,
@@ -1971,9 +2076,7 @@ fn for_clause_text(
             diags,
             method_index,
         ),
-        _ => Err(DiagError::new(
-            Stage::Emit,
-            DiagCode::Unrepresentable,
+        _ => Err(for_clause_error(
             "statement cannot be rendered in a for clause",
         )),
     }
@@ -2957,3 +3060,300 @@ impl RootFirst for Stmt {
 
 #[allow(dead_code)]
 fn _class_ref(_: &ClassRef) {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ir::table::VarInfo;
+    use crate::ir::unit::{ClassKind, MethodId};
+    use crate::ir::value::LocalId;
+    use crate::model::{ClassFile, MethodInfo};
+
+    fn ctx() -> ClassFile {
+        ClassFile {
+            major: 52,
+            access: AccessFlags::PUBLIC,
+            signature: None,
+            this_class: ClassRef::new("T"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    fn unit_with(body: Body) -> Unit {
+        let method = MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::STATIC,
+                name: Arc::from("f"),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(body),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            stub: None,
+        };
+        Unit {
+            package: None,
+            root: ClassDecl {
+                name: ClassRef::new("T"),
+                kind: ClassKind::TopLevel,
+                inner_name: None,
+                standalone: false,
+                captures: Vec::new(),
+                initializer: None,
+                flags: AccessFlags::PUBLIC,
+                super_: Some(ClassRef::new("java/lang/Object")),
+                interfaces: Vec::new(),
+                signature: None,
+                fields: Vec::new(),
+                methods: vec![method],
+                static_init: None,
+                inner: Vec::new(),
+                enum_constants: Vec::new(),
+            },
+            diags: Vec::new(),
+        }
+    }
+
+    fn local(local: LocalId, ty: crate::ir::table::TypeVarId) -> Expr {
+        Expr::new(ExprKind::Local(local), ty, 0)
+    }
+
+    fn decl(local: LocalId, ty: crate::ir::table::TypeVarId, init: Option<Expr>) -> Stmt {
+        Stmt::VarDecl { local, ty, init }
+    }
+
+    fn assign(target: LocalId, value: Expr) -> Stmt {
+        Stmt::Assign {
+            target: LValue::Local(target),
+            op: None,
+            value,
+        }
+    }
+
+    fn body(root: Stmt) -> Body {
+        Body {
+            root,
+            types: TypeTable::default(),
+            vars: VarTable::default(),
+        }
+    }
+
+    /// Names come from the `names` pass (ADR 0006); a body under test declares
+    /// its own so the renderer can print them.
+    fn named(mut body: Body, locals: &[(LocalId, &str)]) -> Body {
+        for (local, name) in locals {
+            let ty = body.types.add_resolved(TypeRef::int());
+            body.vars.insert(VarInfo {
+                local: *local,
+                name: Some(Arc::from(*name)),
+                ty,
+                decl_bci: Some(0),
+                range: None,
+                is_param: false,
+                is_this: false,
+                synthetic: false,
+            });
+        }
+        body
+    }
+
+    /// `ForInit` is optional: an empty list prints nothing between the
+    /// parentheses (`for (; cond; update)`).
+    #[test]
+    fn an_empty_initializer_prints_nothing() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: Vec::new(),
+            cond: Some(Expr::new(
+                ExprKind::BinOp {
+                    op: BinOpKind::Lt,
+                    lhs: Box::new(local(i, int)),
+                    rhs: Box::new(Expr::new(ExprKind::Const(Constant::Int(3)), int, 0)),
+                },
+                int,
+                0,
+            )),
+            update: vec![assign(
+                i,
+                Expr::new(
+                    ExprKind::BinOp {
+                        op: BinOpKind::Add,
+                        lhs: Box::new(local(i, int)),
+                        rhs: Box::new(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+                    },
+                    int,
+                    0,
+                ),
+            )],
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("for (; i < 3;"),
+            "expected an empty initializer, got:\n{}",
+            output.source
+        );
+    }
+
+    /// JLS 8 §14.4: one `LocalVariableDeclaration` prints its type once and
+    /// then the declarator list; a declarator may omit the initializer.
+    #[test]
+    fn one_type_covers_every_declarator() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        let j = LocalId::new(2, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                decl(j, int, None),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i"), (j, "j")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("for (int i = 0, j; ; ) {"),
+            "expected one type for the declarator list, got:\n{}",
+            output.source
+        );
+    }
+
+    /// A header mixing a declaration and an expression has no legal source
+    /// form: the method degrades, it never prints the mix.
+    #[test]
+    fn a_mixed_initializer_is_a_method_placeholder() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                assign(i, Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            output.source.contains("UnsupportedOperationException"),
+            "the method body must be a placeholder:\n{}",
+            output.source
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    /// Two declared types cannot share one header; the second declaration is
+    /// the violation, not a reason to print `int i = 0, long k = 1L`.
+    #[test]
+    fn two_declared_types_are_a_method_placeholder() {
+        use crate::model::Primitive;
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let long = body.types.add_resolved(TypeRef::Primitive(Primitive::Long));
+        let i = LocalId::new(1, 0);
+        let k = LocalId::new(2, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                decl(
+                    k,
+                    long,
+                    Some(Expr::new(ExprKind::Const(Constant::Long(1)), long, 0)),
+                ),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i"), (k, "k")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    /// `ForUpdate` is a `StatementExpressionList`: a declaration there is not
+    /// a statement.
+    #[test]
+    fn a_declaration_in_the_update_is_a_method_placeholder() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: Vec::new(),
+            cond: Some(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+            update: vec![decl(i, int, None)],
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+}

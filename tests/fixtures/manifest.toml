@@ -109,6 +109,15 @@ exit = 0
 code = ""
 
 [[case]]
+name = "ForInitHeader"
+kind = "semantic"
+src = "java/ForInitHeader/ForInitHeader.java"
+main = "demo.ForInitHeader"
+stdout = "java/ForInitHeader/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "ForEach"
 kind = "semantic"
 src = "java/ForEach/ForEach.java"
