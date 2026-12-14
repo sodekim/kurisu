@@ -2,7 +2,7 @@
 
 状态：已接受（v0.3 规划，2026-12-14）。本 ADR 落定 [map #73](https://github.com/sodekim/kurisu/issues/73) 的票 [#88](https://github.com/sodekim/kurisu/issues/88)，输入是研究 [#77](https://github.com/sodekim/kurisu/issues/77)（[`docs/research/v03-sugar.md`](../research/v03-sugar.md)，分支 `research/v03-sugar`，不合并）、ADR [0005](./0005-method-budgets.md)/[0009](./0009-exception-synchronized-twr.md)/[0016](./0016-classpool-read-contract.md)/[0022](./0022-cross-classfile-synthetic-members.md)/[0023](./0023-inheritance-type-boundary.md) 与 v0.2 规格 §5.6/§12.1。本文只定四项糖（String switch、`assert`、TWR 多资源、`@Override`）各自的识别判据、输出形态、失败口径、优先级与落点，**不实现**。多资源折叠的不变量补进 ADR 0009；`@Override` 的继承面与只读按名查询补进 ADR 0023 §9.1 与 ADR 0016 §5。
 
-> **编号说明**：同一批 v0.3 会话里的数组 ADR 与静态初始化 ADR 各自也占了 0029（互相同号）。本 ADR 取 0030 以自区分；全局重编号由规格票统一处理，不是本 ADR 的决策。
+> **编号说明**：同一批 v0.3 会话里，静态初始化 ADR 占 0029、数组 ADR 占 0031、本 ADR 取 0030；全局重编号由规格票统一处理，不是本 ADR 的决策。
 
 ## 背景
 
