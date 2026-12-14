@@ -1781,6 +1781,7 @@ mod tests {
                 accessor_marker: false,
                 override_annotation: false,
                 stub: if index == with_stub { stub } else { None },
+                param_slots: None,
             });
         }
         decl

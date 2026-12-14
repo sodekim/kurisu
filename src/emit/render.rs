@@ -950,8 +950,9 @@ fn render_params_with_types(
     let varargs = method.info.flags.contains(AccessFlags::VARARGS);
     let last = method.info.desc.params.len().saturating_sub(1);
     for (index, param) in method.info.desc.params.iter().enumerate() {
+        let param_slot = descriptor_param_slot(method, index, slot);
         if index >= visible {
-            let name = param_name(method, slot, index)?;
+            let name = param_name(method, param_slot, index)?;
             let signature_index = index.saturating_sub(signature_offset);
             let mut text = if index < signature_offset {
                 table.checked_type_name(param)?
@@ -1092,8 +1093,9 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
         .accessor_marker
         .then(|| method.info.desc.params.len().saturating_sub(1));
     for (index, param) in method.info.desc.params.iter().enumerate() {
+        let param_slot = descriptor_param_slot(method, index, slot);
         if index >= visible {
-            let name = param_name(method, slot, index)?;
+            let name = param_name(method, param_slot, index)?;
             // A kept accessor constructor's marker parameter is spelled
             // `Object` so the marker type never reaches the source.
             let ty = if Some(index) == marker {
@@ -1113,6 +1115,18 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
         slot = slot.saturating_add(param.slot_width());
     }
     Ok(params.join(", "))
+}
+
+/// The JVM slot a descriptor parameter is named from. A rewritten descriptor
+/// (local class capture folding) records the original slots in `param_slots`;
+/// otherwise the descriptor's own order derives them from `sequential`.
+fn descriptor_param_slot(method: &MethodDecl, index: usize, sequential: u16) -> u16 {
+    method
+        .param_slots
+        .as_ref()
+        .and_then(|slots| slots.get(index))
+        .copied()
+        .unwrap_or(sequential)
 }
 
 fn param_name(method: &MethodDecl, slot: u16, index: usize) -> Result<String, DiagError> {
@@ -2003,8 +2017,74 @@ fn stmt_completes(stmt: &Stmt) -> bool {
                 stmt_completes(body) || catches.iter().any(|clause| stmt_completes(&clause.body))
             }
         },
+        Stmt::Switch { cases, default, .. } => switch_completes(cases, default.as_deref()),
         Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
         _ => true,
+    }
+}
+
+/// JLS 14.21 for a rendered `switch`: without a `default` it can be skipped;
+/// with one it completes normally only when some label path reaches the end
+/// of the switch or an exiting `break`. A non-falling case whose body
+/// completes normally gets a `break;` from the renderer, so it exits too.
+fn switch_completes(cases: &[crate::ir::body::SwitchCase], default: Option<&Stmt>) -> bool {
+    let has_default = default.is_some() || cases.iter().any(|case| case.is_default);
+    if !has_default {
+        return true;
+    }
+    let default_exits = default.is_some_and(stmt_exits_switch_normally);
+    let mut any = default_exits;
+    let mut next = default_exits;
+    for (index, case) in cases.iter().enumerate().rev() {
+        let exits = if case.falls_through {
+            if index + 1 == cases.len() {
+                default.is_none_or(|_| default_exits)
+            } else {
+                next
+            }
+        } else {
+            case.body.last().is_none_or(stmt_exits_switch_normally)
+                || case.body.iter().any(stmt_has_switch_break)
+        };
+        any |= exits;
+        next = exits;
+    }
+    any
+}
+
+/// The statement ends by leaving the switch: either it completes normally
+/// (the renderer appends a `break;` when the case does not fall through) or
+/// an explicit `break` inside it exits this switch.
+fn stmt_exits_switch_normally(stmt: &Stmt) -> bool {
+    stmt_completes(stmt) || stmt_has_switch_break(stmt)
+}
+
+/// A `break` in `stmt` that targets the enclosing switch. Breaks caught by a
+/// nested loop or switch are not counted; labeled breaks are left out.
+fn stmt_has_switch_break(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Break(None) => true,
+        Stmt::Break(Some(_)) => false,
+        Stmt::Seq(stmts) => stmts.iter().any(stmt_has_switch_break),
+        Stmt::If { then_, else_, .. } => {
+            stmt_has_switch_break(then_) || else_.as_deref().is_some_and(stmt_has_switch_break)
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            stmt_has_switch_break(body)
+                || catches
+                    .iter()
+                    .any(|clause| stmt_has_switch_break(&clause.body))
+                || finally_.as_deref().is_some_and(stmt_has_switch_break)
+        }
+        Stmt::Synchronized { body, .. } | Stmt::Labeled { body, .. } => stmt_has_switch_break(body),
+        // A break inside a nested loop/switch/local class targets that
+        // construct (or another method), not this switch.
+        _ => false,
     }
 }
 
@@ -3276,6 +3356,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         };
         Unit {
             package: None,
@@ -3882,5 +3963,77 @@ mod tests {
             "a printable block keeps the write:\n{}",
             output.source
         );
+    }
+
+    /// A rewritten local-class constructor descriptor keeps the original
+    /// slots: the visible parameter must take its name from the mapped slot,
+    /// not from the sequential `slot = 1` position that belonged to a dropped
+    /// capture parameter.
+    #[test]
+    fn render_params_follows_the_original_slot_mapping() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        for (slot, name) in [(1u16, "this$0"), (2u16, "value")] {
+            body.vars.insert(VarInfo {
+                local: LocalId::new(slot, 0),
+                name: Some(Arc::from(name)),
+                ty: int,
+                decl_bci: None,
+                range: None,
+                is_param: true,
+                is_this: false,
+                synthetic: false,
+            });
+        }
+        let mut unit = unit_with(body);
+        unit.root.methods[0] = MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("<init>"),
+                desc: MethodDescriptor::parse("(I)V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(unit.root.methods[0].body.take().expect("body")),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            override_annotation: false,
+            stub: None,
+            param_slots: Some(vec![2]),
+        };
+        let table = NameTable::new(&unit);
+        let rendered = render_params(&unit.root.methods[0], &table).expect("render params");
+        assert_eq!(rendered, "int value");
+    }
+
+    /// A switch whose every path returns cannot complete normally (JLS
+    /// 14.21), so a case ending in it must not get a `break;` on an
+    /// unreachable position.
+    #[test]
+    fn a_nested_switch_that_always_returns_does_not_complete_normally() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let selector = Expr::new(ExprKind::Local(LocalId::new(1, 0)), int, 0);
+        let ret = |value: i32| {
+            Stmt::Return(Some(Expr::new(
+                ExprKind::Const(Constant::Int(value)),
+                int,
+                0,
+            )))
+        };
+        let inner = Stmt::Switch {
+            selector,
+            cases: vec![crate::ir::body::SwitchCase {
+                keys: vec![crate::ir::body::SwitchKey::Int(5)],
+                body: vec![ret(50)],
+                is_default: false,
+                falls_through: false,
+            }],
+            default: Some(Box::new(ret(51))),
+        };
+        assert!(!stmt_completes(&inner));
     }
 }

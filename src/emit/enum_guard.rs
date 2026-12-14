@@ -337,6 +337,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         });
         decl
     }
@@ -384,6 +385,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         });
         class
     }
@@ -417,6 +419,7 @@ mod tests {
             accessor_marker: false,
             override_annotation: false,
             stub: None,
+            param_slots: None,
         });
         class
     }
