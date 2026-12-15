@@ -48,7 +48,7 @@ v0.2 把「可整树重编译」锁在 21 个 fixture 上（T0/T1），T2 明确
 ### 2 判据分层：T2 只 ratchet，0 错误是验收线
 
 - T2 的失败只来自三类：等式（输入形状）、ratchet（计数不回退）、恒等式（本次运行的内部一致）。**不硬断言 v0.3 的成功线**，沿用 ADR 0026 §5 的理由：首个 baseline 一定不是 0，硬断言会逼出临时门。
-- v0.3 的成功线是「非空单元全部 `exit 0`」，写在 v0.3 规格与验收文档，由末档里程碑判。`sources = 0` 的单元（`asm`、`edge_javac7`）不计入「非空」。
+- v0.3 的成功线写在本规格与验收文档，由末档里程碑判；`sources = 0` 的单元（`asm`、`edge_javac7`）不计入「非空」。**实现期修订（2026-12-15，[#108](https://github.com/sodekim/kurisu/issues/108)）**：原线「非空单元全部 `exit 0`」实测不可达（5 个非空单元残余 37,518 条错误，来自 §12 排除/未纳入的族 G–M/H′）；M6 按 §10 的第二条处置签字：`edge_javac8`/`edge_javac25`/`edge_javac8_extra` 三个非空单元 `errors = 0`，`asm`/`edge_javac7` vacuously pass，其余 5 个非空单元把现状签进 baseline 并在验收文档 §7 排除。
 - 单元翻面（解析族清零、语义族冒出）会让 `errors` 合法上升，走 ADR 0026 §6 的重签纪律，不是回归。
 
 ### 3 调用：`javax.tools` 探针，父进程一次，600s
@@ -95,7 +95,7 @@ v0.2 把「可整树重编译」锁在 21 个 fixture 上（T0/T1），T2 明确
 
 - `stage` 记本次运行实际到达的 javac 阶段：`syntax_errors > 0 → parse`；否则 `symbol_errors > 0 → enter`；否则 `semantic_errors > 0 → attr`（若语义族全落在 `missing.ret.stmt`/`unreachable.stmt` 上记 `flow`）；`errors == 0 → complete`；只有 `other` 错 → `other`。
 - `stage` 是**报告项**，不是等式：翻面是好事，不是回归。但它是翻面评审的关键证据——delta 表里出现 `stage: parse -> attr` 时，`errors` 上升必须被解释为「语义缺陷第一次可见」。
-- 门只给**下界证明**：`should-stop=INIT` 下，FLOW 之后的诊断永远看不到（`missing return` 只有在 ATTR 全干净时才出现）。规格不得承诺「门的错误数 = 全部语义缺陷数」。
+- **实现期勘误（2026-12-15）**：原设计假定 `should-stop=INIT` 下 FLOW 之后的诊断看不到、门只给**下界证明**；JDK 8 的 `javac` 不接受 `-XDshould-stop=INIT`（实测 `shouldStopPolicyIfError=INIT` 会吞掉所有错），门当前跑完整 javac，`stage` 是「错误最早出现的阶段」而不是「停止点」，`errors` 也不是严格下界。规格与验收文档不得承诺「门的错误数 = 全部语义缺陷数」或「下界证明已实现」。
 
 ### 7 schema 3：字段、恒等式与三类处置
 
@@ -166,7 +166,7 @@ Ratchet：`errors`、`error_files` 与四桶的 8 个计数各自 `≤ baseline`
 
 ### 10 无白名单、无软轴
 
-- **不做「已知不可编译文件」白名单**。baseline 本身就是「当前接受的状态」；再开一份能让门变绿的清单，会重演 ADR 0019 拒绝身份白名单的理由。某单元到不了 0 的处置只有两条：修（开票），或把现状签进 baseline（ratchet 保证不回退）。验收线的任何排除写在规格/验收文档里，门不读它。
+- **不做「已知不可编译文件」白名单**。baseline 本身就是「当前接受的状态」；再开一份能让门变绿的清单，会重演 ADR 0019 拒绝身份白名单的理由。某单元到不了 0 的处置只有两条：修（开票），或把现状签进 baseline（ratchet 保证不回退）。验收线的任何排除写在规格/验收文档里，门不读它。（M6 实际采用了第二条处置：5 个非空单元的残余写入验收文档 §7 并排除，见 §2 的实现期修订。）
 - **v0.3 只跑硬轴（JDK 8）**。JDK 25 的数字与 8 不可比（同一 20 文件集 24 对 20 条、`expected` vs `expected2` 换族），加一条只读通道等于每单元多一个进程、多一份「看起来能比其实不能比」的数字。`jdk` 等式把硬轴钉死，补丁号一变就重签、重看数字。
 
 ### 11 与既有 ADR 的关系
