@@ -1,0 +1,46 @@
+body main (java.lang.String[]) -> void access=public static
+  seq
+    decl x6.0 : java.lang.String
+    decl x1.0 : demo.InvokeSpecial
+      invoke static demo.InvokeSpecial.fresh() -> demo.InvokeSpecial  ty=demo.InvokeSpecial  bci=0
+    decl x2.0 : demo.InvokeSpecial
+      invoke static demo.InvokeSpecial.fresh() -> demo.InvokeSpecial  ty=demo.InvokeSpecial  bci=4
+    decl x3.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=8
+    expr
+      invoke virtual java.io.PrintStream.print(int) -> void  ty=void  bci=16
+        local x3.0  ty=java.io.PrintStream  bci=8
+        invoke static demo.InvokeSpecial.throughOther(demo.InvokeSpecial, demo.InvokeSpecial) -> int  ty=int  bci=13
+          local x1.0  ty=demo.InvokeSpecial  bci=11
+          local x2.0  ty=demo.InvokeSpecial  bci=12
+    expr
+      invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=24
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=19
+        const " "  ty=java.lang.String  bci=22
+    decl x4.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=27
+    expr
+      invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=34
+        local x4.0  ty=java.io.PrintStream  bci=27
+        invoke virtual demo.InvokeSpecial.prefix() -> java.lang.String  ty=java.lang.String  bci=31
+          local x1.0  ty=demo.InvokeSpecial  bci=30
+    expr
+      invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=42
+        fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=37
+        const " "  ty=java.lang.String  bci=40
+    decl x5.0 : java.io.PrintStream
+      fieldget static java.lang.System.out : java.io.PrintStream  ty=java.io.PrintStream  bci=45
+    assign x6.0
+      ternary  ty=java.lang.String  bci=57
+        unop not  ty=boolean  bci=57
+          invoke virtual java.lang.String.startsWith(java.lang.String) -> boolean  ty=boolean  bci=54
+            invoke virtual demo.InvokeSpecial.toString() -> java.lang.String  ty=java.lang.String  bci=49
+              local x1.0  ty=demo.InvokeSpecial  bci=48
+            const "demo.InvokeSpecial@"  ty=java.lang.String  bci=52
+        const "bad"  ty=java.lang.String  bci=65
+        const "ok"  ty=java.lang.String  bci=60
+    expr
+      invoke virtual java.io.PrintStream.print(java.lang.String) -> void  ty=void  bci=67
+        local x5.0  ty=java.io.PrintStream  bci=45
+        local x6.0  ty=java.lang.String  bci=67
+    return

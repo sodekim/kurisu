@@ -2740,11 +2740,32 @@ fn expr_text_inner(
                     "constructor invocation is not attached to a new expression",
                 ));
             }
-            if *kind == crate::ir::InvokeKind::Special && !table.is_root(owner) {
+            if *kind == crate::ir::InvokeKind::Special && &**name != "<init>" {
                 let rest = args[1..]
                     .iter()
                     .map(|arg| child(arg, PREC_TERNARY, diags))
                     .collect::<Result<Vec<_>, _>>()?;
+                let this_receiver = receiver_is_own_this(args.first(), vars, captures);
+                if owner == &class.name
+                    || (!this_receiver && !receiver_is_captured_this(captures, args.first()))
+                {
+                    // `invokespecial` is also the bytecode for private method
+                    // calls: on another instance of this class, on a sibling
+                    // nested class, or through an inlined synthetic accessor.
+                    // Those are ordinary receiver calls, not `super` calls
+                    // (JLS 15.12.4.9).
+                    let receiver = args
+                        .first()
+                        .ok_or_else(|| internal("instance invoke without a receiver"))?;
+                    if receiver_is_constant_body(receiver, class, table, captures) {
+                        return Ok((format!("{name}({})", rest.join(", ")), PREC_POSTFIX));
+                    }
+                    let receiver = child(receiver, PREC_POSTFIX, diags)?;
+                    return Ok((
+                        format!("{receiver}.{name}({})", rest.join(", ")),
+                        PREC_POSTFIX,
+                    ));
+                }
                 // A tier 2 body lives in an anonymous class, where `super`
                 // is the SAM interface; qualify with the enclosing class.
                 if let Some(anon) = captures.and_then(|map| map.anon_class()) {
@@ -2754,6 +2775,18 @@ fn expr_text_inner(
                             PREC_POSTFIX,
                         ));
                     }
+                }
+                // A default method of a direct superinterface is invoked as
+                // `Interface.super.m()`, not as a bare `super.m()`.
+                if class.interfaces.iter().any(|interface| interface == owner) {
+                    return Ok((
+                        format!(
+                            "{}.super.{name}({})",
+                            table.class_name(owner),
+                            rest.join(", ")
+                        ),
+                        PREC_POSTFIX,
+                    ));
                 }
                 return Ok((format!("super.{name}({})", rest.join(", ")), PREC_POSTFIX));
             }
@@ -3102,6 +3135,30 @@ fn capture_map<'a>(
         anon: anon.map(str::to_string),
         indexed: BTreeMap::new(),
     })
+}
+
+/// True when `receiver` is the current instance (`this`), so an
+/// `invokespecial` on it can be a `super` call rather than a private-method
+/// call on some other object.
+fn receiver_is_own_this(
+    receiver: Option<&Expr>,
+    vars: Option<&VarTable>,
+    captures: Option<&CaptureMap<'_>>,
+) -> bool {
+    let Some(Expr {
+        kind: ExprKind::Local(local),
+        ..
+    }) = receiver
+    else {
+        return false;
+    };
+    if captures.and_then(|map| map.get(*local)).is_some() {
+        // A captured enclosing `this` is not the current instance.
+        return false;
+    }
+    vars.and_then(|table| table.get(*local))
+        .is_some_and(|info| info.is_this || info.name.as_deref() == Some("this"))
+        || (vars.is_none() && local.slot == 0 && local.version == 0)
 }
 
 /// True when `receiver` is the nested body's captured enclosing instance; a
@@ -4034,5 +4091,80 @@ mod tests {
             default: Some(Box::new(ret(51))),
         };
         assert!(!stmt_completes(&inner));
+    }
+
+    #[test]
+    fn a_private_invokespecial_in_a_nested_class_is_a_receiver_call() {
+        let mut inner_body = body(Stmt::Seq(Vec::new()));
+        let inner_ty = inner_body
+            .types
+            .add_resolved(TypeRef::Class(ClassRef::new("T$Inner")));
+        let void = inner_body.types.add_resolved(TypeRef::void());
+        let this = LocalId::new(0, 0);
+        inner_body.vars.insert(VarInfo {
+            local: this,
+            name: Some(Arc::from("this")),
+            ty: inner_ty,
+            decl_bci: Some(0),
+            range: None,
+            is_param: false,
+            is_this: true,
+            synthetic: false,
+        });
+        let invoke = Expr::new(
+            ExprKind::Invoke {
+                kind: crate::ir::InvokeKind::Special,
+                owner: ClassRef::new("T$Inner"),
+                name: Arc::from("add"),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                args: vec![Expr::new(ExprKind::Local(this), inner_ty, 0)],
+            },
+            void,
+            0,
+        );
+        inner_body.root = Stmt::Seq(vec![Stmt::Expr(invoke)]);
+        let method = MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("m"),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(inner_body),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            override_annotation: false,
+            stub: None,
+            param_slots: None,
+        };
+        let mut unit = unit_with(body(Stmt::Empty));
+        unit.root.inner.push(ClassDecl {
+            name: ClassRef::new("T$Inner"),
+            kind: ClassKind::Member,
+            inner_name: Some(Arc::from("Inner")),
+            standalone: false,
+            captures: Vec::new(),
+            initializer: None,
+            flags: AccessFlags::empty(),
+            super_: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            signature: None,
+            fields: Vec::new(),
+            methods: vec![method],
+            static_init: None,
+            inner: Vec::new(),
+            enum_constants: Vec::new(),
+        });
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("this.add();"),
+            "expected a receiver call, got:\n{}",
+            output.source
+        );
+        assert!(!output.source.contains("super.add()"));
     }
 }

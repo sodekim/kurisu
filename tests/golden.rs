@@ -234,6 +234,12 @@ const FIXTURES: &[Fixture] = &[
         main: "demo.BlankStaticFinal",
     },
     Fixture {
+        name: "InvokeSpecial",
+        dir: "InvokeSpecial",
+        source: "InvokeSpecial",
+        main: "demo.InvokeSpecial",
+    },
+    Fixture {
         name: "SyncBlock",
         dir: "SyncBlock",
         source: "SyncBlock",

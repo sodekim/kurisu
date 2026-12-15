@@ -245,6 +245,15 @@ exit = 0
 code = ""
 
 [[case]]
+name = "InvokeSpecial"
+kind = "semantic"
+src = "java/InvokeSpecial/InvokeSpecial.java"
+main = "demo.InvokeSpecial"
+stdout = "java/InvokeSpecial/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "TryResourcesFinally"
 kind = "semantic"
 src = "java/TryResourcesFinally/TryResourcesFinally.java"
