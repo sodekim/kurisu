@@ -124,7 +124,17 @@ pub(crate) struct MethodDecl {
     /// A kept synthetic accessor constructor: its last parameter prints as
     /// `Object` and the call sites pass `null` (ADR 0015 §7).
     pub accessor_marker: bool,
+    /// Print one `@Override` line before the modifiers. This is the only
+    /// switch for the annotation and never participates in expression, type
+    /// or call-target decisions (ADR 0030 §5).
+    pub override_annotation: bool,
     pub stub: Option<DiagCode>,
+    /// Original JVM slot of each descriptor parameter when the descriptor was
+    /// rewritten to the source-visible parameter list (local class capture
+    /// folding). `None` derives the slots from the descriptor starting after
+    /// `this` (or at 0 for static methods); the mapping keeps `LocalId`
+    /// identities valid because the body was never renumbered.
+    pub param_slots: Option<Vec<u16>>,
 }
 
 impl PartialEq for EnumConstantDecl {
@@ -156,7 +166,9 @@ impl PartialEq for MethodDecl {
             && self.elided_params == other.elided_params
             && self.enum_header == other.enum_header
             && self.accessor_marker == other.accessor_marker
+            && self.override_annotation == other.override_annotation
             && self.stub == other.stub
+            && self.param_slots == other.param_slots
     }
 }
 

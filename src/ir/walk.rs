@@ -65,6 +65,7 @@ pub(crate) fn stmt_children(stmt: &Stmt) -> Vec<&Stmt> {
         | Stmt::MonitorExit(_)
         | Stmt::Return(_)
         | Stmt::Throw(_)
+        | Stmt::Assert { .. }
         | Stmt::Empty
         | Stmt::LocalClass(_) => {}
     }
@@ -124,6 +125,7 @@ pub(crate) fn stmt_children_mut(stmt: &mut Stmt) -> Vec<&mut Stmt> {
         | Stmt::MonitorExit(_)
         | Stmt::Return(_)
         | Stmt::Throw(_)
+        | Stmt::Assert { .. }
         | Stmt::Empty
         | Stmt::LocalClass(_) => {}
     }
@@ -143,6 +145,12 @@ pub(crate) fn stmt_exprs(stmt: &Stmt) -> Vec<&Expr> {
         }
         Stmt::CtorCall { args, .. } => exprs.extend(args.iter()),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => exprs.push(expr),
+        Stmt::Assert { cond, detail } => {
+            exprs.push(cond);
+            if let Some(detail) = detail {
+                exprs.push(detail);
+            }
+        }
         Stmt::If { cond, .. } => exprs.push(cond),
         Stmt::Switch { selector, .. } => exprs.push(selector),
         Stmt::While { cond, .. } => exprs.push(cond),
@@ -176,6 +184,12 @@ pub(crate) fn stmt_exprs_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
         }
         Stmt::CtorCall { args, .. } => exprs.extend(args.iter_mut()),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => exprs.push(expr),
+        Stmt::Assert { cond, detail } => {
+            exprs.push(cond);
+            if let Some(detail) = detail {
+                exprs.push(detail);
+            }
+        }
         Stmt::If { cond, .. } => exprs.push(cond),
         Stmt::Switch { selector, .. } => exprs.push(selector),
         Stmt::While { cond, .. } => exprs.push(cond),
@@ -309,6 +323,11 @@ fn find_class_in_stmt_mut<'a>(stmt: &'a mut Stmt, name: &str) -> Option<&'a mut 
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             find_class_in_expr_mut(expr, name)
         }
+        Stmt::Assert { cond, detail } => find_class_in_expr_mut(cond, name).or_else(|| {
+            detail
+                .as_mut()
+                .and_then(|detail| find_class_in_expr_mut(detail, name))
+        }),
         Stmt::If { cond, then_, else_ } => find_class_in_expr_mut(cond, name)
             .or_else(|| find_class_in_stmt_mut(then_, name))
             .or_else(|| {

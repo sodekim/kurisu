@@ -1,0 +1,5 @@
+B|3:3
+B|demo.DollarNames$1Proxy:proxyproxy
+B|standalone
+B|host
+B|A$B

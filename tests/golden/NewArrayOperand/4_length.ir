@@ -1,0 +1,6 @@
+body length () -> int access=static
+  seq
+    return
+      length  ty=int  bci=3
+        newarray int[]  ty=int[]  bci=1
+          const 3  ty=int  bci=0

@@ -1,0 +1,4 @@
+body size () -> java.lang.Integer access=public
+  seq
+    return
+      const 3  ty=java.lang.Integer  bci=0

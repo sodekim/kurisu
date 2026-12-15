@@ -1,0 +1,7 @@
+N|demo.TreeTop$1InLambda
+R|top=true
+R|anonymous=false
+R|local=false
+R|simple=TreeTop$1InLambda
+R|outer=true
+R|outerSynthetic=false

@@ -109,6 +109,15 @@ exit = 0
 code = ""
 
 [[case]]
+name = "ForInitHeader"
+kind = "semantic"
+src = "java/ForInitHeader/ForInitHeader.java"
+main = "demo.ForInitHeader"
+stdout = "java/ForInitHeader/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
 name = "ForEach"
 kind = "semantic"
 src = "java/ForEach/ForEach.java"
@@ -203,6 +212,26 @@ kind = "semantic"
 src = "java/ArraysVarargs/ArraysVarargs.java"
 main = "demo.ArraysVarargs"
 stdout = "java/ArraysVarargs/expected.txt"
+exit = 0
+code = ""
+
+[[case]]
+name = "ArrayFrames"
+kind = "semantic"
+src = "java/ArrayFrames/ArrayFrames.java"
+main = "demo.ArrayFrames"
+stdout = "java/ArrayFrames/expected.txt"
+exit = 0
+code = ""
+# ADR 0031: a frame's array descriptor only leaks without a `LocalVariableTable`.
+debug = false
+
+[[case]]
+name = "NewArrayOperand"
+kind = "semantic"
+src = "java/NewArrayOperand/NewArrayOperand.java"
+main = "demo.NewArrayOperand"
+stdout = "java/NewArrayOperand/expected.txt"
 exit = 0
 code = ""
 
@@ -418,6 +447,47 @@ exit = 0
 code = ""
 args = ["--struct-limit=0"]
 
+# P25 (ADR 0029 §2): every `putstatic` in `<clinit>` marks its field as
+# written, so a blank `static final` keeps a blank declaration and the store
+# stays in `static {}` even when it sits in a `try`, a loop, a branch or after
+# a conditional throw. Writing `= 0` at the declaration makes javac 8 reject
+# the generated source (`cannot assign a value to final variable`).
+[[case]]
+name = "BlankStaticFinal"
+kind = "semantic"
+src = "java/BlankStaticFinal/BlankStaticFinal.java"
+main = "demo.BlankStaticFinal"
+stdout = "java/BlankStaticFinal/expected.txt"
+exit = 0
+code = ""
+
+# P26 (ADR 0030 §4): javac emits one nested try per resource. Adjacent
+# `Try{resources}` layers merge into one `try (a; b)` header at a fixpoint;
+# half-folding the inner layer leaves the trailing close code reading a local
+# outside its scope (the 19 javac errors). The second method is a plain
+# try/finally with no resources and must remain desugared.
+[[case]]
+name = "TryResourcesMulti"
+kind = "semantic"
+src = "java/TryResourcesMulti/TryResourcesMulti.java"
+main = "demo.TryResourcesMulti"
+stdout = "java/TryResourcesMulti/expected.txt"
+exit = 0
+code = ""
+
+# P27 (ADR 0030 §3): `assert` is restored by a class-level step after every
+# method pass chain and before `prepare` / `--dump=body`; `$assertionsDisabled`
+# and its `<clinit>` store are dropped together. `--dump=body` shows assert,
+# `--dump-after` keeps the desugared guard and its legal pass set is unchanged.
+[[case]]
+name = "AssertStatement"
+kind = "semantic"
+src = "java/AssertStatement/AssertStatement.java"
+main = "demo.AssertStatement"
+stdout = "java/AssertStatement/expected.txt"
+exit = 0
+code = ""
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # v0.2 跨 classfile 单元用例（ADR 0027）
@@ -523,6 +593,7 @@ name = "LocalInLambda"
 unit = "units/LocalInLambda"
 main = "demo.LocalInLambdaProbe"
 stdout = "units/LocalInLambda/expected.txt"
+identity = "units/LocalInLambda/expected-identity.txt"
 diagnostics = ["warn[LocalClassInLambda]"]
 exit = 0
 summary = "candidates=2 files=2 failed=0 skipped=0 placeholders=0 degraded=1"
@@ -532,12 +603,12 @@ name = "CaptureUnused"
 unit = "units/CaptureUnused"
 main = "demo.CaptureUnusedProbe"
 stdout = "units/CaptureUnused/expected.txt"
-# The unused local class cannot fold its captures (CaptureDiverged) and has no
-# call site to inline into, so it is also written as a standalone class
-# (AnonymousShapeDiverged, ADR 0015 §9).
-diagnostics = ["warn[CaptureDiverged]", "warn[AnonymousShapeDiverged]"]
+# The multi-constructor class keeps its synthetic captures (CaptureDiverged),
+# and the unused local class inlines at the method start in snapshot form
+# (ADR 0035 §2; also CaptureDiverged).
+diagnostics = ["warn[CaptureDiverged]", "warn[CaptureDiverged]"]
 exit = 0
-summary = "candidates=3 files=3 failed=0 skipped=0 placeholders=0 degraded=2"
+summary = "candidates=3 files=2 failed=0 skipped=0 placeholders=0 degraded=2"
 
 [[unit]]
 name = "CpExternal"
@@ -565,6 +636,7 @@ unit = "units/JarTreeFull"
 via = "jar"
 main = "demo.JarTreeFullProbe"
 stdout = "units/JarTreeFull/expected.txt"
+identity = "units/JarTreeFull/expected-identity.txt"
 # The lambda-body local class is a standalone fallback (LocalClassInLambda);
 # it and the inlined anonymous class reach the host's private field through
 # kept `$access$` helpers (AccessorKept, ADR 0022 §4).
@@ -679,6 +751,117 @@ stdout = "units/CompareWide/expected.txt"
 diagnostics = []
 exit = 0
 summary = "candidates=1 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P29 (ADR 0029 §4): an interface has no `static {}` form, so its field stores
+# must fold back into the declarations. The prefix folds while the statements
+# are top-level stores to the interface's own fields; a store to another class
+# stops it. The rest is dropped, the untouched fields get the JVM default and
+# one warn[StaticInitDropped] explains it. The probe prints only the folded
+# value: the behaviour gate proves "still compiles and runs" (ADR 0027 §3).
+[[unit]]
+name = "StaticInitDropped"
+unit = "units/StaticInitDropped"
+main = "demo.StaticInitDroppedProbe"
+stdout = "units/StaticInitDropped/expected.txt"
+outputs = ["demo/Constants.java", "demo/Sink.java", "demo/StaticInitDropped.java"]
+diagnostics = ["warn[StaticInitDropped]"]
+exit = 0
+summary = "candidates=3 files=3 failed=0 skipped=0 placeholders=0 degraded=1"
+
+# P30 (ADR 0012 §7 v0.3 revision, ADR 0015 §8 v0.3 revision): an anonymous
+# class extends a non-static member class. The base constructor's enclosing
+# instance is implicit in `new Base(visible) { ... }`, and a trailing accessor
+# marker (private base constructor) is part of the same hidden-parameter mask:
+# both disappear. The source form is `new Base(visible) { ... }`; the member
+# class still writes `super(rest)`.
+[[unit]]
+name = "AnonInnerBase"
+unit = "units/AnonInnerBase"
+main = "demo.AnonInnerBaseProbe"
+stdout = "units/AnonInnerBase/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=5 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P31 (ADR 0034 §1-§3): two-level-and-deeper external instances. `this$k`'s `k`
+# is the immediate host's *instance* level (a static nesting level does not
+# advance it), while `OuterThis.level` stays the host-chain index: reads fold to
+# the target class's `X.this` and never chain (`S.this`, `M.this`, `B.this`,
+# `C.this`, not `M.this.S.this`).
+[[unit]]
+name = "OuterLevels"
+unit = "units/OuterLevels"
+main = "demo.OuterLevelsProbe"
+stdout = "units/OuterLevels/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=7 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P32 (ADR 0030 §5, ADR 0023 §9.1): `@Override` is synthesized from a
+# read-only ancestor-member existence query. Only Yes prints; an interface
+# declaration class never prints it; the fixture covers a concrete parent
+# method, an interface method, a generic-bridge covariant return, and the
+# same-name/static/private non-override shapes.
+[[unit]]
+name = "OverrideShape"
+unit = "units/OverrideShape"
+main = "demo.OverrideShapeProbe"
+stdout = "units/OverrideShape/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=8 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P28 (ADR 0033 §1-§3): one spelling rule for `$` class names. The unit covers
+# every print site that used to bypass `NameTable` - a class signature whose
+# type argument is the class itself (`DollarNames$1Unused`), a class literal
+# (`Proxy.class`), the declaration/file name of a top-level `$` class
+# (`A$B`), and the member chain under a standalone local host
+# (`DollarNames$1Host.Inner`). The three local hosts have no use point, so they
+# fall back to same-package top-level classes (tier 4, ADR 0015 §8) - that is
+# what makes their `$` names visible in the output at all.
+[[unit]]
+name = "DollarNames"
+unit = "units/DollarNames"
+main = "demo.DollarNamesProbe"
+stdout = "units/DollarNames/expected.txt"
+outputs = ["demo/A$B.java", "demo/DollarNames.java"]
+diagnostics = []
+exit = 0
+summary = "candidates=9 files=2 failed=0 skipped=0 placeholders=0 degraded=0"
+
+# P33 (ADR 0035 §1/§2): a local class extending a host `private static` nested
+# type has its only use in the method body and must inline; the same fixture
+# pins capture masking (variable rename, field conflict snapshot).
+[[unit]]
+name = "SelfContainedLocal"
+unit = "units/SelfContainedLocal"
+main = "demo.SelfContainedLocalProbe"
+stdout = "units/SelfContainedLocal/expected.txt"
+diagnostics = ["warn[CaptureDiverged]"]
+exit = 0
+summary = "candidates=5 files=1 failed=0 skipped=0 placeholders=0 degraded=1"
+
+# P34 (ADR 0035 §3): the use point sits inside an already-inlined anonymous
+# class body (the ReduceOps shape) and the local class still inlines.
+[[unit]]
+name = "SelfContainedInlinedAnon"
+unit = "units/SelfContainedInlinedAnon"
+main = "demo.SelfContainedInlinedAnonProbe"
+stdout = "units/SelfContainedInlinedAnon/expected.txt"
+diagnostics = ["warn[CaptureDiverged]"]
+exit = 0
+summary = "candidates=7 files=1 failed=0 skipped=0 placeholders=0 degraded=1"
+
+# P35 (ADR 0035 §3): `static {}` is a statement slot; an anonymous class created
+# there and extending a `private` nested type inlines into the static block.
+[[unit]]
+name = "SelfContainedStaticInit"
+unit = "units/SelfContainedStaticInit"
+main = "demo.SelfContainedStaticInitProbe"
+stdout = "units/SelfContainedStaticInit/expected.txt"
+diagnostics = []
+exit = 0
+summary = "candidates=4 files=1 failed=0 skipped=0 placeholders=0 degraded=0"
 
 [[unit]]
 name = "NoSuchPath"
@@ -860,3 +1043,53 @@ unit = "units/FoldLocal"
 classpath = "none"
 args = ["-cp"]
 exit = 2
+
+# N20 (ADR 0015 §8 v0.3 revisions): the independent-fallback shapes that have
+# no source form at all land tier 5 `StandaloneIllegal` - an anonymous class
+# whose base wants a foreign enclosing instance (`other.new Inner(...) { ... }`),
+# a local class whose base is a non-static member class, and a local class whose
+# constructor head lost an accessor marker (its private base constructor is
+# unreachable from a same-package top-level class). The rest of the unit is
+# written normally.
+[[unit]]
+name = "AnonInnerBaseAccessor"
+unit = "units/AnonInnerBaseAccessor"
+exit = 6
+summary = "candidates=8 files=2 failed=3 skipped=0 placeholders=0 degraded=0"
+outputs = ["demo/AnonInnerBaseAccessor.java", "demo/Other.java"]
+diagnostics = ["error[StandaloneIllegal]", "error[StandaloneIllegal]", "error[StandaloneIllegal]"]
+
+# N21 (ADR 0035 §2): the class is not self-contained and cannot inline; the
+# host still prints its name, so the whole output unit fails `StandaloneIllegal`
+# and no dangling reference is written.
+[[unit]]
+name = "StandaloneNotSelfContained"
+unit = "units/StandaloneNotSelfContained"
+exit = 6
+summary = "candidates=3 files=0 failed=3 skipped=0 placeholders=0 degraded=0"
+outputs = []
+diagnostics = ["error[StandaloneIllegal]"]
+
+# N22 (ADR 0035 §2): the host method is a placeholder (`--struct-limit=1` makes
+# its try/catch `StructDispatchUnsound`), so the anonymous class has no inline
+# slot; the anonymous class fails `StandaloneIllegal` while the host stays
+# written with its placeholder.
+[[unit]]
+name = "SelfContainedHostPlaceholder"
+unit = "units/SelfContainedHostPlaceholder"
+args = ["--struct-limit=1"]
+exit = 6
+summary = "candidates=4 files=1 failed=1 skipped=0 placeholders=1 degraded=0"
+outputs = ["demo/SelfContainedHostPlaceholder.java"]
+diagnostics = ["error[StandaloneIllegal]", "error[StructDispatchUnsound]", "warn[StructDepthExceeded]"]
+
+# N23 (ADR 0035 §2): the instance field anonymous class is copied into both
+# constructors (multiple use points) and extends a `private` nested type, so it
+# has no inline shape and no self-contained standalone form: `StandaloneIllegal`.
+[[unit]]
+name = "SelfContainedMultiUse"
+unit = "units/SelfContainedMultiUse"
+exit = 6
+summary = "candidates=4 files=0 failed=4 skipped=0 placeholders=0 degraded=0"
+outputs = []
+diagnostics = ["error[StandaloneIllegal]"]

@@ -1,0 +1,5 @@
+body make () -> demo.DollarNames.1Host.Inner access=-
+  seq
+    return
+      invoke special demo.DollarNames.1Host.Inner.<init>() -> void  ty=demo.DollarNames.1Host.Inner  bci=5
+        new demo.DollarNames.1Host.Inner  ty=demo.DollarNames.1Host.Inner  bci=0

@@ -298,6 +298,9 @@ fn local_uses(stmt: &Stmt, local: LocalId) -> u32 {
         } => lvalue_uses(target, local) + expr_uses(value, local),
         Stmt::CtorCall { args, .. } => args.iter().map(|arg| expr_uses(arg, local)).sum(),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => expr_uses(expr, local),
+        Stmt::Assert { cond, detail } => {
+            expr_uses(cond, local) + detail.as_ref().map_or(0, |detail| expr_uses(detail, local))
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => expr_uses(expr, local),
         Stmt::Synchronized { lock, body } => expr_uses(lock, local) + local_uses(body, local),
         Stmt::If { cond, then_, else_ } => {
@@ -464,6 +467,12 @@ fn visit_stmt_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
             }
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => visit_exprs(expr, visit),
+        Stmt::Assert { cond, detail } => {
+            visit_exprs(cond, visit);
+            if let Some(detail) = detail {
+                visit_exprs(detail, visit);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => visit_exprs(expr, visit),
         Stmt::Synchronized { lock, body } => {
             visit_exprs(lock, visit);
@@ -628,6 +637,12 @@ fn replace_tostring(stmt: &mut Stmt, current: LocalId, replacement: &Expr) -> bo
             .any(|arg| replace_tostring_expr(arg, current, replacement)),
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             replace_tostring_expr(expr, current, replacement)
+        }
+        Stmt::Assert { cond, detail } => {
+            replace_tostring_expr(cond, current, replacement)
+                || detail
+                    .as_mut()
+                    .is_some_and(|detail| replace_tostring_expr(detail, current, replacement))
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => {
             replace_tostring_expr(expr, current, replacement)

@@ -19,17 +19,20 @@ model::ClassFile + model::NestPlan + [Option<Body>]
 pub fn prepare(
     class: &model::ClassFile,
     nest: &model::NestPlan,
+    synth: &SyntheticPlan,
     bodies: &[Option<Body>],
+    overrides: &BTreeMap<MethodId, bool>,
 ) -> Result<Unit, DiagError>;
 pub fn emit(unit: &Unit, ctx: &dyn Ctx) -> Result<EmitOutput, DiagError>;
 pub fn file_name(unit: &Unit) -> String;
 // inits 模块：inits::fold(&mut Unit) -> Result<(), DiagError>，prepare 之后跑一次。
 ```
 
-- `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。
+- `bodies` 与 classfile 方法表**同序**；`bodies[i]` 是第 `i` 个方法的 `Body`，`None` 表示 abstract/native/无 Code。`prepare` 用下标构造 `MethodId(u16)`。交到 `prepare` 之前，`decompile_methods` 已经跑过类级 `assert` 还原（ADR 0030 §3）：判定成立时 guard 已换成 `Stmt::Assert`、`<clinit>` 的 `putstatic` 已删；`prepare` 不识别也不特判 `$assertionsDisabled`。
+- `overrides` 是 `decompile_methods` 的类级 `@Override` 存在性判定结果（`MethodId → bool`，ADR 0030 §5 / ADR 0023 §9.1）；`prepare` 只把对应方法的 `MethodDecl.override_annotation` 写成该布尔，不做任何祖先查询。单类与 batch（含成员类、局部/匿名类、枚举常量体）的全部入口都传同一张表。
 - `model::nest_plan(&ClassFile) -> NestPlan` 是纯派生（`InnerClasses` / `EnclosingMethod` 的唯一读点），`nest` 阶段与 `prepare` 共用同一份，不各自解析属性；形状见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md)。
-- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`、宿主壳与嵌套展开。它不打印；实例初值恢复与构造器头规整不在这里，归 `inits`（[ADR 0012](../../docs/adr/0012-constructor-initialization.md)）。
-- `inits` 是 class-level IR-B 折叠：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header。
+- `prepare` 做「输出选择」：过滤、构造器改名、`<clinit>` 转 `static_init`（打印不出来时整块丢弃、blank final 补默认、记 `StaticInitDropped`）、宿主壳与嵌套展开。它不打印；实例初值恢复与构造器头规整不在这里，归 `inits`（[ADR 0012](../../docs/adr/0012-constructor-initialization.md)、[ADR 0029](../../docs/adr/0029-static-init-drop.md)）。
+- `inits` 是 class-level IR-B 折叠：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header；接口的静态初始化做**前缀折叠**，折不动就丢块并补默认值（ADR 0029 §4）。
 - `emit` 只读 `Unit` 与 `Ctx`，不读 `model::ClassFile`、不读字节码。
 - `file_name` 返回 `format!("{}.java", <root.name 的简单名>)`；目录由 CLI 按 `package` 决定，不在 emit 内。
 - 模块依赖图不变：`emit ──► ir + model`。
@@ -78,7 +81,9 @@ pub struct MethodDecl {
     pub elided_params: u8,           // 渲染时跳过的前导合成参数：外部实例（1）或简单 enum header（2）
     pub enum_header: bool,           // true = elided_params 里含 (String,int) enum header
     pub accessor_marker: bool,       // true = 保留的合成访问器构造器：末位 marker 参数印成 Object（ADR 0015 §7）
+    pub override_annotation: bool,   // 唯一开关：true 才在修饰符前单独打印一行 @Override（ADR 0030 §5）
     pub stub: Option<DiagCode>,      // Some 时方法体是占位体，携带该原因码
+    pub param_slots: Option<Vec<u16>>, // 描述符被改写成源码可见形参时的「描述符形参 → 原槽位」映射；None 按描述符顺序推
 }
 
 pub struct MethodId(pub u16);        // classfile 方法表索引
@@ -87,11 +92,13 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 - `root` 是输入类；输入是成员嵌套类时 `root` 是**宿主壳**、输入类在 `inner` 里（§3.3）。`inner` 只装要输出的嵌套成员类与桩，递归。一个 Unit 对应一个 `.java` 文件、一个顶层类；多个 package-private 顶层类不在 v0.1。
 - `ClassDecl.name` 是二进制名（`pkg/Outer$Inner` 的 `ClassRef`）；`inner_name` 是 `InnerClasses.inner_name`，`emit` 由它打印嵌套类与构造器的源码名。宿主壳与顶层类为 `None`。
 - `fields` / `methods` 保持 classfile 顺序；`inner` 保持 `InnerClasses` 属性顺序，壳与桩按二进制名插入（§3.3）。
-- `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。
+- `static_init` 是 `<clinit>` 的 IR-B 体，输出为 `static { ... }`，位置在字段之后、方法之前；`<clinit>` 本身不作为方法输出。它可以被整块丢弃（`None` 就是「没有块」）；丢块的三种原因统一记 `StaticInitDropped`（ADR 0029 §3）。
 - `MethodDecl.body == None` 只允许 abstract/native 或 `stub.is_some()`；普通方法缺体由 `prepare` 记 `Unrepresentable` 并降级（见 §6）。
+- `MethodDecl.override_annotation` 只决定打印不打印 `@Override` 行，不参与任何表达式、类型或调用目标决策；它是打印的唯一开关（判别式只查它，不查方法名/描述符）。打印位置固定为修饰符之前的单独一行，`method_signature`／`method_signature_fallback`（`render_method` 走前者）共用一处前缀打印。
 - `elided_params` 只对还原后的成员内部类构造器（外部实例，1）与简单 enum 构造器（`(String,int)` header，2）非零：它省略前导参数，但**不重编号槽位**（`LocalId` 身份不变）。「还原后」含 ADR 0011 §6 的两种形态：`this$k` 字段可折叠，以及 javac 删掉字段、构造器只把首参转发给 `super`/`this`（后者的函数体里对该参数的读取已由 `nest` 折成 `OuterThis`）。
+- `param_slots` 只对**局部类构造器捕获折叠**（`local_class::fold_captures` 改写描述符）非 `None`：javac 把合成捕获参数放在声明形参之后，所以折叠按 `capture_param_map` 给出的描述符下标逐个删除捕获参数，并同步记录剩余形参的原始槽位。渲染形参名必须按这张表取 `VarTable` 的 `is_param` 条目，不能从 `slot = 1` 按改写后的描述符顺序推；函数体引用本来就用 `LocalId` 原槽位，身份不变。
 - `stub.is_some()` 表示方法体是占位体：非构造器打印固定 `throw new UnsupportedOperationException("kurisu: <Code>")`；构造器的占位体由驱动用 `convert::ctor_stub` 造好（`CtorCall + Throw`），emit **只**从 `body` 取那条 `CtorCall` 渲染 head，然后打印同一条固定 `throw`——不逐句打印 `body`，也不打印 `Throw` 之外的东西；head 的目标或实参不可渲染时按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
-- `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value` 或零值补全），`inits` 填实例字段。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
+- `FieldDecl.init` 承载声明初值：`prepare` 填 static/接口字段（来自 `constant_value`、零值补全或丢块后的默认值），`inits` 填实例字段与折回声明的接口字段，`emit` 在静态初始化渲染失败时用克隆字段表补默认值。emit 只打印 `init`，不再直接读 `FieldInfo.constant_value`（§3.2）。
 
 ## 3. prepare
 
@@ -99,7 +106,7 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 `prepare(class, nest, synth, bodies)` 只把「要输出」的成员放进 `Unit`。过滤不是按名字的允许清单：合成成员的身份只在 `model::synthetic` 判一次（`family`），处置只从 `SyntheticPlan` 读一次（ADR 0022 §7）。
 
-- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。`SyntheticPlan` 列出的 kept `$SwitchMap$` 字段无条件保留。
+- **规则 A（引用点规则）**：输入类自带的 `ACC_SYNTHETIC` 字段，只要被任一 `Body`（含 `<clinit>`）或签名引用就保留，否则丢弃；`<clinit>` 里对保留字段的赋值同步保留。`SyntheticPlan` 列出的 kept `$SwitchMap$` 字段无条件保留。`assert` 类级步骤删掉 `<clinit>` store 并把 guard 换成 `Stmt::Assert` 后，`$assertionsDisabled` 因无引用点由本规则自然丢弃，`prepare` 不特判。
 - **规则 B（合成方法由计划处置）**：方法名像合成成员但**没有** `ACC_SYNTHETIC`/`ACC_BRIDGE` 的是普通方法，永不丢弃；有标志的按 `SyntheticFamily` 分派——`access$` 内联后丢弃或改名 `$access$NNN` 保留，`lambda$`/bridge/`$deserializeLambda$` 丢弃，跨单元的访问器构造器按 `AccessorCtor` 保留。
 
 | 输入 | 处理 |
@@ -124,8 +131,9 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 
 初值分三条路，`inits` 只动实例侧（[ADR 0012](../../docs/adr/0012-constructor-initialization.md) §3–§5）：
 
-- **static**：`prepare` 把 `FieldInfo.constant_value` 写成 `FieldDecl.init`；其余静态初始化留在 `static_init`（ADR 0004）。静态 `final` 字段既无 `ConstantValue` 又无 `static_init` 赋值时，补零值/`null` 到 `init` 并记 `Unrepresentable`。若 `ConstantValue` 与 `<clinit>` 赋值并存（只手写 classfile），`init` 留空、保留 `<clinit>` 的赋值，记 `SugarDiverged`。
-- **接口字段**：必须有初值；缺 `ConstantValue` 时补零值/`null` 到 `init` 并记 `Unrepresentable`。
+- **static**：`prepare` 把 `FieldInfo.constant_value` 写成 `FieldDecl.init`；其余静态初始化留在 `static_init`（ADR 0004）。写入检测是 `<clinit>` 的 `putstatic` 地址扫描（`Instr::FieldPut { is_static: true, owner == this_class }`），不判路径、不看嵌套，也不走 IR-B。静态 `final` 字段既无 `ConstantValue` 又无 `putstatic` 时，补零值/`null` 到 `init` 并记 `Unrepresentable`（真没写过）。若 `ConstantValue` 与 `<clinit>` 赋值并存（只手写 classfile），`init` 留空、保留 `<clinit>` 的赋值，记 `SugarDiverged`。
+- **接口字段**：必须有初值。`inits` 把 `<clinit>` 开头连续的顶层直存折回声明；第一条折不动就停，剩余语句丢弃，未折到的字段补零值/`null` 到 `init`，记一条 `StaticInitDropped`。接口的 `static_init` 在 `inits` 之后恒为 `None`；emit 的接口闸门（`interface static initializer could not be folded`）只是不变量守卫。
+- **静态初始化丢弃**（ADR 0029 §3）：`static_init` 打印不出来（body 占位、渲染失败、引用了被丢弃的成员）时丢整块，`static final` 且 `init.is_none()` 的字段补 JVM 默认值，非 `final` 静态字段保持无初值，已有 `ConstantValue` 不动；每类记一条 `warn[StaticInitDropped]`，不逐字段记 `Unrepresentable`。它进 `CandidateReport.degraded` 与 `[degraded_codes]`，不进 `[failure_codes]`、不计类级失败、对退出码无贡献。
 - **实例**：忽略 `constant_value`（javac 对 `final` 常量也会同时发 `putfield`），只把 `inits` 恢复出的存储写成 `FieldDecl.init`；`FieldInit.types` 用源构造器 `Body.types` 的克隆。
 
 实例恢复规则：
@@ -140,7 +148,8 @@ pub struct MethodId(pub u16);        // classfile 方法表索引
 **成员嵌套类作输入**（`InnerClasses` 自条目给出 `outer_class_info` + `inner_name`，且无 `EnclosingMethod`）：`Unit.root` 是宿主链顶端的**宿主壳**，输入类挂在壳的 `inner` 里逐层递归；文件名取壳的简单名（`Outer$Inner` 输入 → `Outer.java`）。
 
 - 壳只含输出所需的最小声明：宿主链上每一层的类声明、输入类、被输入类引用的宿主字段（`private <desc> <name>;`，`static` 按引用点定，`final` 丢弃，有 `ConstantValue` 才写初值）与方法（`private <ret> <name>(<params>)` + `stub: Some(Unrepresentable)`）。
-- 桩/壳类为单元内每个被引用的构造器描述符声明桩构造器（`stub: Some(Unrepresentable)`、`body: None`），参数按源码可见形态：丢掉尾部访问器标记参数；非 static 成员类再丢掉首个外部实例参数（`elided_params = 1`）。这样 `super(args)` 与 `new S(args)` 可编译（ADR 0012 §7）。
+- 桩/壳类为单元内每个被引用的构造器描述符声明桩构造器（`stub: Some(Unrepresentable)`、`body: None`），参数按源码可见形态：丢掉尾部访问器标记参数；非 static 成员类再丢掉首个外部实例参数（`elided_params = 1`）。两组隐藏参数按目标构造器的形状识别（尾部 `<top-level>$<digits>` 标记形参 + 非 static 成员类的首参），`this$k` 的名字不参与；这样 `super(args)` 与 `new S(args)` 可编译（ADR 0012 §7、ADR 0034 §1）。
+- **壳不输出继承关系**：`shell_class` 的 `super_: None`，因为壳的类头不可知。因此「父类要求的外层实例是 `super` 首参的子类型」分支在单类入口（`hosts_in_emit_unit = false`）不生效，只认**相等**；子类型分支只在 batch 入口（宿主随输出单元写出）可用（ADR 0034 §4）。
 - 被引用的兄弟嵌套类型（宿主链上任一类的成员）以**桩**声明在所属类里：`interfaces` 出现处 → `interface`，其余 → `class`；类型参数按引用点实参个数合成 `T0..Tn-1`（无边界）；无成员、无体。
 - 壳类的类头不可知 → 一律包级 `class`，不输出 `public`/`final`/`abstract`；输入类自己的修饰符取 `InnerClasses.inner_class_access_flags`（§5.2）。
 - 壳是**部分视图**：只保证「输入类引用到的形状可编译」，不是宿主类的等价物。
@@ -169,10 +178,14 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 
 `local_class` 先把每个局部/匿名类准备成 `ClassDecl`（`emit::prepare_local_decl`，跳过 `check_class_signature` 的关键字面判定），再按 ADR 0015 决定形态：
 
-- **内联局部类**：`Stmt::LocalClass` 放在宿主 body 的最低公共 block；类名 = `InnerClasses.inner_name`；`NameTable` 注册它，引用打印简单名。
-- **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
+- **内联可达性**（ADR 0035 §3）：使用点下钻到同一输出单元里已内联/待内联的类体（`NewAnon.class`、`Stmt::LocalClass.body`）；`<clinit>`/`static {}` 是语句位（`ClassDecl.static_init`）；无使用点的局部类在宿主方法体开头内联成声明（含捕获时按档 1 保留合成成员）；匿名类没有 `new` 表达式位。
+- **内联局部类**：`Stmt::LocalClass` 放在宿主 body 的最低公共 block（无引用时在方法体开头，构造器在 `CtorCall` 之后）；类名 = `InnerClasses.inner_name`；`NameTable` 注册它（其成员类 `<LocalName>.<Member>`），引用打印简单名。
+- **内联匿名类**：`ExprKind::NewAnon` 渲染成 `new Base(args) { ... }`；`args` 是目标构造器的**源码可见实参**：`nest` 已按隐藏参数掩码裁掉尾部访问器 marker，`local_class` 再丢掉非 static 成员基类的首个外层实例实参（ADR 0034 §1、ADR 0015 §8 v0.3）。`initializer` 在类体内打印成实例初始化块；构造器被删除。基类型取唯一超类或唯一接口。
 - **捕获**：`ClassDecl.captures` 按 `ExprKind::Capture` 下标解析；`this$k` 捕获渲染为 `Outer.this`（`OuterThis`），其余源表达式沿用外层 body 的类型/变量空间。
-- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0033 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。
+- **捕获遮蔽**（ADR 0015 §5 #95）：折叠前按名字查一次——被内联 decl 子树（各方法 body、`initializer`、`static_init`、嵌套局部类）全部 `VarTable.name` + 自身字段名；继承成员不查（登记盲区）。只有裸印的宿主局部/参数算冲突（`X.this`/`X.this.f` 限定免疫）。处置优先级：① 冲突名是变量时改**被内联 decl** 的变量名，后缀沿用 ADR 0006 §4（真名先占位，`_2`/`_3` 顺延，顺序按类内 `(slot, version)`），不改宿主变量名、不改字段名；② 冲突名是类自身字段时，局部类保留合成捕获字段/参数（档 1），匿名类在 `new` 前插快照局部 `cap$<slot>`（名字同时避开类内绑定集合与字段名）。走 ② 时记 `warn[CaptureDiverged]`、不新增码、不升档 5、不进类级失败分母。
+- **独立回退类**：`Unit.root.standalone = true`，文件名/顶层名 = 原二进制简单名（`Outer$1Local`），包级可见；保留合成捕获字段/构造参数，`this.this$k` 原样打印。`NameTable` 对未内联的 `$` 名按 ADR 0033 的字符规则拼写：拆不动的整名扁平（`pkg.Flat$Name`），绝不把数字段当嵌套类名。独立回退的构造器头曾裁掉访问器 marker（类的 `super` 调用描述符尾形参是 `<top-level>$<digits>` 且目标同 top-level）或基类要求的外层实例不是本类词法外层（`o.new Inner(...) { }`）时没有源码形态，落档 5 `StandaloneIllegal`：不新增档位，也不把 marker 改写成 `Object`（ADR 0015 §8 v0.3）。
+- **自足性前置**（ADR 0035 §1/§2/§5）：独立回退类的**打印面**必须自足——声明头（`extends`/`implements`）、字段类型、方法参数/返回/`throws`、这些类型里的泛型实参，以及 body 里经 `NameTable` 打印的每个类型名（`new`、`cast`、类字面量、静态成员访问、`catch`、局部声明类型）都不得引用只在宿主词法作用域内可见的名字。判据：每个 `TypeRef::Class` 沿 `InnerClasses` 的 enclosing 链查 `inner_class_access_flags`，链上任一层 `PRIVATE` 即不自足；元数据缺失 fail-open。`TypeSig::Var` 不在声明自身的 `type_params`/`class_params` 里即不自足（fail closed，`signature::erasure` 的未知 Var→`Object` 不能让它蒙混过关）。打印面参数口径排除 `elided_params` 丢掉的前导参数与保留访问器构造器的末位 marker 参数（后者印成 `Object`）。不自足时不落独立档：内联前置成立（宿主同单元同包、方法体在且非占位、形状合法、捕获可折叠或可按档 1 保留）就内联，否则类级 `StandaloneIllegal`（计入类级失败分母，**不记 degraded**）。**单元内引用闭包**：被丢弃的类若仍被同一次 `local_class` 调用的宿主单元（根类、折叠成员、内联/独立候选）打印其名字，整个单元一起失败同一个码，绝不输出悬空引用。
+- **逃逸判定**（ADR 0015 §8 #94）：档 3 只看**打印面**、作用域收为**两层**——`unit.root` 与递归折叠成员类（`root.inner`）的类级位置；method body 里某个局部/匿名类的类级签名提到它不算逃逸。保留的访问器构造器末位 marker 参数与被 `elided_params` 丢掉的外层实例前导参数不算引用。`LocalAnonEscaped` 与档 3 保留为防御判据（javac 8 产物上没有可构造的触发面）。
 - 局部/匿名类不进入 `inner`；成员类仍按 §3.3 折叠。宿主写失败时依赖它的独立回退类不写（ADR 0019 §7）。
 
 ## 4. 名字解析
@@ -184,7 +197,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 ### 4.2 源码名
 
 - `ClassRef` 的源码名 = 包 + 简单名。简单名按 `$` 切分，判定顺序固定：**首段为空或首段之后有空段** → 整名扁平；否则若有**以 ASCII 数字开头的段**（javac 局部/匿名标记），取**最后一个**这样的段作顶层名边界，前缀用 `$` 连接、其余用 `.` 连接（`Outer$1Foo$Inner` → `Outer$1Foo.Inner`，`Outer$1Foo$1Bar` → 整名扁平）；否则首段之后每段都是合法标识符 → 嵌套（`a.b.Outer.Inner`），任一段非法 → 整名扁平。规则只有一份实现（`ClassRef::source_type_name`），`NameTable`、签名渲染、类字面量都走它；`NameTable` 不再单判 `is_local_like`（ADR 0033）。
-- unit-local 事实覆盖规则：根类用声明名，内联局部类用 `inner_name` 裸名，枚举常量体不打印（下一条）。
+- unit-local 事实覆盖规则：根类用声明名，内联局部类用 `inner_name` 裸名（其成员类用 `<局部名>.<成员名>` 链），枚举常量体不打印（下一条）。
 - 整个二进制简单名不是合法标识符 → 类级 `EmitFailed`，不发明名字（ADR 0015 §4 / ADR 0019 §4）。
 - 拼写不查「本次运行写了哪些类」：名字层是 `Unit` 上的纯函数，无跨 unit 元数据；可见性（ADR 0023）与可解析性（ADR 0032 编译门）都不在拼写谓词里。整名不是合法标识符是唯一的拼写拒绝；宿主被内联/宿主缺席不新增拒绝（ADR 0033 §1）。
 - 签名与类字面量必须经 `NameTable`：签名渲染收一个 `&dyn Fn(&ClassRef) -> String`；类字面量在 `render.rs` 特判 `Constant::Class`。`Constant::java_literal` 只服务 `dump`。
@@ -216,6 +229,8 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 ### 5.1 类型
 
 - `TypeRef` 渲染：基本类型、类、数组。类名走 §4 的 `NameTable`。
+- **`TypeRef::Class` 不含描述符**：数组是 `TypeRef::Array(Box<TypeRef>, u8)` 的一等形态，源码拼写恒为「元素类型 + 每维一个 `[]`」，输出里不出现 `[I`、`[Ljava.lang.String;`（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策一）。描述符只在 `classfile` 边界解码一次（`model::descriptor::class_name_to_type`）。
+- 类型打印走 `NameTable::checked_type_name`：`TypeRef::Class` 仍带描述符是内部不变量违反，release 落方法级 `Unrepresentable`（可编译的占位体），**绝不**打印 `[I x;`；`debug_assert` 只是调试兜底。`type_name` 保留给确定不含描述符的路径。
 - 声明处的泛型打印优先用 `TypeVar.signature` / `FieldInfo.signature` / `MethodInfo.signature` / `ClassDecl.signature`；`TypeVar.resolved` 始终是擦除类型，`TypeRef::Parameterized` 不得出现在 `resolved`/`lower`/`upper`，emit 遇到时回退 raw 并记 `Unrepresentable`。`SignatureRef` 由 `model` 拥有，`ir` 不解析签名（见 [#8](https://github.com/sodekim/kurisu/issues/8)）。
 - `Signature` 存在时渲染完整类型语法：类型参数（含 `T extends A & B` 多边界）、类型变量、参数化类型、`?` / `? extends` / `? super`、数组、嵌套类型、varargs（`ACC_VARARGS` + 描述符）、泛型 `throws`。
 - `Signature` 解析失败或与描述符参数个数对不上 → 回退描述符（擦除），记 `Unrepresentable`（非致命）。
@@ -236,7 +251,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | 字段 | `public` / `protected` / `private` / `static` / `final` / `transient` / `volatile` |
 | 接口字段 | 显式 `public static final` |
 | 枚举常量 | 不加 `static final`；简单枚举按 `CONST` 渲染（复杂枚举走 §5.4 降级） |
-| 方法 | `public` / `protected` / `private` / `static` / `final` / `abstract` / `synchronized` / `native` / `strictfp` |
+| 方法 | `public` / `protected` / `private` / `static` / `final` / `abstract` / `synchronized` / `native` / `strictfp`；`override_annotation` 为 true 时前面另起一行 `@Override`（不加在接口声明类上，不加到构造器） |
 | 接口方法 | 显式 `public` + `abstract` / `default` / `static` |
 | 构造器 | `public` / `protected` / `private` / `strictfp`；无返回类型 |
 
@@ -256,7 +271,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - 构造器：`Name(params) [throws ...] { ... }`；首条语句总是 `super(...)` / `this(...)`（`Stmt::CtorCall`），空参也显式写 `super();`；只有 `super_ == None`（`java/lang/Object`）与简单 enum 的构造器可以没有 head。
 - 嵌套类：按 `inner` 递归输出在所属类体内；`static` 按 `ClassFlags` 输出。
 - 字段：`[修饰符] Type name [= init];`；`FieldDecl.init` 存在时打印其 `expr`；接口字段的常量必须存在。
-- 方法：`[修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`ReturnType` 为 `void` 时不写 `return` 值。
+- 方法：`[@Override\n<indent>][修饰符] [<TypeParams>] ReturnType name(params) [throws ...] { ... }`；`@Override` 单独一行放在修饰符之前，`ReturnType` 为 `void` 时不写 `return` 值。
 - `static_init`：`static { ... }`。
 
 ### 5.4 枚举
@@ -292,18 +307,19 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | `Expr` | `expr;` |
 | `MonitorEnter` / `MonitorExit` | 未合成 `Synchronized` 时降级为占位体 + `SyncUnpaired` |
 | `If` | `if (cond) { ... } else { ... }`；单语句也带块 |
-| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init`/`update` 逐条渲染 |
+| `While` / `DoWhile` / `For` | Java 8 对应语法；`For` 的 `init` 全为 `VarDecl` 时合并成一条声明（类型只打一次，`T a = e0, b = e1, c`），不含 `VarDecl` 时打成表达式列表，混排或两种类型 → 方法级 `Unrepresentable`；`update` 只接受 `Assign`/`Expr`（`VarDecl` → 方法级 `Unrepresentable`）；空 `init` 打 `for (; cond; update)` |
 | `ForEach` | `for (Type name : iterable) { ... }`；由 `loop_form` 从规范数组/`Iterator` 循环提升 |
-| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名） |
+| `Switch` | `switch (selector) { case k: ... }`；`falls_through == false` 时补 `break;`。int key 打十进制，`SwitchKey::EnumConst` 打常量简单名（`case RED:`，不允许限定名），`SwitchKey::Str` 打带引号转义的字面量（`case "…":`，与 dump 同形） |
 | `Try` | `try { ... } catch (Type e) { ... } finally { ... }`；`resources` 非空时写成 `try (Type r = init; ...) { ... }` |
 | `Labeled` | `label: { ... }` 或 `label: while (...) ...` |
 | `Break` / `Continue` | `break [label];` / `continue [label];` |
 | `Return` | `return [expr];` |
 | `Throw` | `throw expr;` |
+| `Assert` | `assert cond;` / `assert cond : detail;`；由类级步骤写入，不是 `PassId`，`--dump-after` 看不到它 |
 | `Synchronized` | `synchronized (lock) { ... }` |
 | `Empty` | 空语句，不输出 |
 
-`Stmt::Switch` 的 key 是 `i32`；Java 8 的 String switch 由 [#8](https://github.com/sodekim/kurisu/issues/8) 的糖降级为 `equals` 的 `if/else` 链，不进入 `Switch`。
+String switch 由 `string_switch` 还原成 `SwitchKey::Str`（`case "…":`，ADR 0030 §2）；emit 只按 `SwitchKey::source_text()` 打印，不在 render 里把 int key 换成字符串。
 
 ### 5.6 表达式
 
@@ -311,9 +327,9 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 | --- | --- |
 | `Const` | §5.7 |
 | `Local` | `NameTable` 的变量名 |
-| `OuterThis` | `X.this`：`level` 0 = 顶层类、`level n` = 宿主链第 n 层；名字走 §4.2 的嵌套展开 |
+| `OuterThis` | `X.this`：`level` 是**宿主链索引**，0 = 顶层类、`n` = 链上第 `n` 层（不是 `this$k` 的 `k`，后者是直接宿主的实例层）；名字走 §4.2 的嵌套展开 |
 | `FieldGet` | `owner.name`；static 也用 `Owner.name`（[ADR 0006](../../docs/adr/0006-local-naming.md) §6） |
-| `ArrayLoad` | `array[index]` |
+| `ArrayLoad` | `array[index]`；数组操作数是 `NewArray` 时加括号（`(new int[3])[0]`），`ArrayInit`（`new int[]{1,2}[0]`）与 `.length`（`new int[3].length`）不加（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策二） |
 | `Invoke` | `target.name(args)`；`InvokeKind::Dynamic` 未还原时降级 |
 | `Lambda` | `params -> expr` 或 `params -> { ... }`；形参一律省略类型、统一带括号（`()` / `(a)` / `(a, b)`），体形态由 `body.root` 派生：`Seq([Return(Some(e))])` 与 void 的 `Seq([Expr(e)])`/`Seq([Expr(e), Return(None)])` 用表达式形态，其余用块形态。`captures` 按位置替换嵌套 body 里被捕获的 `this`/形参局部；捕获表达式用外层 `TypeTable`/`VarTable` 渲染，体本身仍用嵌套 body 的表 |
 | `MethodRef` | `<form>`：`Type` → `Owner::name`，`Ctor` → `Owner::new`，`Bound` → `<receiver>::name`，`Super` → `super::name` |
@@ -333,6 +349,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - 匿名类只作为 lambda 的第 2 档回退形态出现（`ExprKind::Lambda.anon = Some`）：`new <函数式接口>() { ... }`，匿名方法的签名取**擦除的 `samMethodType`**（不能用 `instantiatedMethodType`，否则只是重载、匿名类仍抽象），body 开头补 `Type p0 = (Type) arg0;` 前奏 cast；该档记 `SugarDiverged`。匿名方法内是匿名类作用域：嵌套 body 的 `this` 捕获打印 `<外层类>.this`，`super.m()` / `super::m` 打印 `<外层类>.super.m()` / `<外层类>.super::m`，该限定随嵌套 lambda/方法引用继承。其余场合的匿名类不在 v0.1，降级/失败。详见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md) §6。
 - **实参位置的 cast**：`Lambda` / `MethodRef` 作为 `Invoke`（含 `new` 的构造器）实参时，`emit` 一律包 `(Iface)`，`Iface` 是调用点返回类型；赋值右值、返回、三元支、字段初值不加。
 - **交集 cast**：`TypeRef::Intersection` 只用于 lambda 的 `(Runnable & Serializable)` 形态，渲染为 `(A & B) value`，只打印、不进类型格。
+- `assert` 的 `$assertionsDisabled` 字段丢弃由 §3.1 规则 A 自然完成，`prepare` 不特判，也不新增 `SyntheticPlan` 指令。
 
 ### 5.7 字面量
 
@@ -351,7 +368,7 @@ lambda 回退产生的匿名类只作为方法体里的表达式内联，**不**
 - 类成员之间一个空行；方法体内不加空行。
 - `package` 与 import 组之间、import 组与类之间各一个空行。
 - 无尾随空格；文件末尾恰好一个 LF。
-- 成员顺序保持 classfile 顺序；`static_init` 在字段之后、方法之前。
+- 成员顺序保持 classfile 顺序；`static_init` 在字段之后、方法之前。块的**计算**先于字段（先渲染进临时行缓冲与临时 diag 缓冲），失败就丢两份缓冲、克隆字段表并补默认值，所以输出顺序不因降级而变。
 - 让步链：**可重编译 > 语义等价 > 可读 > 格式**。任何格式规则与可编译冲突时，可编译优先。
 
 ## 6. 失败与降级
@@ -363,12 +380,13 @@ pub struct EmitOutput {
 }
 ```
 
-- **引用闭包的覆盖范围**：`close_references` 走查每个方法体（含 lambda 体，`ir::walk::for_each_body_stmt`）与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用是类级 `EmitFailed`。
+- **引用闭包的覆盖范围**：`close_references` 走查每个方法体（含 lambda 体，`ir::walk::for_each_body_stmt`）与 `decl.static_init`；`<clinit>` 没有占位体形态，悬空引用整块丢弃并记 `StaticInitDropped`（ADR 0029 §3），不是类级失败。
 - `decl.initializer`（内联匿名类 `super(...)` 之后的语句、常量体的残余 `<init>`）**不需要**第二次走查，不是漏项：它的语句就是被 demote 之前的 `<init>` 体（或匿名类的 `<init>` 体），而那个方法体在 `prepare` 时已经被 `close_references` 走过一遍；demote 只搬语句、不引入新引用（M4c 收窄口径，取代 #68 里「单元级兜底」的写法）。
 - body 里的局部/匿名类声明同样不在 `close_references` 里走查：它们是独立的 `ClassDecl`（各自一份 classfile），分别走自己的 `close_references`，`local_class` 只决定它们挂在哪里。顺序上是「`prepare` → `enum_body` → `local_class` → `inits`/`emit`」；任何新增的走查都必须证明自己覆盖的是新语句，而不是已走查语句的搬运。
-- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类且 `super(...)` 首参不是本类自己的外层实例（`expr.super(...)` 不可表达，ADR 0012 §7）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
-- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
-- **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。
+- **自足性失败**（ADR 0035 §2）：独立回退类的打印面引用宿主词法作用域内绑定的名字（宿主链上的 `private` 嵌套类型、宿主方法的类型变量）且内联前置不成立 → 类级 `StandaloneIllegal`（不是 `EmitFailed`、不记 degraded）；同一次 `local_class` 调用里仍打印该名字的宿主/候选一起失败同一个码。
+- **类级失败**：`prepare`、`inits` 或 `emit` 返回 `Err(DiagError { code: EmitFailed, ... })`。触发条件：默认包跨包类级引用、匿名类出现在签名、非法成员/类型名、修饰符矛盾、Java 9+ 接口私有方法、根类 synthetic、`module-info`、无法形成合法编译单元、单类输入的局部类/匿名类、构造器头不可得/不可打印（`CtorUnrepresentable`）、父类是非 static 成员类且 `super(...)` 首参不是本类自己的外层实例（`expr.super(...)` 不可表达，ADR 0012 §7；单类入口的壳不输出继承关系，子类型分支在壳模式下只认相等，ADR 0034 §4）。**静态初始化的不可打印与接口折叠不完整不在其中**：它们是 `StaticInitDropped` 的 degraded 面（ADR 0029 §3/§4）。批次里局部/匿名类的形态失败由 `local_class` 记 `LocalClassUnhosted`/`StandaloneIllegal`（类级，退出 6），不是 `EmitFailed`。
+- **方法级降级**：方法体替换为 `throw new UnsupportedOperationException("kurisu: <DiagCode>");`（占位体格式以 [#17](https://github.com/sodekim/kurisu/issues/17) 为准），保留签名与修饰符，记 `DiagError { code: <DiagCode>, bci: None }`，继续输出。触发条件：`InvokeKind::Dynamic` 未还原（含 lambda 走到阶梯最后一档，`Unrepresentable`）、未配成 `Synchronized` 的 monitor（`SyncUnpaired`）、无法渲染的常量、`NewArray` 的 `dims` 长度越界（正常不可达，`lift` 已拒）、`InstanceOf` 基本类型、输入体内引用的局部/匿名类不在单元内（`NestUnresolved`）、访问器形状不命中或 owner 不可用（`AccessorUnresolved`）、`$SwitchMap$` 不可还原且不是本次写出的真实声明（`EnumSwitchUnresolved`）、调用点指向被丢弃成员（`Unrepresentable`）、`TypeRef::Class` 仍带数组描述符（内部不变量违反，`Unrepresentable`）。`prepare` 的引用闭包产生的占位同样计入本次批量汇总的 `placeholders`。构造器的占位体必须保留 `CtorCall`（head + `throw`）；`CtorCall` 实参不可渲染时不能退回普通占位体，按类级 `CtorUnrepresentable` 失败（ADR 0012 §6）。
+- **成员级降级**：复杂枚举按 §5.4 降级；坏 `Signature` 回退擦除；缺初值补零值。都记 `Unrepresentable`，不阻断。静态初始化丢弃是**类级 degraded**（每类一条 `StaticInitDropped`），不是方法级占位。
 - `DiagCode` 复用 `src/ir/CONTRACT.md` §7；`Stage::Emit` 标记输出层诊断。
 - 库层不 panic；`emit` 的所有 `unwrap`/`expect` 只允许在测试。
 
@@ -378,7 +396,7 @@ pub struct EmitOutput {
 2. 确定性：同一 `Unit` + `Ctx` 两次输出逐字节相同；不输出时间戳、绝对路径、哈希序。
 3. 两遍：先建 `NameTable`，再打印；import 集合只由 `NameTable` 决定。
 4. 输出是合法 UTF-8；文件末尾恰好一个 LF。
-5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。
+5. 所有渲染出的类型名解析到 Java 8 合法源码名；无法解析时按 §6 降级/失败，不输出猜测的名字。数组恒为「元素类型 + `[]`」，描述符不落纸。
 6. `Unit` 的成员顺序是 classfile 顺序；`emit` 不重排。
 7. `emit` 不做命名算法：名字由 `names` pass 定（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)），`emit` 不改名、不补名。
 

@@ -29,6 +29,17 @@ struct Case {
     code: Option<String>,
     #[serde(default)]
     args: Vec<String>,
+    /// Compile the fixture with `-g` (the default) or with `-g:none`. A frame's
+    /// array descriptor only reaches the output when there is no
+    /// `LocalVariableTable` to override it (ADR 0031), so `P23` needs the
+    /// no-debug build. The field is additive: absent means `-g`, and the
+    /// manifest schema stays 2.
+    #[serde(default = "default_true")]
+    debug: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[test]
@@ -136,7 +147,13 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         });
     }
     let output = Command::new(javac)
-        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            debug_flag(case),
+            "-d",
+        ])
         .arg(&classes)
         .arg(&source)
         .output()
@@ -208,6 +225,14 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
         "{}: generated source must end with exactly one LF",
         case.name
     );
+    // ADR 0031 decision one: no array descriptor may reach the source text.
+    for word in ["[I", "[Ljava"] {
+        assert!(
+            !generated_text.contains(word),
+            "{}: generated source contains the array descriptor {word}:\n{generated_text}",
+            case.name
+        );
+    }
 
     let compile = Command::new(javac)
         .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-d"])
@@ -338,6 +363,14 @@ fn run_semantic(case: &Case, fixtures: &Path, work: &Path, javac: &Path, java: &
     );
 }
 
+fn debug_flag(case: &Case) -> &'static str {
+    if case.debug {
+        "-g"
+    } else {
+        "-g:none"
+    }
+}
+
 fn run_dump(
     bin: &str,
     class_file: &Path,
@@ -436,7 +469,13 @@ fn compile_single(case: &Case, fixtures: &Path, work: &Path, label: &str) -> (Pa
         )
     });
     let output = Command::new(&javac)
-        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .args([
+            "-J-Duser.language=en",
+            "-encoding",
+            "UTF-8",
+            debug_flag(case),
+            "-d",
+        ])
         .arg(&classes)
         .arg(&source)
         .output()
@@ -513,4 +552,120 @@ fn unit_root(main: &str) -> String {
         }
         None => main.split('$').next().unwrap_or(main).to_string(),
     }
+}
+
+/// P27 (ADR 0030 §3): the class-level step makes `assert` visible through
+/// `--dump=body` and the emitted source, while `--dump-after` stays on the
+/// desugared guard and the pass registry keeps its v0.2 value set.
+#[test]
+fn p27_assert_statement_restores_assert() {
+    let javac = support::jdk_tool("javac");
+    support::verify_jdk8(&javac);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("tests/fixtures");
+    let work = root.join("target/t0-p27");
+    let _ = fs::remove_dir_all(&work);
+    let classes = work.join("classes");
+    let decoded = work.join("decoded");
+    for dir in [&classes, &decoded] {
+        fs::create_dir_all(dir)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", dir.display()));
+    }
+    let source = fixtures.join("java/AssertStatement/AssertStatement.java");
+    let compile = Command::new(&javac)
+        .args(["-J-Duser.language=en", "-encoding", "UTF-8", "-g", "-d"])
+        .arg(&classes)
+        .arg(&source)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run javac: {error}"));
+    assert!(
+        compile.status.success(),
+        "javac failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let class_file = classes.join("demo/AssertStatement.class");
+    let bin = env!("CARGO_BIN_EXE_kurisu");
+
+    let body = Command::new(bin)
+        .args(["--dump=body"])
+        .arg(&class_file)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run kurisu dump: {error}"));
+    assert_eq!(
+        body.status.code(),
+        Some(0),
+        "--dump=body failed:\n{}",
+        String::from_utf8_lossy(&body.stderr)
+    );
+    let body_text = String::from_utf8_lossy(&body.stdout).into_owned();
+    let assert_lines: Vec<&str> = body_text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("assert"))
+        .filter(|line| !line.contains("$assertionsDisabled"))
+        .collect();
+    assert!(
+        !assert_lines.is_empty(),
+        "--dump=body must contain assert statements:\n{body_text}"
+    );
+    assert!(
+        !body_text.contains("$assertionsDisabled"),
+        "--dump=body must not keep the synthetic assert field:\n{body_text}"
+    );
+
+    let after = Command::new(bin)
+        .args(["--dump=body", "--dump-after=compound_assign"])
+        .arg(&class_file)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run kurisu --dump-after: {error}"));
+    assert_eq!(
+        after.status.code(),
+        Some(0),
+        "--dump-after failed:\n{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    let after_text = String::from_utf8_lossy(&after.stdout).into_owned();
+    assert!(
+        after_text.contains("$assertionsDisabled"),
+        "--dump-after must keep the desugared guard:\n{after_text}"
+    );
+    assert!(
+        !after_text
+            .lines()
+            .any(|line| line.trim_start().starts_with("assert")),
+        "--dump-after must not contain assert statements:\n{after_text}"
+    );
+
+    let unknown = Command::new(bin)
+        .args(["--dump=body", "--dump-after=assert"])
+        .arg(&class_file)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run kurisu --dump-after=assert: {error}"));
+    assert_eq!(
+        unknown.status.code(),
+        Some(2),
+        "assert is not a PassId; --dump-after=assert must be a usage error"
+    );
+
+    let emitted = Command::new(bin)
+        .arg(&class_file)
+        .arg("-o")
+        .arg(&decoded)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run kurisu: {error}"));
+    assert_eq!(
+        emitted.status.code(),
+        Some(0),
+        "kurisu failed:\n{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let generated = fs::read_to_string(decoded.join("demo/AssertStatement.java"))
+        .unwrap_or_else(|error| panic!("cannot read generated source: {error}"));
+    assert!(
+        generated.contains("assert "),
+        "generated source must contain assert:\n{generated}"
+    );
+    assert!(
+        !generated.contains("$assertionsDisabled"),
+        "generated source must drop the synthetic field:\n{generated}"
+    );
 }

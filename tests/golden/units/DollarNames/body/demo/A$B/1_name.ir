@@ -1,0 +1,4 @@
+body name () -> java.lang.String access=public static
+  seq
+    return
+      const "A$B"  ty=java.lang.String  bci=0

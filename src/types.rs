@@ -63,7 +63,16 @@ fn enum_keyed(cases: &[crate::ir::body::SwitchCase]) -> bool {
     cases.iter().any(|case| {
         case.keys
             .iter()
-            .any(|key| !matches!(key, crate::ir::SwitchKey::Int(_)))
+            .any(|key| matches!(key, crate::ir::SwitchKey::EnumConst(_)))
+    })
+}
+
+/// A switch whose groups carry `Str` keys selects on a `String`.
+fn string_keyed(cases: &[crate::ir::body::SwitchCase]) -> bool {
+    cases.iter().any(|case| {
+        case.keys
+            .iter()
+            .any(|key| matches!(key, crate::ir::SwitchKey::Str(_)))
     })
 }
 
@@ -169,6 +178,12 @@ fn refine_stmt(stmt: &mut Stmt, types: &mut TypeTable) {
             }
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => refine_expr(expr, types),
+        Stmt::Assert { cond, detail } => {
+            refine_expr(cond, types);
+            if let Some(detail) = detail {
+                refine_expr(detail, types);
+            }
+        }
         Stmt::If { cond, then_, else_ } => {
             refine_expr(cond, types);
             refine_stmt(then_, types);
@@ -514,9 +529,12 @@ fn walk_uses_stmt(
             default,
         } => {
             // `tableswitch`/`lookupswitch` select on an int; a restored enum
-            // switch selects on the enum's own type.
+            // switch selects on the enum's own type, and a string switch on a
+            // `String` reference.
             let context = if enum_keyed(cases) {
                 Context::Any
+            } else if string_keyed(cases) {
+                Context::Reference
             } else {
                 Context::Numeric
             };
@@ -589,6 +607,12 @@ fn walk_uses_stmt(
         Stmt::Return(Some(expr)) => walk_uses_expr(expr, expected, uses),
         Stmt::Return(None) | Stmt::Empty => {}
         Stmt::Throw(expr) => walk_uses_expr(expr, Context::Reference, uses),
+        Stmt::Assert { cond, detail } => {
+            walk_uses_expr(cond, Context::Boolean, uses);
+            if let Some(detail) = detail {
+                walk_uses_expr(detail, Context::Any, uses);
+            }
+        }
     }
 }
 
@@ -783,9 +807,9 @@ impl<'a, 'h> Walker<'a, 'h> {
                 cases,
                 default,
             } => {
-                // A restored enum switch selects on the enum, not on an int
-                // (ADR 0022 §11): the keys say which.
-                let expected = if enum_keyed(cases) {
+                // A restored enum or string switch selects on its own value
+                // type, not on an int (ADR 0022 §11, ADR 0030 §2).
+                let expected = if enum_keyed(cases) || string_keyed(cases) {
                     self.types.resolved(selector.ty)
                 } else {
                     TypeRef::int()
@@ -858,6 +882,13 @@ impl<'a, 'h> Walker<'a, 'h> {
                 }
             }
             Stmt::Throw(expr) => self.expr_any(expr),
+            Stmt::Assert { cond, detail } => {
+                let boolean = TypeRef::boolean();
+                self.expr(cond, &boolean);
+                if let Some(detail) = detail {
+                    self.expr_any(detail);
+                }
+            }
             Stmt::Empty => {}
         }
     }
@@ -934,7 +965,10 @@ impl<'a, 'h> Walker<'a, 'h> {
                 let mut offset = 0usize;
                 if *kind != crate::model::InvokeKind::Static {
                     if let Some(receiver) = args.first_mut() {
-                        let owner_ty = TypeRef::Class(owner.clone());
+                        // The owner is a `ClassRef` identity and may name an
+                        // array class (`[B.clone()`), so it must be decoded
+                        // before it becomes a coercion target (ADR 0031).
+                        let owner_ty = crate::model::class_name_to_type(owner.as_str());
                         self.expr(receiver, &owner_ty);
                     }
                     offset = 1;
@@ -986,7 +1020,7 @@ impl<'a, 'h> Walker<'a, 'h> {
                 owner, receiver, ..
             } => {
                 if let Some(receiver) = receiver {
-                    let owner_ty = TypeRef::Class(owner.clone());
+                    let owner_ty = crate::model::class_name_to_type(owner.as_str());
                     self.expr(receiver, &owner_ty);
                 }
             }
@@ -1410,6 +1444,12 @@ fn sanitize_stmt(stmt: &mut Stmt, diags: &mut Vec<DiagError>) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             sanitize_expr(expr, diags)
+        }
+        Stmt::Assert { cond, detail } => {
+            sanitize_expr(cond, diags);
+            if let Some(detail) = detail {
+                sanitize_expr(detail, diags);
+            }
         }
         Stmt::If { cond, then_, else_ } => {
             sanitize_expr(cond, diags);
@@ -2138,6 +2178,44 @@ mod tests {
         let derived = TypeRef::Class(ClassRef::new("demo/Derived"));
         let (body, ty) = merge_ternary(&ctx, derived.clone(), derived.clone(), TypeRef::object());
         assert_eq!(body.types.resolved(ty), derived);
+    }
+
+    #[test]
+    fn a_string_keyed_switch_selects_on_the_string_not_an_enum() {
+        let ctx = class();
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = TypeHierarchy::new(&ctx, &report, &cache, 256);
+        let string = TypeRef::Class(ClassRef::new("java/lang/String"));
+        let mut body = body_with(vec![(local(1, 0, "s", Some((0, 8))), string.clone())]);
+        let selector_ty = body.vars.vars[0].ty;
+        let int_ty = body.types.add_resolved(TypeRef::int());
+        let cases = vec![crate::ir::body::SwitchCase {
+            keys: vec![crate::ir::SwitchKey::Str(Arc::from("a"))],
+            body: vec![Stmt::Return(Some(Expr::new(
+                ExprKind::Const(Constant::Int(1)),
+                int_ty,
+                1,
+            )))],
+            falls_through: false,
+            is_default: false,
+        }];
+        assert!(!enum_keyed(&cases));
+        assert!(string_keyed(&cases));
+        body.root = Stmt::Seq(vec![Stmt::Switch {
+            selector: Expr::new(ExprKind::Local(LocalId::new(1, 0)), selector_ty, 0),
+            cases,
+            default: None,
+        }]);
+        fine(&mut body, &void_desc(), &hierarchy);
+        let Stmt::Seq(stmts) = &body.root else {
+            panic!("switch root must stay a sequence");
+        };
+        let Stmt::Switch { selector, .. } = &stmts[0] else {
+            panic!("expected a switch");
+        };
+        assert!(matches!(selector.kind, ExprKind::Local(_)));
+        assert_eq!(body.types.resolved(selector.ty), string);
     }
 
     #[test]

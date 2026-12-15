@@ -394,7 +394,8 @@ fn drive_output_unit(
         &hierarchy_cache,
         opts.budget.max_hierarchy_nodes,
     );
-    let root_nest = nest::plan(&root_class);
+    let mut root_nest = nest::plan(&root_class);
+    root_nest.hosts_in_emit_unit = true;
     let root_outcome = match isolate(|| {
         drive::decompile_methods(
             &root_class,
@@ -438,7 +439,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
@@ -499,7 +501,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let local_nest = nest::plan(&local_class);
+        let mut local_nest = nest::plan(&local_class);
+        local_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &local_class,
@@ -551,7 +554,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &member_class,
@@ -593,7 +597,8 @@ fn drive_output_unit(
             &hierarchy_cache,
             opts.budget.max_hierarchy_nodes,
         );
-        let body_nest = nest::plan(&body_class);
+        let mut body_nest = nest::plan(&body_class);
+        body_nest.hosts_in_emit_unit = true;
         let driven = isolate(|| {
             drive::decompile_methods(
                 &body_class,
@@ -630,6 +635,7 @@ fn drive_output_unit(
             nest: &ir.nest,
             bodies: &ir.outcome.bodies,
             stubs: &ir.outcome.stubs,
+            overrides: &ir.outcome.overrides,
         })
         .collect();
     let assembled = emit::prepare_unit(
@@ -638,6 +644,7 @@ fn drive_output_unit(
         &synth,
         &root_outcome.bodies,
         &root_outcome.stubs,
+        &root_outcome.overrides,
         &member_inputs,
         unit_plan,
     );
@@ -657,13 +664,15 @@ fn drive_output_unit(
     let mut body_decls: BTreeMap<ClassRef, BodyDecl> = BTreeMap::new();
     for (body_ref, body_class, outcome) in driven_bodies {
         let mut outcome = outcome;
-        let body_nest = nest::plan(&body_class);
+        let mut body_nest = nest::plan(&body_class);
+        body_nest.hosts_in_emit_unit = true;
         match emit::prepare_enum_body_decl(
             &body_class,
             &body_nest,
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, refused)) => {
                 let report = absorb_rejections(
@@ -710,13 +719,15 @@ fn drive_output_unit(
     let mut candidates: Vec<LocalCandidate> = Vec::new();
     for (local_ref, local_class, outcome) in driven_locals {
         let mut outcome = outcome;
-        let local_nest = nest::plan(&local_class);
+        let mut local_nest = nest::plan(&local_class);
+        local_nest.hosts_in_emit_unit = true;
         match emit::prepare_local_decl(
             &local_class,
             &local_nest,
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, rejected)) => {
                 let report = absorb_rejections(
@@ -751,13 +762,15 @@ fn drive_output_unit(
     for (member_ref, parent, member_class, outcome) in driven_deferred {
         let mut outcome = outcome;
         let member_dump = outcome.dump.clone();
-        let member_nest = nest::plan(&member_class);
+        let mut member_nest = nest::plan(&member_class);
+        member_nest.hosts_in_emit_unit = true;
         match emit::prepare_local_decl(
             &member_class,
             &member_nest,
             &synth,
             &outcome.bodies,
             &outcome.stubs,
+            &outcome.overrides,
         ) {
             Ok((decl, rejected)) => {
                 // A deferred member's rejections used to be dropped on the
@@ -822,6 +835,13 @@ fn drive_output_unit(
 
     let local_outcome =
         local_class::apply(&mut unit_ir, candidates, &plan.meta, &plan.lambda_hosts);
+    if let Some(diag) = local_outcome.root_failure.clone() {
+        // ADR 0035 §2: the host unit prints a dropped self-containment class;
+        // no file of this output unit may be written.
+        unit_failure(&mut outcomes, planned, &planned.root.clone(), &diag);
+        writer.fail_root(&planned.root);
+        return outcomes;
+    }
 
     // `UnitPlan.simple_enums` is a metadata approximation; the declarations are
     // the fact. Re-check every restored `case CONST:` before anything is
@@ -897,6 +917,7 @@ fn drive_output_unit(
         bodies: _,
         stubs: mut root_stubs,
         stats: root_stats,
+        overrides: _,
         dump: root_dump,
         collected: mut root_diags,
         passes: root_passes,
@@ -939,6 +960,7 @@ fn drive_output_unit(
             bodies: _,
             mut stubs,
             stats,
+            overrides: _,
             dump,
             mut collected,
             passes,
@@ -1757,7 +1779,9 @@ mod tests {
                 elided_params: 0,
                 enum_header: false,
                 accessor_marker: false,
+                override_annotation: false,
                 stub: if index == with_stub { stub } else { None },
+                param_slots: None,
             });
         }
         decl

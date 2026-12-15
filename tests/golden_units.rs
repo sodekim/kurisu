@@ -59,6 +59,21 @@ const UNITS: &[&str] = &[
     "TypesMerge",
     // `lcmp`/`fcmp*`/`dcmp*` folded back into source comparisons (ADR 0028).
     "CompareWide",
+    // M2: static initializer drop and the interface prefix fold (ADR 0029).
+    "StaticInitDropped",
+    // M2: nested external instances - anonymous classes over a member base and
+    // two-level `this$k` folding (ADR 0034).
+    "AnonInnerBase",
+    "OuterLevels",
+    // M4, family F: `@Override` existence query and printing (ADR 0030 §5).
+    "OverrideShape",
+    // M3, family D: one `$` spelling rule for signatures, class literals, the
+    // `NameTable` fallback and the declaration/file name (ADR 0033).
+    "DollarNames",
+    // M3, family E: standalone self-containment and inline reachability (ADR 0035).
+    "SelfContainedLocal",
+    "SelfContainedInlinedAnon",
+    "SelfContainedStaticInit",
 ];
 
 fn repository_root() -> PathBuf {

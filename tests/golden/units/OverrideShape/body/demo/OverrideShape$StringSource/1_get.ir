@@ -1,0 +1,4 @@
+body get () -> java.lang.String access=public
+  seq
+    return
+      const "value"  ty=java.lang.String  bci=0

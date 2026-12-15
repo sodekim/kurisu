@@ -45,7 +45,7 @@ pub(crate) fn lower(
     let is_ctor = &*method.name == "<init>";
     if plan.restored {
         let level = if is_ctor {
-            let Some(level) = plan.outer_level() else {
+            let Some(level) = plan.outer_index() else {
                 return Err(internal("restored member class has no host level"));
             };
             // Rewrite the parameter first: a constructor may read the
@@ -105,6 +105,12 @@ enum Verdict {
 /// `this$k` (or `this$1.this$0`) reads become `OuterThis`. The receiver must
 /// be the `this` root that belongs to the field's owner; anything else would
 /// silently drop the field later, so it is a method-level rejection.
+///
+/// The field is identified by shape (ADR 0034 §1–§3): its type is the owner's
+/// immediate host on the chain, and the name is either the input class's own
+/// recorded field (`outer_field_name`, exact) or — for an ancestor `Fieldref`,
+/// which carries no access flags — javac's `this$<digits>` family, trailing `$`
+/// rename included. The name is annotation only; the chain index is the level.
 fn rewrite_outer_reads(
     class: &ClassFile,
     values: &mut ValueArena,
@@ -132,13 +138,19 @@ fn rewrite_outer_reads(
             continue;
         }
         let level = depth - 1;
-        if *name != format!("this${level}") {
-            continue;
-        }
         let Some(host) = plan.chain.get(level) else {
             continue;
         };
         if desc != TypeRef::Class(host.class.clone()) {
+            continue;
+        }
+        let own = depth == plan.input_depth();
+        let named = if own {
+            plan.outer_field_name().is_some_and(|field| field == &name)
+        } else {
+            is_outer_field_name(&name)
+        };
+        if !named {
             continue;
         }
         let target_ok = values.values[id]
@@ -198,7 +210,9 @@ fn drop_outer_stores(
     plan: &NestPlan,
     level: u32,
 ) -> Result<(), DiagError> {
-    let name = format!("this${level}");
+    let Some(name) = plan.outer_field_name() else {
+        return Ok(());
+    };
     let Some(host) = plan.chain.get(level as usize) else {
         return Ok(());
     };
@@ -212,7 +226,7 @@ fn drop_outer_stores(
                 desc,
                 is_static: false,
             } if owner == &class.this_class
-                && **field == name
+                && field == name
                 && desc == &expected
         );
         if !matches {
@@ -279,6 +293,18 @@ fn drop_delegated_external_arg(
     ))
 }
 
+/// javac's external-instance field family: `this$<digits>`, with the trailing
+/// `$` rename javac adds when the source declares the same name. Used only for
+/// ancestor `Fieldref`s, which carry no flags; the input class's own field is
+/// matched by its recorded name (ADR 0034 §1).
+fn is_outer_field_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("this$") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('$').unwrap_or(rest);
+    !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// A `super(...)` head whose target is a non-static member class takes that
 /// class's enclosing instance as its first argument. When the argument is this
 /// class's own enclosing instance (`this$k` folded into `OuterThis`), the source
@@ -315,10 +341,15 @@ fn drop_super_inner_arg(
     // The enclosing instance may be a *subtype* of the one the target needs
     // (`class C extends A { class D extends A.B { ... } }`): javac accepts the
     // implicit instance because `C.this` is an `A`. An unproven subtype would
-    // be rejected later by javac, so only `Yes` drops the argument.
-    if own.is_some_and(|own| {
-        own == required || hierarchy.is_subtype(own, required) == crate::hierarchy::Verdict::Yes
-    }) {
+    // be rejected later by javac, so only `Yes` drops the argument. A
+    // single-class host shell prints no inheritance header, so its mode can
+    // only accept the exact class (ADR 0034 §4).
+    let same = own.is_some_and(|own| own == required);
+    let subtype = plan.hosts_in_emit_unit
+        && own.is_some_and(|own| {
+            hierarchy.is_subtype(own, required) == crate::hierarchy::Verdict::Yes
+        });
+    if same || subtype {
         head.args.remove(0);
         if !head.desc.params.is_empty() {
             head.desc.params.remove(0);
@@ -353,7 +384,7 @@ fn trim_accessor_head(
     let Some(last) = head.desc.params.last().cloned() else {
         return Ok(Verdict::Untouched);
     };
-    if !accessor_marker(&last, target, plan, class) {
+    if !accessor_marker(&last, target) {
         // ADR 0021 §7: a constant body's `super(...)` targets its enclosing
         // enum, which the body's own `NestPlan` cannot see (it has no chain).
         if marker_like(&last) && !in_unit(plan, target) && !is_enclosing(class, target) {
@@ -471,7 +502,10 @@ fn rewrite_accessor_invoke(
     }
     // The constructor belongs to the caller's own nest: the source form uses
     // the private constructor directly, so the marker goes away (ADR 0015 §7).
-    if own_nest && marker_matches(&last, &owner) {
+    // A class that ends up standalone keeps the accessor (`Object` marker,
+    // `null` argument), which is why the nest membership gate stays here: the
+    // `local_class` pass decides placement after this stage.
+    if own_nest && accessor_marker(&last, &owner) {
         let value = &mut values.values[id];
         if let ValueOp::Invoke { desc, .. } = &mut value.op {
             desc.params.pop();
@@ -585,48 +619,28 @@ fn reject_unresolved_refs(
     Ok(())
 }
 
-/// The marker belongs to `target`'s accessor constructor: either it is named
-/// after `target` itself, or `target` is a non-static member class and both
-/// live in the same top-level class, where a `<top-level>$<n>` marker grants the
-/// private constructor (ADR 0012 §7). The second shape is what a named member
-/// class extending a sibling member class needs; local/anonymous inputs keep
-/// their marker (their `super(...)` is decided by `local_class`, not here) and
-/// every other nest keeps it too, so no existing output changes.
-fn accessor_marker(param: &TypeRef, target: &ClassRef, plan: &NestPlan, class: &ClassFile) -> bool {
-    if marker_matches(param, target) {
-        return true;
-    }
+/// The hidden-parameter mask of an accessor constructor (ADR 0012 §7, v0.3):
+/// the trailing parameter is an anonymous-like marker (`<top-level>$<digits>`)
+/// and the target lives in that same top-level class, where the private
+/// constructor is reachable. Neither the target's staticness nor the caller's
+/// local/anonymous status is a gate: a marker class is named after the
+/// *top-level* class, not after the target, so shape plus top-level identity is
+/// the whole criterion. The name of the `this$k` field plays no part.
+pub(crate) fn accessor_marker(param: &TypeRef, target: &ClassRef) -> bool {
     let TypeRef::Class(marker) = param else {
         return false;
     };
-    marker_like(param)
-        && !plan.local_or_anonymous
-        && plan.member_outer(target).is_some()
-        && top_level(marker) == top_level(target)
-        && top_level(target) == top_level(&class.this_class)
+    marker_like(param) && top_level(marker) == top_level(target)
 }
 
 /// The top-level class of a binary name: `demo/Outer$Mid$Inner` → `demo/Outer`.
-fn top_level(class: &ClassRef) -> &str {
+pub(crate) fn top_level(class: &ClassRef) -> &str {
     let name = class.as_str();
     let start = name.rfind('/').map_or(0, |index| index + 1);
     match name[start..].find('$') {
         Some(offset) => &name[..start + offset],
         None => name,
     }
-}
-
-/// `<Owner>$<digits>` — javac's synthetic accessor-constructor marker.
-fn marker_matches(param: &TypeRef, owner: &ClassRef) -> bool {
-    let TypeRef::Class(class) = param else {
-        return false;
-    };
-    let Some(suffix) = class.as_str().strip_prefix(owner.as_str()) else {
-        return false;
-    };
-    suffix.strip_prefix('$').is_some_and(|digits| {
-        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-    })
 }
 
 /// Any class whose binary name ends in a `$<digits>` segment looks like a
@@ -740,6 +754,169 @@ mod tests {
             arena.push(value);
         }
         arena
+    }
+
+    /// `demo/O{ static S { M { N } } }`: `M` keeps `this$0:S` (instance level
+    /// 0) and `N` keeps `this$1:M` (instance level 1), while the chain index of
+    /// `M` is 1 and of `N` is 3. The plan records only `N`'s own field name.
+    fn mixed_plan() -> NestPlan {
+        fn level(
+            class: &str,
+            name: Option<&str>,
+            flags: crate::model::AccessFlags,
+            outer: Option<&str>,
+        ) -> crate::model::NestLevel {
+            crate::model::NestLevel {
+                class: ClassRef::new(class),
+                inner_name: name.map(Arc::from),
+                flags,
+                outer: outer.map(ClassRef::new),
+            }
+        }
+        NestPlan {
+            chain: vec![
+                level("demo/O", None, crate::model::AccessFlags::empty(), None),
+                level(
+                    "demo/O$S",
+                    Some("S"),
+                    crate::model::AccessFlags::STATIC,
+                    Some("demo/O"),
+                ),
+                level(
+                    "demo/O$S$M",
+                    Some("M"),
+                    crate::model::AccessFlags::empty(),
+                    Some("demo/O$S"),
+                ),
+                level(
+                    "demo/O$S$M$N",
+                    Some("N"),
+                    crate::model::AccessFlags::empty(),
+                    Some("demo/O$S$M"),
+                ),
+            ],
+            restored: true,
+            outer_field_name: Some(Arc::from("this$1")),
+            hosts_in_emit_unit: true,
+            ..NestPlan::default()
+        }
+    }
+
+    fn mixed_class() -> ClassFile {
+        let mut class = class_file();
+        class.this_class = ClassRef::new("demo/O$S$M$N");
+        class
+    }
+
+    #[test]
+    fn a_static_prefix_read_folds_to_the_chain_level_not_the_field_name() {
+        // `this.this$1` -> M (`OuterThis { 2 }`).
+        let mut values = arena(vec![
+            value(
+                ValueOp::LocalGet(LocalId::new(0, 0)),
+                &[],
+                TypeRef::object(),
+                0,
+            ),
+            value(
+                ValueOp::FieldGet {
+                    owner: ClassRef::new("demo/O$S$M$N"),
+                    name: Arc::from("this$1"),
+                    desc: TypeRef::Class(ClassRef::new("demo/O$S$M")),
+                    is_static: false,
+                },
+                &[ValueId(0)],
+                TypeRef::object(),
+                1,
+            ),
+        ]);
+        rewrite_outer_reads(&mixed_class(), &mut values, &mixed_plan()).expect("fold");
+        assert!(matches!(
+            values.values[1].op,
+            ValueOp::OuterThis { level: 2 }
+        ));
+    }
+
+    #[test]
+    fn an_ancestor_read_folds_through_its_own_this_field_family() {
+        // `M.this.this$0` -> S (`OuterThis { 1 }`): the ancestor field is named
+        // by javac's family, not by the plan's own-field annotation.
+        let mut values = arena(vec![
+            value(ValueOp::OuterThis { level: 2 }, &[], TypeRef::object(), 0),
+            value(
+                ValueOp::FieldGet {
+                    owner: ClassRef::new("demo/O$S$M"),
+                    name: Arc::from("this$0"),
+                    desc: TypeRef::Class(ClassRef::new("demo/O$S")),
+                    is_static: false,
+                },
+                &[ValueId(0)],
+                TypeRef::object(),
+                1,
+            ),
+        ]);
+        rewrite_outer_reads(&mixed_class(), &mut values, &mixed_plan()).expect("fold");
+        assert!(matches!(
+            values.values[1].op,
+            ValueOp::OuterThis { level: 1 }
+        ));
+    }
+
+    #[test]
+    fn the_input_class_own_outer_field_is_matched_by_name_not_by_family() {
+        // A source field that merely looks like `this$0` on the input class is
+        // not the enclosing instance: the plan's recorded name is `this$1`.
+        let mut values = arena(vec![
+            value(
+                ValueOp::LocalGet(LocalId::new(0, 0)),
+                &[],
+                TypeRef::object(),
+                0,
+            ),
+            value(
+                ValueOp::FieldGet {
+                    owner: ClassRef::new("demo/O$S$M$N"),
+                    name: Arc::from("this$0"),
+                    desc: TypeRef::Class(ClassRef::new("demo/O$S$M")),
+                    is_static: false,
+                },
+                &[ValueId(0)],
+                TypeRef::object(),
+                1,
+            ),
+        ]);
+        rewrite_outer_reads(&mixed_class(), &mut values, &mixed_plan()).expect("untouched");
+        assert!(matches!(values.values[1].op, ValueOp::FieldGet { .. }));
+    }
+
+    #[test]
+    fn the_outer_store_is_dropped_by_the_recorded_field_name() {
+        let mut values = arena(vec![
+            value(
+                ValueOp::LocalGet(LocalId::new(0, 0)),
+                &[],
+                TypeRef::object(),
+                0,
+            ),
+            value(ValueOp::Const(Constant::Int(7)), &[], TypeRef::int(), 1),
+            value(
+                ValueOp::FieldPut {
+                    owner: ClassRef::new("demo/O$S$M$N"),
+                    name: Arc::from("this$1"),
+                    desc: TypeRef::Class(ClassRef::new("demo/O$S$M")),
+                    is_static: false,
+                },
+                &[ValueId(0), ValueId(1)],
+                TypeRef::void(),
+                2,
+            ),
+        ]);
+        drop_outer_stores(&mixed_class(), &mut values, &mixed_plan(), 2).expect("drop");
+        assert!(matches!(
+            values.values[2].op,
+            ValueOp::Const(Constant::Int(0))
+        ));
+        assert!(values.values[2].args.is_empty());
     }
 
     #[test]
@@ -951,6 +1128,9 @@ mod tests {
                     outer: Some(ClassRef::new("demo/O")),
                 },
             ],
+            // A batch unit writes the host chain, so the subtype branch of
+            // `drop_super_inner_arg` is live there (ADR 0034 §4).
+            hosts_in_emit_unit: true,
             ..NestPlan::default()
         };
         for (class, name) in [("demo/O$Base", "Base"), ("demo/O$Hidden", "Hidden")] {
@@ -1005,6 +1185,65 @@ mod tests {
             &hierarchy,
         )
         .expect("drop");
+        assert_eq!(head.args, vec![ValueId(1)]);
+        assert_eq!(head.desc.params, vec![TypeRef::int()]);
+    }
+
+    /// The same mask two levels down: `O$M$Sub extends O$M$Base` drops the
+    /// `M` enclosing instance (`OuterThis { 1 }`) exactly like the one-level
+    /// shape (ADR 0034 §2).
+    #[test]
+    fn super_of_a_deep_member_class_drops_the_own_enclosing_instance() {
+        let values = arena(vec![
+            value(ValueOp::OuterThis { level: 1 }, &[], TypeRef::object(), 0),
+            value(ValueOp::Const(Constant::Int(4)), &[], TypeRef::int(), 1),
+        ]);
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(Ldemo/O$M;I)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let mut class = class_file();
+        class.this_class = ClassRef::new("demo/O$M$Sub");
+        class.super_class = Some(ClassRef::new("demo/O$M$Base"));
+        let mut plan = NestPlan {
+            chain: vec![
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O"),
+                    inner_name: None,
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: None,
+                },
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O$M"),
+                    inner_name: Some(Arc::from("M")),
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: Some(ClassRef::new("demo/O")),
+                },
+                crate::model::NestLevel {
+                    class: ClassRef::new("demo/O$M$Sub"),
+                    inner_name: Some(Arc::from("Sub")),
+                    flags: crate::model::AccessFlags::empty(),
+                    outer: Some(ClassRef::new("demo/O$M")),
+                },
+            ],
+            restored: true,
+            hosts_in_emit_unit: true,
+            ..NestPlan::default()
+        };
+        plan.members.push(crate::model::NestLevel {
+            class: ClassRef::new("demo/O$M$Base"),
+            inner_name: Some(Arc::from("Base")),
+            flags: crate::model::AccessFlags::empty(),
+            outer: Some(ClassRef::new("demo/O$M")),
+        });
+        let mut ctx = crate::test_support::MapCtx::new("demo/O$M$Sub");
+        ctx.see_super("demo/O$M$Sub", Some("demo/O$M$Base"));
+        ctx.see_super("demo/O$M$Base", Some("java/lang/Object"));
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = test_hierarchy(&ctx, &report, &cache);
+        drop_super_inner_arg(&class, &values, &mut head, &plan, &hierarchy).expect("drop");
         assert_eq!(head.args, vec![ValueId(1)]);
         assert_eq!(head.desc.params, vec![TypeRef::int()]);
     }
@@ -1072,6 +1311,43 @@ mod tests {
         });
         drop_super_inner_arg(&class, &values, &mut head, &plan, &hierarchy).expect("drop");
         assert_eq!(head.args, vec![ValueId(1)]);
+    }
+
+    /// The same subtype shape through a single-class input: the host shell
+    /// prints no `extends`, so only the exact class may drop the argument
+    /// (ADR 0034 §4).
+    #[test]
+    fn a_host_shell_does_not_accept_an_enclosing_instance_subtype() {
+        let values = arena(vec![
+            value(ValueOp::OuterThis { level: 0 }, &[], TypeRef::object(), 0),
+            value(ValueOp::Const(Constant::Int(4)), &[], TypeRef::int(), 1),
+        ]);
+        let mut head = CtorHead {
+            target: CtorTarget::Super,
+            desc: MethodDescriptor::parse("(Ldemo/P;I)V").expect("descriptor"),
+            args: vec![ValueId(0), ValueId(1)],
+        };
+        let mut class = member_class();
+        class.super_class = Some(ClassRef::new("demo/P$Base"));
+        let mut ctx = crate::test_support::MapCtx::new("demo/O$Sub");
+        ctx.see_super("demo/O$Sub", Some("demo/P$Base"));
+        ctx.see_super("demo/O", Some("demo/P"));
+        ctx.see_super("demo/P", Some("java/lang/Object"));
+        ctx.see_super("demo/P$Base", Some("java/lang/Object"));
+        let report = crate::classpool::PoolReport::default();
+        let cache = crate::hierarchy::AncestorCache::default();
+        let hierarchy = test_hierarchy(&ctx, &report, &cache);
+        let mut plan = member_plan();
+        plan.hosts_in_emit_unit = false;
+        plan.members.push(crate::model::NestLevel {
+            class: ClassRef::new("demo/P$Base"),
+            inner_name: Some(Arc::from("Base")),
+            flags: crate::model::AccessFlags::empty(),
+            outer: Some(ClassRef::new("demo/P")),
+        });
+        let error = drop_super_inner_arg(&class, &values, &mut head, &plan, &hierarchy)
+            .expect_err("the shell cannot prove the subtype");
+        assert_eq!(error.code, DiagCode::CtorUnrepresentable);
     }
 
     #[test]

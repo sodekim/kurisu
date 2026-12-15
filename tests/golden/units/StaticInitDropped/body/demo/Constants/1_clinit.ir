@@ -1,0 +1,12 @@
+body <clinit> () -> void access=static
+  seq
+    assign field static demo.Constants.FOLDED : int
+      invoke static demo.Constants.compute(int) -> int  ty=int  bci=2
+        const 7  ty=int  bci=0
+    assign field static demo.Sink.value : int
+      const 3  ty=int  bci=8
+    assign field static demo.Constants.AFTER_SIDE_EFFECT : int
+      binop add  ty=int  bci=14
+        const 3  ty=int  bci=8
+        const 4  ty=int  bci=13
+    return

@@ -1,0 +1,4 @@
+body standaloneSelfReference () -> java.lang.String access=static
+  seq
+    return
+      const "standalone"  ty=java.lang.String  bci=0

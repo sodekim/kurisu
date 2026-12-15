@@ -88,24 +88,25 @@ impl ClassSigType {
         ClassRef::new(name)
     }
 
-    fn render(&self) -> String {
+    /// ADR 0033 §3: the class name comes from the caller's spelling function.
+    /// The signature already fixes the nesting of its own segments, so only the
+    /// *first* segment (the one that can carry a package and a `$` chain) is
+    /// re-spelled; a later segment is a member name and may itself contain `$`.
+    fn render(&self, name: &dyn Fn(&ClassRef) -> String) -> String {
         let mut text = String::new();
-        let mut first = true;
-        for segment in &self.segments {
-            if first {
-                text.push_str(&segment.name.replace(['/', '$'], "."));
-                text.push_str(&render_args(&segment.args));
-                first = false;
+        for (index, segment) in self.segments.iter().enumerate() {
+            if index == 0 {
+                text.push_str(&name(&ClassRef::new(segment.name.as_str())));
             } else {
                 text.push('.');
                 text.push_str(&segment.name);
-                text.push_str(&render_args(&segment.args));
             }
+            text.push_str(&render_args(&segment.args, name));
         }
         if self.segments.is_empty() {
-            text.push_str(&self.binary().source_name());
+            text.push_str(&name(&self.binary()));
         }
-        text.push_str(&render_args(&self.args));
+        text.push_str(&render_args(&self.args, name));
         text
     }
 }
@@ -179,16 +180,21 @@ pub(crate) fn erasure(ty: &TypeSig, params: &[TypeParam]) -> TypeRef {
     }
 }
 
-pub(crate) fn render_type(ty: &TypeSig) -> String {
+pub(crate) fn render_type(ty: &TypeSig, name: &dyn Fn(&ClassRef) -> String) -> String {
     match ty {
         TypeSig::Primitive(primitive) => primitive.name().to_string(),
-        TypeSig::Class(class) => class.render(),
-        TypeSig::Array(elem) => format!("{}[]", render_type(elem)),
+        TypeSig::Class(class) => class.render(name),
+        TypeSig::Array(elem) => format!("{}[]", render_type(elem, name)),
         TypeSig::Var(name) => name.clone(),
     }
 }
 
-pub(crate) fn render_type_params(params: &[TypeParam]) -> String {
+/// `name` is the unit's class-name function (`NameTable::class_name`); `model`
+/// never reaches into `emit` (ADR 0033 §3).
+pub(crate) fn render_type_params(
+    params: &[TypeParam],
+    name: &dyn Fn(&ClassRef) -> String,
+) -> String {
     if params.is_empty() {
         return String::new();
     }
@@ -209,7 +215,7 @@ pub(crate) fn render_type_params(params: &[TypeParam]) -> String {
             } else {
                 out.push_str(" & ");
             }
-            out.push_str(&render_type(bound));
+            out.push_str(&render_type(bound, name));
         }
     }
     out.push('>');
@@ -242,6 +248,74 @@ pub(crate) fn validate_method(
         return false;
     }
     erasure(&sig.ret, type_params) == desc.ret
+}
+
+/// Whether every `TypeSig::Var` in `ty` is declared by `params` (ADR 0035 §1).
+/// A bare type variable with no declaration has no source form in a standalone
+/// class; `erasure` would silently turn it into `Object`, so the self-
+/// containment gate asks this question before `validate_*` decides to print.
+pub(crate) fn vars_in_scope(ty: &TypeSig, params: &[TypeParam]) -> bool {
+    match ty {
+        TypeSig::Primitive(_) => true,
+        TypeSig::Var(name) => params.iter().any(|param| &param.name == name),
+        TypeSig::Array(elem) => vars_in_scope(elem, params),
+        TypeSig::Class(class) => class_vars_in_scope(class, params),
+    }
+}
+
+fn class_vars_in_scope(class: &ClassSigType, params: &[TypeParam]) -> bool {
+    class
+        .args
+        .iter()
+        .all(|arg| type_arg_vars_in_scope(arg, params))
+        && class.segments.iter().all(|segment| {
+            segment
+                .args
+                .iter()
+                .all(|arg| type_arg_vars_in_scope(arg, params))
+        })
+}
+
+fn type_arg_vars_in_scope(arg: &TypeArg, params: &[TypeParam]) -> bool {
+    match arg {
+        TypeArg::Any => true,
+        TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => vars_in_scope(ty, params),
+    }
+}
+
+/// The class signature's own type parameters are the only ones in scope for
+/// its bounds, supertype and interfaces.
+pub(crate) fn class_sig_vars_in_scope(sig: &ClassSig) -> bool {
+    let params = &sig.type_params;
+    params.iter().all(|param| {
+        param
+            .bounds
+            .iter()
+            .all(|bound| vars_in_scope(bound, params))
+    }) && vars_in_scope(&sig.super_, params)
+        && sig
+            .interfaces
+            .iter()
+            .all(|iface| vars_in_scope(iface, params))
+}
+
+/// A field signature sees the enclosing class's type parameters only.
+pub(crate) fn field_sig_vars_in_scope(sig: &TypeSig, class_params: &[TypeParam]) -> bool {
+    vars_in_scope(sig, class_params)
+}
+
+/// A method signature sees its own type parameters plus the class's.
+pub(crate) fn method_sig_vars_in_scope(sig: &MethodSig, class_params: &[TypeParam]) -> bool {
+    let mut params = sig.type_params.clone();
+    params.extend_from_slice(class_params);
+    sig.type_params.iter().all(|param| {
+        param
+            .bounds
+            .iter()
+            .all(|bound| vars_in_scope(bound, &params))
+    }) && sig.params.iter().all(|ty| vars_in_scope(ty, &params))
+        && vars_in_scope(&sig.ret, &params)
+        && sig.throws.iter().all(|ty| vars_in_scope(ty, &params))
 }
 
 pub(crate) fn validate_class(
@@ -433,7 +507,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn render_args(args: &[TypeArg]) -> String {
+fn render_args(args: &[TypeArg], name: &dyn Fn(&ClassRef) -> String) -> String {
     if args.is_empty() {
         return String::new();
     }
@@ -444,12 +518,12 @@ fn render_args(args: &[TypeArg]) -> String {
         }
         match arg {
             TypeArg::Any => out.push('?'),
-            TypeArg::Exact(ty) => out.push_str(&render_type(ty)),
+            TypeArg::Exact(ty) => out.push_str(&render_type(ty, name)),
             TypeArg::Extends(ty) => {
-                let _ = write!(out, "? extends {}", render_type(ty));
+                let _ = write!(out, "? extends {}", render_type(ty, name));
             }
             TypeArg::Super(ty) => {
-                let _ = write!(out, "? super {}", render_type(ty));
+                let _ = write!(out, "? super {}", render_type(ty, name));
             }
         }
     }
@@ -461,10 +535,18 @@ fn render_args(args: &[TypeArg]) -> String {
 mod tests {
     use super::*;
 
+    /// The rule itself lives in `descriptor`; this is the seam `emit` passes.
+    fn source(class: &ClassRef) -> String {
+        class.source_type_name()
+    }
+
     #[test]
     fn parses_and_prints_a_field_signature() {
         let sig = parse_field("Ljava/util/List<Ljava/lang/String;>;").expect("signature");
-        assert_eq!(render_type(&sig), "java.util.List<java.lang.String>");
+        assert_eq!(
+            render_type(&sig, &source),
+            "java.util.List<java.lang.String>"
+        );
         assert_eq!(
             erasure(&sig, &[]),
             TypeRef::Class(ClassRef::new("java/util/List"))
@@ -478,7 +560,7 @@ mod tests {
         )
         .expect("signature");
         assert_eq!(
-            render_type(&sig),
+            render_type(&sig, &source),
             "java.util.Map<java.lang.String, ? extends java.util.List<? extends java.lang.Number>>.Entry<T>"
         );
         assert_eq!(
@@ -490,7 +572,10 @@ mod tests {
     #[test]
     fn nested_binary_names_render_with_dots() {
         let sig = parse_field("Ljava/util/Map$Entry<Ljava/lang/String;>;").expect("signature");
-        assert_eq!(render_type(&sig), "java.util.Map.Entry<java.lang.String>");
+        assert_eq!(
+            render_type(&sig, &source),
+            "java.util.Map.Entry<java.lang.String>"
+        );
     }
 
     #[test]
@@ -499,7 +584,7 @@ mod tests {
             .expect("signature");
         assert_eq!(sig.type_params.len(), 1);
         assert_eq!(sig.type_params[0].bounds.len(), 2);
-        assert_eq!(render_type(&sig.ret), "T");
+        assert_eq!(render_type(&sig.ret, &source), "T");
         assert_eq!(sig.throws.len(), 1);
     }
 
@@ -529,9 +614,38 @@ mod tests {
     }
 
     #[test]
+    fn type_variables_must_be_declared_in_scope() {
+        let declared = [TypeParam {
+            name: "T".to_string(),
+            bounds: vec![parse_field("Ljava/lang/Comparable<TT;>;").expect("bound")],
+        }];
+        let self_bound = parse_field("Ljava/lang/Comparable<TT;>;").expect("signature");
+        assert!(vars_in_scope(&self_bound, &declared));
+        let host_var = parse_field("Ljava/util/List<TU;>;").expect("signature");
+        assert!(!vars_in_scope(&host_var, &declared));
+
+        let class_sig =
+            parse_class("<T:Ljava/lang/Object;>Ljava/util/ArrayList<TT;>;").expect("sig");
+        assert!(class_sig_vars_in_scope(&class_sig));
+        let escaped = parse_class("Ljava/util/ArrayList<TU;>;").expect("sig");
+        assert!(!class_sig_vars_in_scope(&escaped));
+
+        let method = parse_method("<M:Ljava/lang/Object;>(TM;TC;)TU;").expect("method");
+        let class_params = [TypeParam {
+            name: "C".to_string(),
+            bounds: Vec::new(),
+        }];
+        assert!(!method_sig_vars_in_scope(&method, &class_params));
+        let ok = parse_method("<M:Ljava/lang/Object;>(TM;TC;)TM;").expect("method");
+        assert!(method_sig_vars_in_scope(&ok, &class_params));
+        let field = parse_field("TT;").expect("field");
+        assert!(!field_sig_vars_in_scope(&field, &class_params));
+    }
+
+    #[test]
     fn array_and_primitive_signatures() {
         let sig = parse_field("[[Ljava/lang/String;").expect("signature");
-        assert_eq!(render_type(&sig), "java.lang.String[][]");
+        assert_eq!(render_type(&sig, &source), "java.lang.String[][]");
         assert_eq!(
             erasure(&sig, &[]),
             TypeRef::Array(
@@ -539,10 +653,13 @@ mod tests {
                 2
             )
         );
-        assert!(render_type_params(&[TypeParam {
-            name: "T".to_string(),
-            bounds: vec![parse_field("Ljava/lang/Object;").expect("bound")],
-        }])
+        assert!(render_type_params(
+            &[TypeParam {
+                name: "T".to_string(),
+                bounds: vec![parse_field("Ljava/lang/Object;").expect("bound")],
+            }],
+            &source,
+        )
         .eq("<T>"));
     }
 }

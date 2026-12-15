@@ -27,7 +27,9 @@ use serde::Deserialize;
 mod support;
 use support::units::{self, materialize_mutated, Mutation, Unit, Variant};
 
-/// The 21 positive + 19 negative rows of ADR 0027 §6, in declaration order.
+/// The 29 positive + 23 negative rows of ADR 0027 §6 / ADR 0036 §2, in
+/// declaration order (52 units; the six single-class [[case]] rows P22-P27
+/// complete the 58 numbered matrix entries).
 const MATRIX: &[&str] = &[
     // Positive (exit 0/4).
     "FoldLocal",
@@ -51,6 +53,17 @@ const MATRIX: &[&str] = &[
     "ExtraEntries",
     "InnerSuper",
     "CompareWide",
+    "StaticInitDropped",
+    "AnonInnerBase",
+    "OuterLevels",
+    // M4, family F: `@Override` existence query and printing (ADR 0030 §5).
+    "OverrideShape",
+    // M3, family D: the `$` source-spelling rule (ADR 0033).
+    "DollarNames",
+    // M3, family E: standalone self-containment (ADR 0035).
+    "SelfContainedLocal",
+    "SelfContainedInlinedAnon",
+    "SelfContainedStaticInit",
     // Negative / abnormal (exit 2/3/6/7).
     "NoSuchPath",
     "EmptyUnit",
@@ -71,6 +84,10 @@ const MATRIX: &[&str] = &[
     "DirNoOut",
     "DirDump",
     "CpNoValue",
+    "AnonInnerBaseAccessor",
+    "StandaloneNotSelfContained",
+    "SelfContainedHostPlaceholder",
+    "SelfContainedMultiUse",
 ];
 
 /// The summary keys, in the one order the contract fixes (ADR 0017 §3).
@@ -237,11 +254,21 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                 "{name}: a behaviour case needs a unit fixture"
             );
         }
-        if case.identity.is_some() {
-            assert_eq!(
-                name, "AccessorKept",
-                "{name}: the identity group is AccessorKept's (ADR 0027 §5)"
+        // Declaration coupling (ADR 0019 §6.2): a case whose diagnostics name
+        // a standalone fallback shape must declare an identity group.
+        let standalone = case
+            .diagnostics
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|entry| is_standalone_diag(entry));
+        if standalone {
+            assert!(
+                case.identity.is_some(),
+                "{name}: a standalone fallback diagnostic requires an identity group (ADR 0019 §6.2)"
             );
+        }
+        if case.identity.is_some() {
             assert!(
                 case.stdout.is_some(),
                 "{name}: the identity group rides on a behaviour case"
@@ -269,6 +296,7 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                 "{name}: {} holds only `N|`/`R|` identity lines",
                 path.display()
             );
+            validate_identity_group(name, &text, &path);
         }
         if let Some(summary) = &case.summary {
             assert!(
@@ -277,6 +305,80 @@ fn validate_cases(cases: &[Case], fixtures: &Path) {
                  `candidates=<n> files=<n> failed=<n> skipped=<n> placeholders=<n> degraded=<n>`"
             );
         }
+    }
+}
+
+/// The four standalone fallback codes of ADR 0019 §6.1: naming any of them in
+/// `diagnostics` couples the case to an identity group (ADR 0019 §6.2).
+const STANDALONE_CODES: [&str; 4] = [
+    "AnonymousShapeDiverged",
+    "LocalAnonEscaped",
+    "LocalClassHostFailed",
+    "LocalClassInLambda",
+];
+
+fn is_standalone_diag(entry: &str) -> bool {
+    let Some(open) = entry.find('[') else {
+        return false;
+    };
+    let Some(code) = entry
+        .get(open + 1..)
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return false;
+    };
+    STANDALONE_CODES.contains(&code)
+}
+
+/// The identity group pins `N|`, `top`, `anonymous`, `local`, `simple`, and
+/// adds `outer`/`outerSynthetic` together when the fallback class keeps a
+/// `this$k` field (ADR 0019 §6.2).
+fn validate_identity_group(name: &str, text: &str, path: &Path) {
+    assert!(
+        text.lines().any(|line| line.starts_with("N|")),
+        "{name}: {} must pin an `N|` line",
+        path.display()
+    );
+    let mut keys = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("R|") {
+            let Some((key, value)) = rest.split_once('=') else {
+                panic!("{name}: {}: `R|` line has no `=`: {line:?}", path.display());
+            };
+            assert!(
+                !value.is_empty(),
+                "{name}: {}: empty value in {line:?}",
+                path.display()
+            );
+            assert!(
+                keys.insert(key.to_string()),
+                "{name}: {}: duplicate `R|{key}`",
+                path.display()
+            );
+        }
+    }
+    for required in ["top", "anonymous", "local", "simple"] {
+        assert!(
+            keys.contains(required),
+            "{name}: {} must pin `R|{required}=`",
+            path.display()
+        );
+    }
+    assert_eq!(
+        keys.contains("outer"),
+        keys.contains("outerSynthetic"),
+        "{name}: {} pins `outer` and `outerSynthetic` together",
+        path.display()
+    );
+    for key in &keys {
+        assert!(
+            matches!(
+                key.as_str(),
+                "top" | "anonymous" | "local" | "simple" | "outer" | "outerSynthetic"
+            ),
+            "{name}: {} pins an unpinned identity field {key:?}",
+            path.display()
+        );
     }
 }
 
@@ -776,4 +878,85 @@ fn behaviour_rows(
         }
     }
     (behaviour, identity)
+}
+
+/// P32 (ADR 0030 §5, ADR 0023 §9.1): `@Override` is visible on the source only
+/// where the ancestor existence query is Yes; the three covered shapes print
+/// it, and interface declaration classes and non-overrides stay bare.
+#[test]
+fn p32_override_shape_prints_yes_only() {
+    let work = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/t0-p32");
+    let _ = fs::remove_dir_all(&work);
+    let fixture = units::materialize("OverrideShape", &work);
+    let out = work.join("out");
+    let mut args: Vec<OsString> = Vec::new();
+    for entry in &fixture.classpath {
+        args.push(OsString::from("-cp"));
+        args.push(entry.clone().into_os_string());
+    }
+    args.push(fixture.classes.clone().into_os_string());
+    args.push(OsString::from("-o"));
+    args.push(out.clone().into_os_string());
+    let borrowed: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let output = units::run_cli(&borrowed);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kurisu failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = fs::read_to_string(out.join("demo/OverrideShape.java"))
+        .unwrap_or_else(|error| panic!("cannot read generated source: {error}"));
+    let lines: Vec<&str> = text.lines().collect();
+    let mut annotated = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim() != "@Override" {
+            continue;
+        }
+        let next = lines.get(index + 1).map(|next| next.trim()).unwrap_or("");
+        assert!(
+            !next.is_empty() && next != "@Override",
+            "the annotation must occupy its own line"
+        );
+        annotated.push(next);
+    }
+    assert_eq!(
+        annotated.len(),
+        4,
+        "expected exactly the four Yes methods to carry @Override:\n{text}"
+    );
+    assert!(
+        annotated.iter().any(|line| line.contains("int value()")),
+        "concrete parent override must print @Override:\n{text}"
+    );
+    assert!(
+        annotated
+            .iter()
+            .any(|line| line.contains("public String name()")),
+        "interface implementation must print @Override:\n{text}"
+    );
+    assert!(
+        annotated
+            .iter()
+            .any(|line| line.contains("public String tag()")),
+        "overridden interface default must print @Override on the class side only:\n{text}"
+    );
+    assert!(
+        annotated
+            .iter()
+            .any(|line| line.contains("public String get()")),
+        "generic bridge covariant return must print @Override:\n{text}"
+    );
+    for absent in ["overload", "helper", "secret", "default String tag()"] {
+        assert!(
+            !annotated.iter().any(|line| line.contains(absent)),
+            "{absent} is not an override (or is an interface declaration) and must stay bare:\n{text}"
+        );
+    }
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("@Override") && line.trim() != "@Override"),
+        "@Override must be printed on its own line:\n{text}"
+    );
 }

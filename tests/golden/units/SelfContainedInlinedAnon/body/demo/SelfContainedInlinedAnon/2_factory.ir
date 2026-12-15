@@ -1,0 +1,5 @@
+body factory () -> demo.SelfContainedInlinedAnon.Factory access=static
+  seq
+    return
+      invoke special demo.SelfContainedInlinedAnon.2.<init>() -> void  ty=demo.SelfContainedInlinedAnon.2  bci=4
+        new demo.SelfContainedInlinedAnon.2  ty=demo.SelfContainedInlinedAnon.2  bci=0

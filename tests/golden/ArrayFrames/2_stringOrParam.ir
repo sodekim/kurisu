@@ -1,0 +1,13 @@
+body stringOrParam (boolean, java.lang.String[]) -> java.lang.String[] access=static
+  seq
+    decl x3.0 : java.lang.String[]
+    assign x3.0
+      ternary  ty=java.lang.String[]  bci=1
+        unop not  ty=boolean  bci=1
+          local x0.0  ty=boolean  bci=0
+        local x1.0  ty=java.lang.String[]  bci=8
+        const null  ty=java.lang.Object  bci=4
+    decl x2.0 : java.lang.String[]
+      local x3.0  ty=java.lang.String[]  bci=9
+    return
+      local x2.0  ty=java.lang.String[]  bci=10

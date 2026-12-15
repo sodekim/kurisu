@@ -1,0 +1,13 @@
+body tag () -> java.lang.String access=public
+  seq
+    decl x1.0 : java.lang.StringBuilder
+      invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=9
+        invoke special java.lang.StringBuilder.<init>() -> void  ty=java.lang.StringBuilder  bci=4
+          new java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=0
+        const "shape:"  ty=java.lang.String  bci=7
+    return
+      invoke virtual java.lang.StringBuilder.toString() -> java.lang.String  ty=java.lang.String  bci=21
+        invoke virtual java.lang.StringBuilder.append(java.lang.String) -> java.lang.StringBuilder  ty=java.lang.StringBuilder  bci=18
+          local x1.0  ty=java.lang.StringBuilder  bci=9
+          invoke interface demo.OverrideShape.Shape.name() -> java.lang.String  ty=java.lang.String  bci=13
+            local x0.0  ty=demo.OverrideShape.Shape  bci=12

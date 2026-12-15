@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::classpool::walk::{HierarchyWalker, OBJECT};
 use crate::classpool::PoolReport;
-use crate::model::{AccessFlags, ClassRef, Ctx};
+use crate::model::{AccessFlags, ClassRef, Ctx, MethodInfo, TypeRef};
 
 /// A three-valued subtype verdict (ADR 0023 §3). Only `Yes` may drop a cast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +135,110 @@ impl<'a> TypeHierarchy<'a> {
         smallest(&minimal_classes).or_else(|| smallest(&minimal))
     }
 
+    /// Is `method` declared by `declaring` an override of an ancestor method?
+    /// (ADR 0030 §5, ADR 0023 §9.1)
+    ///
+    /// This is a read-only existence query: it never produces a binding and
+    /// only `Yes` may print `@Override`. Interfaces are excluded as the
+    /// declaration class, and any unresolved, truncated or cyclic ancestor
+    /// degrades the whole query to `Unknown` (which prints nothing).
+    #[cfg(test)]
+    pub(crate) fn overrides(&self, declaring: &ClassRef, method: &MethodInfo) -> Verdict {
+        self.overrides_with(declaring, method, &|_| true)
+    }
+
+    /// Same query with an ancestor-scope predicate. The batch layer restricts
+    /// ancestors to the same output unit (or classes outside the input unit)
+    /// because a failed or missing sibling class is not printed in the
+    /// decompiled tree; a printed `@Override` must be provable there.
+    pub(crate) fn overrides_with(
+        &self,
+        declaring: &ClassRef,
+        method: &MethodInfo,
+        ancestor_allowed: &dyn Fn(&ClassRef) -> bool,
+    ) -> Verdict {
+        if &*method.name == "<init>"
+            || &*method.name == "<clinit>"
+            || method
+                .flags
+                .intersects(AccessFlags::STATIC | AccessFlags::PRIVATE)
+            || method_signature_has_vars(method)
+        {
+            return Verdict::No;
+        }
+        let Some(flags) = self.ctx.class_flags(declaring) else {
+            return Verdict::Unknown;
+        };
+        if flags.contains(AccessFlags::INTERFACE) {
+            return Verdict::No;
+        }
+        let ancestors = self.ancestors(declaring);
+        if !ancestors.complete {
+            return Verdict::Unknown;
+        }
+        for ancestor in &ancestors.classes {
+            if ancestor == declaring || !ancestor_allowed(ancestor) {
+                continue;
+            }
+            // Annotation types lose their element methods in the printed
+            // `@interface` form; never synthesize `@Override` against them.
+            if self
+                .ctx
+                .class_flags(ancestor)
+                .is_some_and(|flags| flags.contains(AccessFlags::ANNOTATION))
+            {
+                continue;
+            }
+            for candidate in self.ctx.methods_named(ancestor, &method.name) {
+                if candidate
+                    .flags
+                    .intersects(AccessFlags::STATIC | AccessFlags::PRIVATE | AccessFlags::FINAL)
+                {
+                    continue;
+                }
+                if !self.override_visible(declaring, ancestor, &candidate) {
+                    continue;
+                }
+                if candidate.desc == method.desc {
+                    return Verdict::Yes;
+                }
+                if candidate.desc.params == method.desc.params
+                    && self.return_covariant(&method.desc.ret, &candidate.desc.ret) == Verdict::Yes
+                {
+                    return Verdict::Yes;
+                }
+            }
+        }
+        Verdict::No
+    }
+
+    fn override_visible(
+        &self,
+        declaring: &ClassRef,
+        ancestor: &ClassRef,
+        candidate: &MethodInfo,
+    ) -> bool {
+        if candidate.flags.contains(AccessFlags::PUBLIC) {
+            return true;
+        }
+        if self.ctx.package_of(declaring) == self.ctx.package_of(ancestor) {
+            return true;
+        }
+        candidate.flags.contains(AccessFlags::PROTECTED)
+            && self.is_subtype(declaring, ancestor) == Verdict::Yes
+    }
+
+    fn return_covariant(&self, declared: &TypeRef, ancestor: &TypeRef) -> Verdict {
+        if declared == ancestor {
+            return Verdict::Yes;
+        }
+        match (declared, ancestor) {
+            (TypeRef::Class(from), TypeRef::Class(to)) => self.is_subtype(from, to),
+            (TypeRef::Array(_, _), TypeRef::Class(to)) if to.as_str() == OBJECT => Verdict::Yes,
+            _ => Verdict::No,
+        }
+    }
+
     /// Can this type be named from the current output package? (ADR 0023 §6)
     pub(crate) fn printable(&self, class: &ClassRef) -> bool {
         if class.as_str() == OBJECT {
@@ -232,6 +336,47 @@ impl<'a> TypeHierarchy<'a> {
         self.ctx
             .class_flags(class)
             .is_some_and(|flags| flags.contains(AccessFlags::INTERFACE))
+    }
+}
+
+/// A declaring method whose own generic signature mentions type variables
+/// cannot be safely matched against erased ancestor methods: javac checks
+/// the source signature, not the erased descriptor. Missing or unparsable
+/// signatures are also treated as unsafe (conservative, never prints).
+fn method_signature_has_vars(method: &MethodInfo) -> bool {
+    let Some(raw) = &method.signature else {
+        return false;
+    };
+    let Ok(sig) = crate::model::signature::parse_method(raw.as_str()) else {
+        return true;
+    };
+    !sig.type_params.is_empty()
+        || sig.params.iter().any(type_sig_has_vars)
+        || type_sig_has_vars(&sig.ret)
+        || sig.throws.iter().any(type_sig_has_vars)
+}
+
+fn type_sig_has_vars(ty: &crate::model::signature::TypeSig) -> bool {
+    use crate::model::signature::TypeSig;
+    match ty {
+        TypeSig::Var(_) => true,
+        TypeSig::Array(elem) => type_sig_has_vars(elem),
+        TypeSig::Class(class) => {
+            class
+                .segments
+                .iter()
+                .any(|segment| segment.args.iter().any(type_arg_has_vars))
+                || class.args.iter().any(type_arg_has_vars)
+        }
+        TypeSig::Primitive(_) => false,
+    }
+}
+
+fn type_arg_has_vars(arg: &crate::model::signature::TypeArg) -> bool {
+    use crate::model::signature::TypeArg;
+    match arg {
+        TypeArg::Any => false,
+        TypeArg::Exact(ty) | TypeArg::Extends(ty) | TypeArg::Super(ty) => type_sig_has_vars(ty),
     }
 }
 
@@ -489,6 +634,269 @@ mod tests {
             "a missing grandparent is unknown, not No"
         );
         assert!(!hierarchy.printable(&class("demo/Base")));
+    }
+
+    fn method(name: &str, desc: &str, flags: AccessFlags) -> MethodInfo {
+        MethodInfo {
+            flags,
+            name: std::sync::Arc::from(name),
+            desc: crate::model::MethodDescriptor::parse(desc).expect("descriptor"),
+            signature: None,
+            exceptions: Vec::new(),
+            code: None,
+        }
+    }
+
+    #[test]
+    fn override_query_is_three_valued_and_conservative() {
+        let mut ctx = MapCtx::new("demo/Child");
+        ctx.see_super("demo/Child", Some("demo/Base"));
+        ctx.see_super("demo/Base", Some(OBJECT));
+        ctx.see_flags("demo/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Base", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_method("demo/Base", "value", "()I", AccessFlags::PUBLIC);
+        ctx.see_method(
+            "demo/Base",
+            "covariant",
+            "()Ljava/lang/Object;",
+            AccessFlags::PUBLIC,
+        );
+        ctx.see_method(
+            "demo/Base",
+            "overload",
+            "(Ljava/lang/String;)I",
+            AccessFlags::PUBLIC,
+        );
+        ctx.see_method(
+            "demo/Base",
+            "finalMethod",
+            "()V",
+            AccessFlags::PUBLIC | AccessFlags::FINAL,
+        );
+        ctx.see_method(
+            "demo/Base",
+            "staticMethod",
+            "()V",
+            AccessFlags::PUBLIC | AccessFlags::STATIC,
+        );
+        ctx.see_method(
+            "demo/Base",
+            "privateMethod",
+            "()V",
+            AccessFlags::PUBLIC | AccessFlags::PRIVATE,
+        );
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&ctx, &report, &cache);
+        let child = class("demo/Child");
+
+        assert_eq!(
+            overrides_hierarchy.overrides(&child, &method("value", "()I", AccessFlags::empty())),
+            Verdict::Yes
+        );
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &child,
+                &method("covariant", "()Ljava/lang/String;", AccessFlags::empty())
+            ),
+            Verdict::Yes,
+            "covariant return matches through Verdict::Yes"
+        );
+        assert_eq!(
+            overrides_hierarchy
+                .overrides(&child, &method("overload", "(I)I", AccessFlags::empty())),
+            Verdict::No,
+            "parameters must match descriptor by descriptor"
+        );
+        for excluded in ["finalMethod", "staticMethod", "privateMethod"] {
+            assert_eq!(
+                overrides_hierarchy
+                    .overrides(&child, &method(excluded, "()V", AccessFlags::empty())),
+                Verdict::No,
+                "{excluded} cannot be overridden"
+            );
+        }
+        assert_eq!(
+            overrides_hierarchy
+                .overrides(&child, &method("staticMethod", "()V", AccessFlags::STATIC)),
+            Verdict::No
+        );
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &child,
+                &method("privateMethod", "()V", AccessFlags::PRIVATE)
+            ),
+            Verdict::No
+        );
+        assert_eq!(
+            overrides_hierarchy.overrides(&child, &method("<init>", "()V", AccessFlags::empty())),
+            Verdict::No
+        );
+        assert_eq!(
+            overrides_hierarchy.overrides(&child, &method("missing", "()V", AccessFlags::empty())),
+            Verdict::No
+        );
+
+        // Interface declaration classes never get the annotation.
+        ctx.see_flags("demo/Iface", AccessFlags::PUBLIC | AccessFlags::INTERFACE);
+        ctx.see_super("demo/Iface", Some(OBJECT));
+        ctx.see_interfaces("demo/Iface", &["demo/SuperIface"]);
+        ctx.see_flags(
+            "demo/SuperIface",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE,
+        );
+        ctx.see_super("demo/SuperIface", Some(OBJECT));
+        ctx.see_method(
+            "demo/SuperIface",
+            "tag",
+            "()Ljava/lang/String;",
+            AccessFlags::PUBLIC,
+        );
+        let overrides_hierarchy = hierarchy(&ctx, &report, &cache);
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Iface"),
+                &method("tag", "()Ljava/lang/String;", AccessFlags::empty())
+            ),
+            Verdict::No
+        );
+
+        // A missing ancestor branch degrades the whole query to Unknown.
+        let mut broken = MapCtx::new("demo/Child");
+        broken.see_super("demo/Child", Some("demo/Missing"));
+        broken.see_flags("demo/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&broken, &report, &cache);
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Child"),
+                &method("value", "()I", AccessFlags::empty())
+            ),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn override_query_skips_generic_declarers_annotations_and_out_of_scope_ancestors() {
+        let mut ctx = MapCtx::new("demo/Child");
+        ctx.see_super("demo/Child", Some("demo/Base"));
+        ctx.see_super("demo/Base", Some(OBJECT));
+        ctx.see_flags("demo/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Base", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_method(
+            "demo/Base",
+            "get",
+            "()Ljava/lang/Object;",
+            AccessFlags::PUBLIC,
+        );
+        ctx.see_flags(
+            "demo/Ann",
+            AccessFlags::PUBLIC | AccessFlags::INTERFACE | AccessFlags::ANNOTATION,
+        );
+        ctx.see_interfaces("demo/Child", &["demo/Ann"]);
+        ctx.see_super("demo/Ann", Some(OBJECT));
+        ctx.see_method(
+            "demo/Ann",
+            "value",
+            "()Ljava/lang/String;",
+            AccessFlags::PUBLIC,
+        );
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&ctx, &report, &cache);
+
+        // The candidate's generic signature is fine: P32's covariant bridge
+        // declaring method itself has no type variables.
+        let bridge = method("get", "()Ljava/lang/String;", AccessFlags::empty());
+        assert_eq!(
+            overrides_hierarchy.overrides(&class("demo/Child"), &bridge),
+            Verdict::Yes
+        );
+
+        // A declaring method whose own signature mentions a type variable is
+        // not provable from erased descriptors.
+        let mut generic_declarer = method("get", "()Ljava/lang/Object;", AccessFlags::empty());
+        generic_declarer.signature = Some(crate::model::SignatureRef::new("()TT;"));
+        assert_eq!(
+            overrides_hierarchy.overrides(&class("demo/Child"), &generic_declarer),
+            Verdict::No
+        );
+
+        // Annotation types are skipped even when their element matches.
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Child"),
+                &method("value", "()Ljava/lang/String;", AccessFlags::empty())
+            ),
+            Verdict::No
+        );
+
+        // The batch scope refuses a sibling ancestor outside the output unit.
+        let scoped =
+            overrides_hierarchy.overrides_with(&class("demo/Child"), &bridge, &|ancestor| {
+                ancestor.as_str() == "demo/Iface"
+            });
+        assert_eq!(scoped, Verdict::No);
+    }
+
+    #[test]
+    fn override_query_honours_interface_methods_and_visibility() {
+        let mut ctx = MapCtx::new("demo/Impl");
+        ctx.see_super("demo/Impl", Some(OBJECT));
+        ctx.see_interfaces("demo/Impl", &["demo/Iface"]);
+        ctx.see_super("demo/Iface", Some(OBJECT));
+        ctx.see_flags("demo/Impl", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_flags("demo/Iface", AccessFlags::PUBLIC | AccessFlags::INTERFACE);
+        ctx.see_method(
+            "demo/Iface",
+            "name",
+            "()Ljava/lang/String;",
+            AccessFlags::PUBLIC | AccessFlags::ABSTRACT,
+        );
+        ctx.see_super("demo/SamePkg", Some(OBJECT));
+        ctx.see_flags("demo/SamePkg", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        ctx.see_method("demo/SamePkg", "pkg", "()V", AccessFlags::empty());
+        ctx.see_super("demo/Child", Some("demo/SamePkg"));
+        ctx.see_flags("demo/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&ctx, &report, &cache);
+
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Impl"),
+                &method("name", "()Ljava/lang/String;", AccessFlags::empty())
+            ),
+            Verdict::Yes,
+            "a public interface method is an override target"
+        );
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("demo/Child"),
+                &method("pkg", "()V", AccessFlags::empty())
+            ),
+            Verdict::Yes,
+            "a package-private method in the same package is visible"
+        );
+
+        let mut other = MapCtx::new("other/Child");
+        other.see_super("other/Child", Some("demo/SamePkg"));
+        other.see_flags("other/Child", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        other.see_super("demo/SamePkg", Some(OBJECT));
+        other.see_flags("demo/SamePkg", AccessFlags::PUBLIC | AccessFlags::SUPER);
+        other.see_method("demo/SamePkg", "pkg", "()V", AccessFlags::empty());
+        let report = PoolReport::default();
+        let cache = AncestorCache::default();
+        let overrides_hierarchy = hierarchy(&other, &report, &cache);
+        assert_eq!(
+            overrides_hierarchy.overrides(
+                &class("other/Child"),
+                &method("pkg", "()V", AccessFlags::empty())
+            ),
+            Verdict::No,
+            "a package-private method of another package is not inherited"
+        );
     }
 
     #[test]

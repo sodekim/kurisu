@@ -1,6 +1,6 @@
 package demo;
 
-public class TypesCasts<T extends java.lang.Number> {
+public class TypesCasts<T extends Number> {
     T value = null;
 
     TypesCasts() {
@@ -45,7 +45,7 @@ public class TypesCasts<T extends java.lang.Number> {
         return n;
     }
 
-    static java.util.List<java.lang.String> emptyList() {
+    static java.util.List<String> emptyList() {
         return java.util.Collections.emptyList();
     }
 

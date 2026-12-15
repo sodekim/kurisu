@@ -1,0 +1,8 @@
+body store (byte[]) -> void access=static
+  seq
+    assign array
+      newarray byte[][]  ty=byte[][]  bci=1
+        const 1  ty=int  bci=0
+      const 0  ty=int  bci=4
+      local x0.0  ty=byte[]  bci=5
+    return

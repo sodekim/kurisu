@@ -1,5 +1,6 @@
 //! The single-method pipeline and class-level assembly.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -17,6 +18,7 @@ use crate::ir::body::Body;
 use crate::ir::cfg::Cfg;
 use crate::ir::region::RegionArena;
 use crate::ir::table::{TypeTable, VarTable};
+use crate::ir::unit::MethodId;
 use crate::ir::value::ValueArena;
 use crate::lambda;
 use crate::lift;
@@ -462,14 +464,59 @@ pub(crate) fn decompile_methods(
         }
     }
 
+    // Class-level `assert` restoration (ADR 0030 §3): after every method's
+    // pass chain and before `prepare` / the `--dump=body` projection. It is
+    // atomic per class and never a `PassId`; `--dump-after` snapshots stay on
+    // the desugared guard.
+    crate::assert_sugar::restore(class, &mut bodies);
+    // Class-level `@Override` decision (ADR 0030 §5): a read-only ancestor
+    // member existence query. The result travels to `prepare` as
+    // `MethodId -> bool`; the same walker node ceiling (through
+    // `TypeHierarchy`'s ancestor cache) bounds it, with no new budget field.
+    let mut overrides: BTreeMap<MethodId, bool> = BTreeMap::new();
+    let mut override_cache: BTreeMap<(String, String), crate::hierarchy::Verdict> = BTreeMap::new();
+    for (index, method) in class.methods.iter().enumerate() {
+        let key = (method.name.to_string(), method.desc.to_string());
+        let unit_scope = |ancestor: &crate::model::ClassRef| {
+            if unit.is_real(ancestor) {
+                unit.same_output_unit(&class.this_class, ancestor)
+            } else {
+                true
+            }
+        };
+        let verdict = *override_cache
+            .entry(key)
+            .or_insert_with(|| hierarchy.overrides_with(&class.this_class, method, &unit_scope));
+        overrides.insert(
+            MethodId(index as u16),
+            verdict == crate::hierarchy::Verdict::Yes,
+        );
+    }
+    if dump_after.is_none() {
+        for (index, body) in bodies.iter().enumerate() {
+            if let Some(body) = body {
+                if let Some(ir) = irs.get_mut(index) {
+                    if ir.body.is_some() {
+                        ir.body = Some(body.clone());
+                    }
+                }
+            }
+        }
+    }
     if nest.restore_rejected {
+        // The instance level is annotation only (ADR 0034 §1): it names the
+        // field javac would have written, while the rejection itself is shape
+        // based.
+        let field = nest
+            .outer_field_level()
+            .map_or_else(|| "this$k".to_string(), |level| format!("this${level}"));
         collected.push((
             usize::MAX,
             DiagError::new(
                 Stage::Nest,
                 DiagCode::SugarDiverged,
                 format!(
-                    "{} keeps its this$k field: the external-instance conditions do not hold",
+                    "{} keeps its {field} field: the external-instance conditions do not hold",
                     class.this_class.source_name()
                 ),
             ),
@@ -487,6 +534,7 @@ pub(crate) fn decompile_methods(
         bodies,
         stubs,
         stats,
+        overrides,
         dump,
         collected,
         passes: pass_report,
@@ -535,7 +583,7 @@ pub(crate) fn decompile_class(
     let outcome = decompile_methods(
         class, opts, &view, &hierarchy, &nest, false, &plan, &mut synth,
     )?;
-    let prepared = emit::prepare(class, &nest, &synth, &outcome.bodies)?;
+    let prepared = emit::prepare(class, &nest, &synth, &outcome.bodies, &outcome.overrides)?;
     let mut unit = prepared.unit;
     emit::apply_stubs(&mut unit, class, &outcome.stubs);
     inits::fold(&mut unit)?;
@@ -543,6 +591,7 @@ pub(crate) fn decompile_class(
         bodies: _,
         mut stubs,
         stats,
+        overrides: _,
         dump,
         mut collected,
         passes,
@@ -592,6 +641,8 @@ pub(crate) struct MethodOutcome {
     pub(crate) bodies: Vec<Option<Body>>,
     pub(crate) stubs: Vec<Option<DiagCode>>,
     pub(crate) stats: Vec<Option<StructureStats>>,
+    /// Classfile method index -> whether `prepare` should print `@Override`.
+    pub(crate) overrides: BTreeMap<MethodId, bool>,
     /// The requested dump of this class, when `Options.dump` is set (spec §3.3).
     pub(crate) dump: Option<Artifact>,
     pub(crate) collected: Vec<(usize, DiagError)>,

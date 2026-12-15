@@ -1,0 +1,11 @@
+body <init> (int) -> void access=-
+  seq
+    ctor-call super
+    assert
+      cond
+        binop ge  ty=boolean  bci=11
+          local x1.0  ty=int  bci=10
+          const 0  ty=int  bci=11
+      detail
+        local x1.0  ty=int  bci=18
+    return

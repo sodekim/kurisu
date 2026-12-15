@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+pub mod javac_gate;
 pub mod units;
 
 use std::env;

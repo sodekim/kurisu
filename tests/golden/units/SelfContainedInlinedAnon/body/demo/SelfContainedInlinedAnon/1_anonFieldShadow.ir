@@ -1,0 +1,10 @@
+body anonFieldShadow (int) -> int access=-
+  seq
+    decl x2.0 : demo.SelfContainedInlinedAnon.Sink
+      invoke special demo.SelfContainedInlinedAnon.1.<init>(demo.SelfContainedInlinedAnon, int) -> void  ty=demo.SelfContainedInlinedAnon.1  bci=6
+        new demo.SelfContainedInlinedAnon.1  ty=demo.SelfContainedInlinedAnon.1  bci=0
+        local x0.0  ty=demo.SelfContainedInlinedAnon  bci=4
+        local x1.0  ty=int  bci=5
+    return
+      invoke interface demo.SelfContainedInlinedAnon.Sink.size() -> int  ty=int  bci=11
+        local x2.0  ty=demo.SelfContainedInlinedAnon.Sink  bci=10

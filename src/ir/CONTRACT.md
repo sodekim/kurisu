@@ -21,6 +21,7 @@ convert ────► ir + diag
 hierarchy ──► classpool + model   # TypeHierarchy 门面：消费 walker，被 types 调用
 types ──────► ir + hierarchy + model + diag   # 只经门面，不直接依赖 classpool
 passes ─────► ir + analysis + types + model + diag
+assert_sugar ► ir + model   # 类级步骤（全 pass 后、prepare 前），不进 PassId
 enum_body ──► ir + model + diag   # 单元级 pass，不进 PassId
 local_class ► ir + model + diag   # 单元级 pass，不进 PassId
 inits ──────► ir + model + diag
@@ -36,7 +37,7 @@ main ───────► 全部
 - `model`：描述符、签名、常量、成员/属性视图、`Ctx` trait、`ClassRef`/`TypeRef`/`MethodDescriptor` 等词汇。拥有字符串（`Arc<str>`），不借用输入字节。
 - `ir`：本文件定义的全部 IR 数据、`TypeTable`、`VarTable`。不依赖 `cafebabe`/`classfile`。
 - `lift`：`CodeView` → `Cfg` + `ValueArena` + `TypeTable`；栈模拟、局部变量 SSA、Phi 插入。构造器另先提取 `CtorHead`（§3.2/§3.5）。
-- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；把被省略的外部实例参数的使用点改写成 `OuterThis`（`this(...)` 的首个实参丢弃），并在 `super`/`this`/`new` 调用点丢掉访问器构造器的标记参数；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md) 与 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md) §7）。
+- `nest`：读 `model::nest_plan(&ClassFile)`（纯派生，和 `emit::prepare` 共用同一份 `NestPlan`），把外部实例字段读取改写成 `ValueOp::OuterThis`，丢弃 `<init>` 里的外部实例赋值；把被省略的外部实例参数的使用点改写成 `OuterThis`（`this(...)` 的首个实参丢弃），并在 `super`/`this`/`new` 调用点丢掉访问器构造器的隐藏参数掩码（尾部的标记形参 + `null` 实参 + 同 top-level）；外部实例字段按 `desc == 直接宿主 + final + synthetic` 识别，`this$k` 的名字只作注记，`OuterThis.level` 是宿主链索引（ADR 0034 §1–§3）；不读兄弟 classfile（见 [`docs/adr/0011-nested-class-synthetic-members.md`](../../docs/adr/0011-nested-class-synthetic-members.md) 与 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md) §7）。
 - `analysis`：支配/后支配、自然循环/SCC、def-use、有界复制的 IR-A 图变换 `split`（`Cfg` + `ValueArena` → 新图，由 `structure` 驱动调用，§3.6）；纯函数，无全局状态。
 - `structure`：`Cfg` → `RegionArena`；只做图论，不碰表达式。
 - `lambda`：识别 lambda 调用点、递归反编译 impl 方法，把 `InvokeKind::Dynamic` 改写成 `ValueOp::Lambda` / `ValueOp::MethodRef`；递归经 `MethodDecompiler` 回调注入，不反向依赖单方法驱动（见 [`docs/adr/0008-lambda-invokedynamic.md`](../../docs/adr/0008-lambda-invokedynamic.md)）。
@@ -44,6 +45,7 @@ main ───────► 全部
 - `hierarchy`：`TypeHierarchy` 门面（`is_subtype`/`common_supertype`/`printable`）；消费 `classpool::walk::HierarchyWalker` 与 `model` 的类元数据，按输出单元缓存祖先集合，被 `types` 调用；不反向依赖 `types`/`passes`/`emit`。
 - `types`：描述符/Signature → `TypeRef`、上下界求解、cast 插入；读写 `TypeTable`；继承判定只经 `hierarchy` 门面，不直接摸池。
 - `passes`：IR-B → IR-B；固定顺序，每个 pass 一个文件，按方法跑。
+- `assert_sugar`：类级 `assert` 还原步骤（ADR 0030 §3），在 `decompile_methods` 内、全部方法的 pass 链之后、`prepare` 与 `--dump=body` 投影之前跑一次；不属于 `PassId`，不进 `--dump-after`。
 - `enum_body`：单元级 pass（`prepare` 之后、`local_class` 之前），把枚举常量体提升进宿主的 `enum_constants`；不进 `PassId`，不进 `--dump-after`。
 - `local_class`：单元级 pass（`enum_body` 之后、`inits` 之前），把局部/匿名类内联或回退成独立类；不进 `PassId`，不进 `--dump-after`。
 - `inits`：class-level IR-B 折叠，`emit::prepare` 之后、`emit::emit` 之前跑一次：恢复实例字段初值、规范构造器头、修 final 覆盖、处理 enum header（见 [`docs/adr/0012-constructor-initialization.md`](../../docs/adr/0012-constructor-initialization.md)）。
@@ -63,9 +65,10 @@ bytes
                       └─ lambda::lower ──► Cfg（原地改写 indy 调用点）
                            └─ convert::convert ──► Body
                                 └─ passes::pipeline ──► Body（原地）
-                                     └─ emit::prepare ──► Unit
-                                          └─ inits::fold ──► Unit（原地）
-                                               └─ emit::emit ──► String
+                                     └─ assert_sugar::restore ──► 类级 assert 判定与改写
+                                          └─ emit::prepare ──► Unit
+                                               └─ inits::fold ──► Unit（原地）
+                                                    └─ emit::emit ──► String
 ```
 
 - `model::ClassFile` 与 IR 全 `'static`；不携带输入字节或 `cafebabe` 生命周期。
@@ -76,6 +79,7 @@ bytes
 - `convert` 读 `Cfg` 只取每块的 `start_pc`（`Switch` case 顺序）与 `Value.def_block`（值归哪个块），不读 `Block.instrs`，也不依赖 `CodeView`。
 - `lambda::lower` 递归反编译 impl 方法时，经 `MethodDecompiler` 回调重跑整条 `lift → nest → structure → lambda → convert → passes`，拿到的 `Body` 是成品；深度由 `Budget::max_lambda_depth` 兜底。
 - `passes` 不重建 `Body`，原地重写；每个 pass 返回 `PassStats`。
+- `assert_sugar::restore` 在全部方法的 pass 链之后、`prepare` 与 `--dump=body` 投影之前做**整类判定**（字段身份 + `<clinit>` store 形态 + 每个读点都是可识别 guard + 条件可重构 + detail 是 `AssertionError` 的八个重载之一）；成立才把 guard 换成 `Stmt::Assert` 并删 `<clinit>` 的 `putstatic`，不成立整类保持脱糖、不记诊断。它只改 `Body`，不是 `PassId`；`--dump-after` 快照仍是脱糖 guard。
 - `inits` 是 class-level、每 `Unit` 一次；构造器体被拒时，驱动先用 `convert::ctor_stub` 把 `CtorHead` 降成 `CtorCall + throw` 占位体。head 不可得的构造器在 `prepare`/`inits` 走类级失败（ADR 0012 §6）。
 
 ## 3. IR-A
@@ -159,7 +163,7 @@ pub enum ValueOp {
     LocalGet(LocalId),
     LocalPut(LocalId),              // 局部写：args = [value]；v0.1 的语句落位节点
     Caught,                         // 处理器入口栈上的异常对象；只被 astore 的 LocalPut 消费
-    OuterThis { level: u32 },       // 外部实例：0 = 顶层类，1 = 其成员类，…
+    OuterThis { level: u32 },       // 外部实例：level 是宿主链索引，0 = 顶层类（不是 this$k 的 k）
     FieldGet { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     FieldPut { owner: ClassRef, name: Arc<str>, desc: TypeRef, is_static: bool },
     ArrayLoad,
@@ -293,8 +297,9 @@ impl EffectMask {
 - `FieldPut.desc` 来自常量池的字段引用，是结构事实；`ArrayStore` 不存元素类型，元素目标类型由 `args[0].ty` 求（ADR 0002 §13 的 cast 目标表），节点上再存一份就是第二个事实源。
 - `MonitorEnter`/`MonitorExit` 的 `ty` 解析为 void；`convert` 只做直译产出 `Stmt::MonitorEnter`/`MonitorExit`，`Stmt::Synchronized` 仍由 IR-B pass 合成（§5.4 不变量 8），配对、优先级与回退归 [#9](https://github.com/sodekim/kurisu/issues/9)。锁操作数有 1 次 enter + 1..n 次 exit（`uses >= 2`），按 ADR 0002 §3 必然物化成临时变量，所以配对的锁身份是 `ExprKind::Local(LocalId)` 相等。
 - `InstanceOf` 收 `TypeRef`（`instanceof` 的操作数可以是数组类型），`args` 仍为 `[value]`，effects 不变。
-- `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链层级（`this$k` 的 `k`，`0` 是顶层类）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
+- `OuterThis { level }` 只由 `nest` 产出，是 `PURE` 值；`level` 是宿主链**索引**（0 = 最外层类，`n` = 链上第 `n` 层），**不是** `this$k` 的 `k`：后者是直接宿主的**实例层**（`static` 层级不推进），只作注释与诊断（ADR 0034 §1）。`this` 仍是 `LocalGet(slot 0)`，`OuterThis` 从不表示 `this`。
 - `ClassRef` 承载任意内部二进制名，**含数组描述符**（`[I`、`[Ljava/lang/String;`）：`int[] a; a.clone()` 编出 `invokevirtual [I.clone`，`Invoke.owner` 就是数组类名。`Ctx` 对数组名一律返回 `None` 元数据；`emit` 的 `NameTable` 与 import 收集只收可打印类型引用，数组 `ClassRef` 不进。
+- **数组描述符只作身份，`TypeRef::Class` 不含描述符**（[ADR 0031](../../docs/adr/0031-array-type-shape.md) 决策一）：数组是 `TypeRef::Array(Box<TypeRef>, u8)` 的一等形态。描述符在 `classfile` 边界解码一次（`model::descriptor::class_name_to_type`），`FrameType::Object` 携带的是解码后的 `TypeRef`；`ClassRef` → 类型的每一处转换都必须走这条单一路径，不得把 `ClassRef` 直接包成 `TypeRef::Class`（含 `Invoke.owner` 当接收者类型用的场合）。解码失败降 `TypeRef::Unknown`，不 `unwrap`、不新增码。
 
 `ValueOp::Cmp { kind }` 是 `lcmp`/`fcmpl`/`fcmpg`/`dcmpl`/`dcmpg` 的符号结果：`args = [lhs, rhs]`、`ty` 解析为 `int`、`PURE`。它**只**服务于紧随其后的 `if<cond>`：`lift` 在 `condition_value` 里把 `cmp` + `if<cond>` 折回一个源码比较（`BinOp`，必要时包一层 `UnOp(Not)`），谓词按 `CmpKind` 的 NaN 语义选（`cmpg` 的 NaN 是 `1`、`cmpl` 是 `-1`）。折完之后 `Cmp` 节点 `uses == 0`，按 §3.4 不变量 7 作为死 `PURE` 值丢弃；**任何仍有 use 的 `Cmp` 都是方法级 `UnsupportedBytecode`（"comparison result escapes a branch"）**，绝不进 IR-B——源码里没有 `-1/0/1` 这个表达式的对应物。
 
@@ -559,6 +564,9 @@ pub enum Stmt {
     Continue(Option<LabelId>),
     Return(Option<Expr>),
     Throw(Expr),
+    /// `assert cond;` / `assert cond : detail;`，只由 `assert_sugar` 的
+    /// 类级步骤写入；`detail` 是 AssertionError 构造函数的实参。
+    Assert { cond: Expr, detail: Option<Expr> },
     Synchronized { lock: Expr, body: Box<Stmt> },
     Empty,
 }
@@ -571,10 +579,11 @@ pub struct SwitchCase {
 }
 
 // v0.2：`convert` 只产出 `Int`；`enum_switch` 把整组换成 `EnumConst`
-// （ADR 0022 §11）。
+// （ADR 0022 §11）；`string_switch` 把整组换成 `Str`（ADR 0030 §2）。
 pub enum SwitchKey {
     Int(i32),
     EnumConst(Arc<str>),         // 常量简单名；`case RED:` 不允许限定名
+    Str(Arc<str>),               // 字符串值；`source_text()` 引号转义为 `case "…":`
 }
 
 pub struct Catch {
@@ -603,6 +612,8 @@ pub enum LValue {
 ```
 
 `CtorCall` 是构造器首条的 `super(...)`/`this(...)`；`CtorTarget` 复用 §3.2 的定义。
+
+`Stmt::Assert { cond, detail }` 是 `assert cond;` / `assert cond : detail;` 的节点，只由 `assert_sugar::restore` 在类级步骤写入（全 pass 链之后、`prepare` 与 `--dump=body` 投影之前），不是 `PassId`、不进 `--dump-after`。判定是整类原子：字段身份（本类声明 `static final synthetic boolean $assertionsDisabled`）、`<clinit>` 的 store 形态可证（`!Class.desiredAssertionStatus()`）、该类每个读点都落在 guard 里、guard 失败分支恰为一条 `Throw(new AssertionError(...))`、条件可整体重构、detail 是八个重载之一；任一不成立整类保持脱糖且零诊断。成立时同时删 `<clinit>` 里对应的 `putstatic`；`$assertionsDisabled` 字段本身不单独删，由 `emit::prepare` 规则 A（无引用点）自然丢弃。dump 词法：行 `assert`，随后 `cond` 前缀子节点，带 detail 时再一个 `detail` 前缀子节点。
 
 ### 5.2 Expr
 
@@ -666,6 +677,8 @@ pub enum ExprKind {
 
 `Unit` 是 IR-B 的类级根（`package` + `ClassDecl` 树 + `static_init` + 嵌套类），形状与组装规则见 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2–§3；`Body` 仍是方法体。`emit` 只吃 `Unit` + `Ctx`。`ClassDecl` 的 `FieldDecl.init: Option<FieldInit>` 承载声明初值（static 来自 `ConstantValue`，实例来自 `inits` 恢复），`FieldInit { expr, types }` 自带 `TypeTable`，避免类级表达式带悬空的 `TypeVarId`；规则见 ADR 0012 §3–§5。
 
+`ClassDecl.static_init: Option<Body>` 仍是 `<clinit>` 的整体：**不做静态上提**（不把赋值搬回字段声明），也**不引入** `StaticInitPlan` 节点。`prepare` 在打印不出来时把它整块置 `None`，`inits` 只把接口的顶层直存折回声明，`emit` 在渲染失败时把它当没有处理。块被丢弃后，没有初值的 `static final` 由 `prepare`/`inits`/`render` 补 JVM 默认值（`model::zero_value` 是唯一映射），写检测是 `<clinit>` 的 `putstatic` 地址扫描（ADR 0029 §1–§5）。
+
 ### 5.3 BlockResult
 
 ```rust
@@ -685,7 +698,7 @@ pub struct BlockResult {
 3. `Stmt::Expr` 只放合法 Java 语句表达式：方法调用、`new`（类实例创建）、自增/自减。裸字段读、裸 cast、`Outer.this` 必须先物化为临时变量；**数组创建不是语句表达式**，`NewArray` 落到语句位时一律物化成 `VarDecl`（§3.5）。
 4. 每个 `LocalId` 在 `VarTable` 中恰好一条；`names` pass 之后每个 `LocalId` 都有 `name`，且在方法作用域内唯一（含 `this`、参数与合成变量，见 [`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 5. `Stmt::Assign` 的 `target` 与 `value` 类型兼容，由 types pass 保证；`op: Some` 表示复合赋值。
-6. `Stmt::Switch` 的 keys 唯一；int 组内升序（`convert` 排好序），enum 组按原 key 顺序；一个 switch 只用一种 key（`Int` 或 `EnumConst`，混用非法）；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
+6. `Stmt::Switch` 的 keys 唯一；int 组内升序（`convert` 排好序），`EnumConst` 组按原 key 顺序，`Str` 组保源码顺序（`equals` 链在字节码里的出现顺序，不按字典序重排）；一个 switch 只用一种 key（`Int`、`EnumConst` 或 `Str`，混用非法）；case 顺序按源码/字节码顺序；`falls_through == false` 时 emit 补 `break`（body 以 `return`/`throw` 等不能正常结束时 emit 不补，见 JLS 14.21）。`default` 体只有一种表达：默认体是最后一组且没有 case key 时用 `Stmt::Switch.default`，否则该组 `SwitchCase.is_default = true`（`default:` 标签与它的 keys 同组输出，`default: case 5:` 非法形态不出现两次 body）；同一 `Stmt::Switch` 里不得同时出现 `default` 与 `is_default`。
 7. `Stmt::Try` 的 catches 按异常表顺序；`resources` 按源码顺序；`finally_` 只在折叠成功后存在。
 8. `Stmt::Synchronized` 只能由 pass 从 `MonitorEnter`/`MonitorExit` + catch-all 合成；enter/exit 与 catch 体必须用同一个 `LocalId`；emit 输出 `synchronized`，不输出裸 monitor。
 9. `Stmt::Try.resources` 非空时，每个 `Resource.local` 只在 try body 内可见、不产 `VarDecl`，且 `resources` 为空等价于普通 `try`。
@@ -695,6 +708,10 @@ pub struct BlockResult {
 13. `ExprKind::MethodRef` 的 `receiver` 仅在 `Bound`/`Super` 时存在，且必须是可命名的接收者表达式。
 14. 构造器 `Body` 恰有一条 `CtorCall` 且为 `root` 的第一条语句；`Super` 只在 `ClassDecl.super_` 存在时出现，`This` 指向本类。`super_ == None`（`java/lang/Object`）与简单 enum 的 `super(Enum)`（由 `inits` 删除）允许没有 `CtorCall`；非构造器 body 不得出现；pass 不得移动、复制或删除它。
 15. `FieldDecl.init` 的 `FieldInit.types` 只服务该表达式；static 初值只来自 `ConstantValue`/零值补全，实例初值由 `inits` 恢复，表达式不得引用 slot 0 之外的 `LocalId`，可含 `OuterThis`。实例初值按 classfile 字段顺序执行，顺序必须与原始前导赋值序一致。
+16. `Stmt::For.init` 只有两种合法形态，互斥：① 全是 `VarDecl`，且两两 `resolved` 的 `TypeRef` 相等（JLS 8 §14.4 的「一个类型 + 一个 declarator 列表」；`TypeVarId` 相等不代表文本相等）；② 完全不含 `VarDecl`（`StatementExpressionList`）。混排或两种类型非法。
+17. `Stmt::For.init` 允许为空（`for (; cond; update)`）；`loop_form` 实际不产生空 `init`。`Stmt::For.update` 不含 `VarDecl`（JLS 8 §14.14.1 的 `ForUpdate` 是 `StatementExpressionList`）。
+18. `ClassDecl.static_init` 可整块丢弃；丢弃后 `static final` 且 `init.is_none()` 的字段必须补上 JVM 默认值（非 `final` 静态字段保持无初值）。接口在 `inits` 之后 `static_init` 恒为 `None`。不新增计划节点：块的「有/无」加一份局部写入集已经表达全部状态（ADR 0029 §5）。
+19. `Stmt::For` 的唯一生产者是 `loop_form`：它只把 `While` 之前的**最长同质后缀**放进 `init`，前缀原地保序留在 `for` 之前；**循环之后对该变量的写也算引用**（`used_after` 数读与写），拿不准就保持 `while`；运行在它之后的 pass 必须保持 16/17 两条。
 
 ### 5.5 IR-B v0.2 局部/匿名类增量
 
@@ -733,10 +750,14 @@ pub enum ExprKind { /* v0.1 */,
 ```
 
 - 局部类内联为宿主 body 的 `Stmt::LocalClass`（最低公共 block、首个引用前）；匿名类内联为 `ExprKind::NewAnon`，`class.initializer` 承载 `super(...)` 后的残余语句。
-- `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。
+- `Capture` 只在被内联的局部/匿名类 body 中出现，按所属 `ClassDecl.captures` 的下标解析；捕获源保留在外层 body 的 `TypeTable`/`VarTable` 里（`CaptureBinding` 自带两者），因此嵌套类 body 仍自包含。`local_class` 的**捕获遮蔽**（ADR 0015 §5 #95）是 `names` 之后唯一允许写 `VarTable.name` 的地方：折叠前按名字查被内联 decl 子树的全部 `VarTable.name` + 自身字段名，变量冲突改名（后缀 ADR 0006 §4）、字段冲突走档 1 快照（局部类保留合成成员、匿名类插 `cap$<slot>` 局部），不改名时记 `CaptureDiverged`，不新增码、不升档 5。
 - `standalone == true` 时该 `ClassDecl` 是独立输出单元根：保留合成捕获字段/构造参数、`this$k` 读原样保留（渲染为 `this.this$k`），`NameTable` 把整名当顶层简单名。
 - `local_class` 之后仍走 `inits`/`emit`；`NewAnon`/`LocalClass`/`Capture` 不进入方法级 pass，任何 pass 不得在 `local_class` 之前构造它们。
 - `MethodDecl` 的 v0.2 增量只有 `accessor_marker: bool`：`true` 表示这是保留下来的合成访问器构造器，末位 marker 参数打印成 `Object`、调用点传 `null`（ADR 0015 §7）。它与 `enum_header` 互斥，`prepare` 只在 `MethodDecision::Helper` 且方法是 `<init>` 时置位（§5.6）。
+- `MethodDecl` 的 v0.3 增量是 `override_annotation: bool` 与 `param_slots: Option<Vec<u16>>`：
+  - `override_annotation: bool`：只决定打印不打印一行 `@Override`，不参与任何表达式、类型或调用目标决策；判定来自 `decompile_methods` 的类级只读存在性查询（`MethodId → bool` 随 `MethodOutcome` 交给 `prepare`），它是打印的唯一开关。
+  - `param_slots: Option<Vec<u16>>`：只服务**局部类捕获折叠后的原始槽位映射**（`local_class::fold_captures` 改写构造器描述符后，记录「描述符形参 → 原槽位」）；`None` 表示按描述符顺序推。函数体引用仍用 `LocalId` 原始槽位，它不参与任何表达式、类型或调用目标决策。
+  形状、语义与打印位置以 [`src/emit/CONTRACT.md`](../emit/CONTRACT.md) §2/§5.2/§5.3 为准。
 
 **枚举常量体增量（ADR 0021 §7）**。`enum_body`（单元级 pass，不进 `PassId`/`--dump-after`）在 `local_class` 之前跑，把一个已被分类的 body 声明写进宿主的 `enum_constants`：
 
@@ -747,7 +768,7 @@ pub enum ExprKind { /* v0.1 */,
 
 ### 5.6 IR-B v0.2 合成成员增量
 
-`accessors` / `enum_switch`（`PassId::ALL` 第 2、3 个）只读两个单元级事实、不自己判定（ADR 0022 §3/§7）：
+`accessors` / `enum_switch`（`PassId::ALL` 第 3、4 个）只读两个单元级事实、不自己判定（ADR 0022 §3/§7）：
 
 ```rust
 // model::unit_plan：根选择产出，pass 与 prepare 只消费
@@ -760,6 +781,7 @@ pub struct SyntheticPlan { /* accessor 处置、$access$NNN 名、kept $SwitchMa
 
 - `accessors` 把同输出单元的 `access$NNN` 调用点改写成 `FieldGet`/`Invoke`/`Stmt::Assign`；跨单元或写结果被使用时把调用名改成 `$access$NNN` 并写回 `SyntheticPlan`；形状不命中或 owner 不可用 → 方法级 `AccessorUnresolved`。
 - `enum_switch` 把 `ArrayLoad{ FieldGet{H, $SwitchMap$*, [I]}, Invoke{V.ordinal} }` 选中的 switch 整组换成 `EnumConst`、selector 换成 `V`；不可还原且 map 是本次写出的真实声明 → 保留 int switch + 字段（`EnumSwitchKept`），否则方法级 `EnumSwitchUnresolved`。
+- `string_switch`（`PassId::ALL` 第 2 个，紧跟 `coalesce`、早于 `names`）只吃 IR-B：识别 `decl S = <selector>`、`decl M = -1`、别名链、第一层 `Local(S).hashCode()` switch 与第二层 switch；把第二层 selector 换回 `Local(S)`、`Int` key 换 `Str`、删 prelude 与第一层 switch；`default-only`、缺映射、非 Local selector 保持脱糖且零诊断。
 - 两个 pass 都是**可能拒绝方法**的 pass：`passes::pipeline` 返回 `Err(DiagError)` 时停止后续 pass，驱动用 `stub_method`/`ctor_stub` 落占位（§7.2）。重建占位体的方法不再跑后续 pass。
 - 外层 pass 不进入 `ExprKind::Lambda`/`MethodRef` 的嵌套 body；lambda 体是成品 IR-B，由驱动单独跑一遍 `PassId::ALL`。
 - `prepare` 的合成过滤只读 `SyntheticPlan`：`Helper` 的方法改名 `$access$NNN` 并按形状重建方法体，`AccessorCtor` 保留合成构造器（末位 marker 参数印成 `Object`），其余合成成员丢弃；保留 body 引用本类未声明成员 → 方法级 `Unrepresentable`。
@@ -778,6 +800,7 @@ pub(crate) trait Ctx {
     fn class_flags(&self, class: &ClassRef) -> Option<AccessFlags>;
     fn field(&self, owner: &ClassRef, name: &str, desc: &TypeRef) -> Option<FieldInfo>;
     fn method(&self, owner: &ClassRef, name: &str, desc: &MethodDescriptor) -> Option<MethodInfo>;
+    fn methods_named(&self, owner: &ClassRef, name: &str) -> Vec<MethodInfo>;
     fn ctor(&self, owner: &ClassRef, desc: &MethodDescriptor) -> Option<MethodInfo>;
     fn enclosing(&self, class: &ClassRef) -> Option<EnclosingInfo>;
     fn is_nested(&self, class: &ClassRef) -> bool;
@@ -809,6 +832,7 @@ pub(crate) enum BudgetKind { ExternalLoads, SiblingCodeFetches }
 - `class_ref` 负责 intern；相同 internal name 返回相等的 `ClassRef`。
 - `source_level` 固定 `52`；emit 不得输出 Java 9+ 语法。
 - `Ctx` 只查 `owner` 本身，**不自动沿父类找成员**；继承遍历只经 `classpool::HierarchyWalker`，预算与防环因此只有一处。M3 起 walker 的查询也走 `Ctx`；只有当前路径上的命中算环，diamond 的 revisit 只跳过（ADR 0016 §6.1）。
+- `methods_named` 是 v0.3 追加的**只读按名枚举**（ADR 0016 §5 修订，ADR 0023 §9.1）：返回 owned 快照、`code` 恒 `None`；只服务 `@Override` 的祖先方法存在性判定，不产生绑定，也不进入任何表达式/类型决策。它不给默认实现：`PoolView` 与两个测试 fake（`ClassFile`、`MapCtx`）都显式实现，缺能力不能静默返回空表。祖先不可用（`Absent`/`Failed`/`Unavailable`/截断）时返回空集，由查方按 `Unknown` 处理（不打 `@Override`）。
 - `MethodInfo.code` 只为 `this` 填充；池返回的 `MethodInfo` 恒 `code: None`。需要兄弟类方法体必须走 `method_code`，并用 `CodeLookup` 区分「类缺失 / 字节不可用 / 无 Code / 方法不存在 / 预算耗尽」；不得用裸 `Option` 表达。
 - 产品实现只有 `classpool::PoolView`（`this` + 池视图）；测试 fake 继续实现 `Ctx`（`#[cfg(test)]` 下 `ClassFile` 的 this-only 视图就是 fake）。
 - lambda 的 SAM 名与签名来自 bootstrap 参数（`invokedName`、`samMethodType`、`instantiatedMethodType`），不需要 `Ctx` 查询；原 `sam` 方法已删除。
@@ -884,7 +908,8 @@ pub struct DiagError {
 }
 
 pub enum Stage {
-    Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit,
+    Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Prepare,
+    Inits, Emit,
 }
 
 pub enum DiagCode {
@@ -911,6 +936,8 @@ pub enum DiagCode {
     Unrepresentable,
     CtorUnrepresentable,
     EmitFailed,
+    // v0.3 静态初始化（spec §7.5；ADR 0029 §3）
+    StaticInitDropped,
     // v0.2 输入单元与类池（spec §7.5）
     MisplacedClass,
     DuplicateClass,
@@ -1050,6 +1077,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 | `CoalesceFailed` | warn | 0 |
 | `TypeWidened` | warn | 0 |
 | `SugarDiverged` | warn | 0 |
+| `StaticInitDropped` | warn（degraded） | 0，计 degraded，不计类级失败 |
 | `NestUnresolved` | error | 4 |
 | `CtorUnrepresentable` | error | 5 |
 | `MisplacedClass` | warn | 0 |
@@ -1069,7 +1097,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 
 ### 7.3 v0.2 输入与池的落点
 
-- `Stage::Input` 承载单元级与条目级诊断（输入识别、枚举、跳过、`-cp` 校验）；`Stage::Pool` 承载池诊断。`Stage` 顺序为 `Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Inits, Emit`，与严重度/退出码无关，只影响 dump 与调试显示。
+- `Stage::Input` 承载单元级与条目级诊断（输入识别、枚举、跳过、`-cp` 校验）；`Stage::Pool` 承载池诊断。`Stage` 顺序为 `Input, Classfile, Model, Lift, Nest, Structure, Lambda, Convert, Types, Pool, Pass, Prepare, Inits, Emit`，与严重度/退出码无关，只影响 dump 与调试显示。`Prepare` 承载 `prepare` 的类级决策（v0.3 起：静态初始化丢弃）。
 - 池诊断按 `(code, name)` 去重排序后并入该输出单元的诊断；元数据探测本身不产生诊断（ADR 0016 §9）。
 - 预算字段的作用域是**输出单元**：`PoolCursor` 每个输出单元新建一次；`Unavailable` 只在该单元内负缓存，`Absent`/`Failed` 是 run 级负缓存且不淘汰。
 - 批次退出码（0/4/6/7、`7 > 6 > 4 > 0`）与 summary 行由批次层聚合，不改 `Output::exit_code()` 对单类的语义；M0 的过渡实现只做 0/4/5。
@@ -1132,7 +1160,7 @@ warn[CopyRejected] structure bar()V bci=31 block=b9: cloned target's value feeds
 
 浮点用自写的最短可往返十进制，不依赖 `Debug`，避免跨平台与 Rust 版本漂移。
 
-排序（所有 dump 共用）：blocks/values/regions/types 按 id；vars 按 `(slot, version)`；边按 `(from, kind, to)`；switch cases 按 key 升序；labels 按分配顺序。
+排序（所有 dump 共用）：blocks/values/regions/types 按 id；vars 按 `(slot, version)`；边按 `(from, kind, to)`；switch cases 按 key 顺序（int 组升序，`EnumConst`/`Str` 组按原 key/源码顺序）；labels 按分配顺序。
 
 ### 8.2 cfg
 
@@ -1223,8 +1251,8 @@ body sumTo (int) -> int access=static
 ```
 
 - IR-B 不携带 `RegionId`，所以 body dump **没有 `r#`**：只有 `x<slot>.<ver>`、`lbl<n>`、类型与 `bci`。
-- `case <keys>` 的 key 文案：int 组打十进制整数（与 v0.1 逐字节相同），enum 组打常量简单名（`RED`）；一个 switch 只用一种 key。
-- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`synchronized`（`lock`/`body`）；`empty`。
+- `case <keys>` 的 key 文案：int 组打十进制整数（与 v0.1 逐字节相同），`EnumConst` 组打常量简单名（`RED`），`Str` 组打带引号转义的字面量（与 `Constant::String` 同形）；一个 switch 只用一种 key。
+- `Stmt` 渲染：`seq`；`block label=lbl<m>`；`decl x<n>.<v> : <type>`（初始化表达式直接缩进）；`switch` 的 `case <keys>:` 与 `default:` 行按 case 组顺序，`is_default` 组先打印 `default:` 再打印它的 `case <keys>:`；`assign <target>`（复合赋值加 `op=<op>`，右值直接缩进），`<target>` 三种形态：`x<n>.<v>`（局部变量）、`field <static|virtual> <owner>.<name> : <type>`（非 static 时 target 表达式作为紧跟的子节点、在右值之前）、`array`（子节点按固定位置依次是 array、index、value，不加上下文前缀行）；`expr`；`ctor-call super`/`ctor-call this`（实参按顺序缩进）；`monitor-enter`/`monitor-exit`；`if`（`cond`/`then`/`else` 前缀）；`while`（`cond`/`body`）；`do-while`（`body`/`cond`）；`for`（`init`/`cond`/`step`/`body`）；`foreach x<n>.<v> : <type>`（`iterable`/`body` 前缀）；`switch`（`selector` 与 `case <keys>:`/`default:`）；`try`（`resource x<n>.<v> : <type>` 逐条、`body`/`catch <type> (x<n>):`/`finally:`，resource 行的确切文案归 #17）；`labeled lbl<m>`；`break [lbl<m>]`；`continue [lbl<m>]`；`return`/`return <expr>`；`throw <expr>`；`assert`（`cond` 前缀 + 可选 `detail` 前缀，源码词法 `assert c;` / `assert c : d;`）；`synchronized`（`lock`/`body`）；`empty`。
 - 表达式节点行 `<kind> [<attrs>]  ty=<type>  bci=<n>`；`invoke` 的 receiver 与实参都作为子节点按顺序缩进；`bci=` 只挂在表达式节点，合成节点写 `bci=0`，`Stmt` 行不带该字段。
 - `outer-this <level>  ty=<type>  bci=<n>` 是 `ExprKind::OuterThis` 的表达式节点行。
 - `lambda` 行写 `lambda params=[x0.0,x1.0]  ty=<type>  bci=<n>`；空形参写 `params=[]`。第 2 档（`anon` 为 `Some`）在 `params=[...]` 之后加 ` fallback=anonymous`，第 1 档不变。随后每个捕获值一条 `capture` 前缀行 + 捕获表达式子节点（捕获表达式属**外层** body），最后 `body` 前缀行下缩进成品 IR-B 的语句树。外层 pass 不进入该子树。
@@ -1239,14 +1267,17 @@ body sumTo (int) -> int access=static
 
 ### 8.7 pass 名
 
-- `passes` 模块持有唯一一张注册表 `PassId::ALL`（v0.2 为 14 个：`coalesce`、`accessors`、`enum_switch`、`try_resources`、`finally`、`synchronized`、`names`、`new_object`、`short_circuit`、`ternary`、`string_concat`、`loop_form`、`array_init`、`compound_assign`）；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
-- 变量相关的固定顺序：`coalesce` → `names` → 糖 passes。`names` 是唯一写 `VarTable.name` 的 pass，跑完每个 `LocalId` 必有名（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
+- `passes` 模块持有唯一一张注册表 `PassId::ALL`（v0.3 为 15 个：`coalesce`、`string_switch`、`accessors`、`enum_switch`、`try_resources`、`finally`、`synchronized`、`names`、`new_object`、`short_circuit`、`ternary`、`string_concat`、`loop_form`、`array_init`、`compound_assign`）；`--help`、`--dump-after` 校验与 `PassReport` 都读它，不另写第二份。
+- 变量相关的固定顺序：`coalesce` → `string_switch` → `accessors`/`enum_switch` → … → `names` → 其余糖 passes；`string_switch` 必须早于 `names`（要吃掉 `decl M = -1` 与别名链）且紧跟 `coalesce`。`names` 是唯一写 `VarTable.name` 的 pass，跑完每个 `LocalId` 必有名（[`docs/adr/0006-local-naming.md`](../../docs/adr/0006-local-naming.md)）。
 - pass 名与 Rust 标识符逐字相同（`snake_case`），不做 kebab 转换。
 - **半公开**：文档与 `--help` 列出当前集合，但不承诺稳定；改名不需要别名或兼容层，改名 PR 须写明哪个 pass 改了名，因为 golden 变更必须能追溯到 pass。
+- `--dump-after` 的合法值集合随 `PassId::ALL`；v0.3 在 `coalesce` 之后多一个 `string_switch`。
+- `assert` 还原是类级步骤，不是 pass：不进 `PassId::ALL`，`--dump-after` 的合法值集合不因它变化；它的可见面是 `--dump=body`。
 
 ### 8.8 golden
 
-- dump 的 switch 词法只按实测输出锁定：int 组打十进制（`case 7:`），enum 组打常量简单名（`case RED:`），逗号分隔、不限定；`source_text()` 是唯一来源。
+- dump 的 switch 词法只按实测输出锁定：int 组打十进制（`case 7:`），`EnumConst` 组打常量简单名（`case RED:`），`Str` 组打引号转义字面量（`case "…":`），逗号分隔、不限定；`source_text()` 是唯一来源。
+- dump 的 `Stmt::Assert` 词法：行 `assert`，随后 `cond` 前缀与可选 `detail` 前缀子节点；与 `--dump=body` 同形，`--dump-after` 仍打脱糖 guard。
 - 单元级 dump 只经库入口（`decompile_unit` + `Options.dump`），CLI 不暴露；逐类产物挂在 `CandidateReport.dump`（`Artifact::Dump`），批次照常写盘；`tests/golden/units/<Unit>/body/` 由它生成（ADR 0024 §4）。
 - T1 硬门只比两份产物，都逐字节：`--dump=body` 的 stdout → `tests/golden/<Class>/<index>_<method>.ir`（`<index>` 是 classfile 方法表索引，重载不冲突）；emit 的源码 → `tests/golden/<Class>/<Root>.java`（每个输出单元一份，`<Root>` 是输出根类简单名）。
 - `cfg` / `values` 只用于开发调试与单测里的局部断言（某几行存在、顺序正确），不做全量快照，不进 `tests/golden/`。

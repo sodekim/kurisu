@@ -3,8 +3,8 @@ package demo;
 /**
  * ADR 0021 §4: an anonymous class in a promoted enum's `static {}` is not a
  * constant body (its supertype is Runnable, not the enum). It continues through
- * the ADR 0015 ladder and, having no host method to inline into, is written as
- * a same-package top-level class.
+ * the ADR 0015 ladder; `<clinit>` is a statement slot (ADR 0035 §3), so it
+ * inlines into the static block.
  */
 public enum EnumBodyStaticAnon {
     A {

@@ -1,0 +1,17 @@
+body <clinit> () -> void access=static
+  seq
+    decl x1.0 : boolean
+    assign x1.0
+      unop not  ty=boolean  bci=2
+        invoke virtual java.lang.Class.desiredAssertionStatus() -> boolean  ty=boolean  bci=2
+          const demo.AssertStatement.class  ty=java.lang.Class  bci=0
+    assert
+      cond
+        binop eq  ty=boolean  bci=25
+          fieldget static demo.AssertStatement.state : int  ty=int  bci=22
+          const 0  ty=int  bci=25
+      detail
+        const "static"  ty=java.lang.String  bci=32
+    assign field static demo.AssertStatement.state : int
+      const 7  ty=int  bci=38
+    return

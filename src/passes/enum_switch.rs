@@ -355,8 +355,8 @@ fn restored_keys(
         for key in &case.keys {
             let number = match key {
                 SwitchKey::Int(number) => *number,
-                // A switch already carries enum keys: nothing to restore.
-                SwitchKey::EnumConst(_) => return None,
+                // A switch already carries enum or string keys: nothing to restore.
+                SwitchKey::EnumConst(_) | SwitchKey::Str(_) => return None,
             };
             if number == 0 {
                 return None;

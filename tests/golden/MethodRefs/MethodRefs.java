@@ -1,6 +1,6 @@
 package demo;
 
-public class MethodRefs extends java.util.ArrayList<java.lang.String> {
+public class MethodRefs extends java.util.ArrayList<String> {
     private final String tag;
 
     MethodRefs() {
@@ -34,7 +34,7 @@ public class MethodRefs extends java.util.ArrayList<java.lang.String> {
         return MethodRefs::twice;
     }
 
-    static java.util.function.Function<java.lang.String, java.lang.Integer> unboundRef() {
+    static java.util.function.Function<String, Integer> unboundRef() {
         return String::length;
     }
 
@@ -42,11 +42,11 @@ public class MethodRefs extends java.util.ArrayList<java.lang.String> {
         return this::tagLength;
     }
 
-    static java.util.function.Function<java.lang.String, demo.MethodRefs> ctorRef() {
+    static java.util.function.Function<String, MethodRefs> ctorRef() {
         return MethodRefs::new;
     }
 
-    java.util.function.Supplier<java.lang.Integer> superRef() {
+    java.util.function.Supplier<Integer> superRef() {
         return () -> super.size();
     }
 

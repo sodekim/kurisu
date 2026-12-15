@@ -1,0 +1,6 @@
+body use (demo.DollarNames.1Host) -> java.lang.String access=-
+  seq
+    return
+      invoke virtual demo.DollarNames.1Host.Inner.tag() -> java.lang.String  ty=java.lang.String  bci=4
+        invoke virtual demo.DollarNames.1Host.make() -> demo.DollarNames.1Host.Inner  ty=demo.DollarNames.1Host.Inner  bci=1
+          local x1.0  ty=demo.DollarNames.1Host  bci=0

@@ -15,11 +15,19 @@
 //! Recognition needs all four criteria — one resource local assigned once at
 //! the header, every `close` resolving to `close()V` on that resource, an
 //! `addSuppressed(Throwable)` segment whose primary is a dedicated local (A)
-//! or the inbound exception (B), and the whole shape accounted for. A shape
-//! that misses one criterion is left *entirely* desugared (never half: the
-//! desugared form references `primary`, and a partial fold would reference a
-//! variable that no longer exists). `PassStats.skipped` records the miss
-//! whenever a candidate was recognized but incomplete.
+//! or the inbound exception (B), and the whole shape accounted for. Before a
+//! layer folds, the read-point closure requires that its resource/primary
+//! locals have no reads outside the consumed segment anywhere in the method;
+//! a shape that misses one criterion is left *entirely* desugared (never
+//! half: the desugared form references `primary`, and a partial fold would
+//! reference a variable that no longer exists). `PassStats.skipped` records
+//! the miss whenever a candidate was recognized but incomplete.
+//!
+//! Adjacent resource layers (javac emits one try per resource) fold outer
+//! first, then merge `Try { resources: [r1], body: Try { resources: rs,
+//! catches: [], finally_: None } }` (through single-statement/empty sequence
+//! wrappers) into one `try (r1; rs...)` header at a fixpoint (ADR 0009 v0.3
+//! multi-resource invariants).
 //!
 //! Close stubs are matched by *paths*, not by one exact tree: javac's if
 //! polarity depends on block order and either arm may carry the rethrow, so a
@@ -30,61 +38,86 @@
 //! `$closeResource` is not recognized: major 52 javac does not emit it (ADR
 //! 0009), so a call to it simply stays a call.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::diag::PassStats;
 use crate::ir::body::{Body, Catch, Expr, ExprKind, LValue, Resource, Stmt};
 use crate::ir::region::CatchKinds;
-use crate::ir::table::TypeVarId;
+use crate::ir::table::{TypeVarId, VarTable};
 use crate::ir::value::LocalId;
 use crate::model::{ClassRef, Constant};
 
 /// Recursion guard for the copy-removal and path walks.
 const MAX_WALK: usize = 12;
 
+#[derive(Default)]
+struct FoldState {
+    reads: BTreeMap<LocalId, i32>,
+    writes: BTreeMap<LocalId, i32>,
+}
+
 pub(crate) fn run(body: &mut Body) -> PassStats {
+    let Body { root, vars, .. } = body;
+    if has_twr_shape(root) {
+        cleanup_dead_phi_chains(root, vars);
+    }
+    let mut state = FoldState::default();
+    adjust_stmt_uses(&mut state, root, 1);
     let mut stats = PassStats::default();
-    fold_stmt(&mut body.root, &mut stats, 0);
+    fold_stmt(root, vars, &mut stats, &mut state, 0);
+    // A javac TWR whose fold missed leaves two `Throwable` clauses, which Java
+    // rejects ("exception already caught"). Merging them into one catch-all
+    // keeps the desugared semantics: store `primary`, run the close stub,
+    // rethrow. Run this only after every fold had a chance to fire.
+    merge_unfused(root);
     stats
 }
 
-fn fold_stmt(stmt: &mut Stmt, stats: &mut PassStats, depth: usize) {
+fn fold_stmt(
+    stmt: &mut Stmt,
+    vars: &VarTable,
+    stats: &mut PassStats,
+    state: &mut FoldState,
+    depth: usize,
+) {
     if depth > MAX_WALK {
         return;
     }
     match stmt {
         Stmt::Seq(stmts) => {
+            fold_list(stmts, vars, stats, state);
             for stmt in stmts.iter_mut() {
-                fold_stmt(stmt, stats, depth + 1);
+                fold_stmt(stmt, vars, stats, state, depth + 1);
             }
-            fold_list(stmts, stats);
         }
         Stmt::If { then_, else_, .. } => {
-            fold_stmt(then_, stats, depth + 1);
+            fold_stmt(then_, vars, stats, state, depth + 1);
             if let Some(else_) = else_ {
-                fold_stmt(else_, stats, depth + 1);
+                fold_stmt(else_, vars, stats, state, depth + 1);
             }
         }
         Stmt::Switch { cases, default, .. } => {
             for case in cases {
+                fold_list(&mut case.body, vars, stats, state);
                 for stmt in &mut case.body {
-                    fold_stmt(stmt, stats, depth + 1);
+                    fold_stmt(stmt, vars, stats, state, depth + 1);
                 }
-                fold_list(&mut case.body, stats);
             }
             if let Some(default) = default {
-                fold_stmt(default, stats, depth + 1);
+                fold_stmt(default, vars, stats, state, depth + 1);
             }
         }
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
         | Stmt::ForEach { body, .. }
-        | Stmt::Labeled { body, .. } => fold_stmt(body, stats, depth + 1),
+        | Stmt::Labeled { body, .. } => fold_stmt(body, vars, stats, state, depth + 1),
         Stmt::For {
             init, update, body, ..
         } => {
             for stmt in init.iter_mut().chain(update.iter_mut()) {
-                fold_stmt(stmt, stats, depth + 1);
+                fold_stmt(stmt, vars, stats, state, depth + 1);
             }
-            fold_stmt(body, stats, depth + 1);
+            fold_stmt(body, vars, stats, state, depth + 1);
         }
         Stmt::Try {
             resources,
@@ -92,24 +125,723 @@ fn fold_stmt(stmt: &mut Stmt, stats: &mut PassStats, depth: usize) {
             catches,
             finally_,
         } => {
-            fold_stmt(body, stats, depth + 1);
+            fold_stmt(body, vars, stats, state, depth + 1);
             for clause in catches.iter_mut() {
-                fold_stmt(&mut clause.body, stats, depth + 1);
+                fold_stmt(&mut clause.body, vars, stats, state, depth + 1);
             }
             if let Some(finally_) = finally_ {
-                fold_stmt(finally_, stats, depth + 1);
+                fold_stmt(finally_, vars, stats, state, depth + 1);
             }
-            if resources.is_empty() && finally_.is_none() {
-                fold_outer(resources, body, catches);
+            if !resources.is_empty() {
+                merge_resources_from_body(resources, body);
             }
         }
         _ => {}
     }
 }
 
-/// Fold one statement list, innermost resource first: after each fold the list
-/// is rescanned so a nested prelude can line up with its own resource try.
-fn fold_list(stmts: &mut Vec<Stmt>, stats: &mut PassStats) {
+/// Merge adjacent resource layers to a fixpoint: when the body of a folded
+/// resource try is exactly another resource try with no catches/finally (or a
+/// one-statement wrapper around it), extend the outer resource list and take
+/// the inner body (ADR 0009 v0.3 multi-resource invariant 3).
+fn sole_try(stmt: &Stmt) -> Option<&Stmt> {
+    match stmt {
+        Stmt::Try { .. } => Some(stmt),
+        Stmt::Seq(items) => {
+            let mut found = None;
+            for item in items {
+                match item {
+                    Stmt::Empty => {}
+                    other => {
+                        let candidate = sole_try(other)?;
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(candidate);
+                    }
+                }
+            }
+            found
+        }
+        _ => None,
+    }
+}
+
+fn take_sole_try(stmt: Stmt) -> Option<Stmt> {
+    match stmt {
+        Stmt::Try { .. } => Some(stmt),
+        Stmt::Seq(items) => {
+            let mut found = None;
+            for item in items {
+                match item {
+                    Stmt::Empty => {}
+                    other => {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(take_sole_try(other)?);
+                    }
+                }
+            }
+            found
+        }
+        _ => None,
+    }
+}
+
+fn merge_resources_from_body(resources: &mut Vec<Resource>, body: &mut Box<Stmt>) {
+    loop {
+        let mergeable = sole_try(body).is_some_and(|try_stmt| {
+            matches!(
+                try_stmt,
+                Stmt::Try {
+                    resources,
+                    catches,
+                    finally_,
+                    ..
+                } if !resources.is_empty() && catches.is_empty() && finally_.is_none()
+            )
+        });
+        if !mergeable {
+            break;
+        }
+        let replacement = std::mem::replace(&mut **body, Stmt::Empty);
+        let Some(Stmt::Try {
+            resources: mut inner_resources,
+            body: inner_body,
+            ..
+        }) = take_sole_try(replacement)
+        else {
+            break;
+        };
+        resources.append(&mut inner_resources);
+        *body = inner_body;
+    }
+}
+
+fn has_twr_shape(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            (0..stmts.len()).any(|index| match_at(stmts, index).is_some())
+                || stmts.iter().any(has_twr_shape)
+        }
+        Stmt::If { then_, else_, .. } => {
+            has_twr_shape(then_) || else_.as_ref().is_some_and(|else_| has_twr_shape(else_))
+        }
+        Stmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| case.body.iter().any(has_twr_shape))
+                || default
+                    .as_ref()
+                    .is_some_and(|default| has_twr_shape(default))
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. } => has_twr_shape(body),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            init.iter().any(has_twr_shape)
+                || update.iter().any(has_twr_shape)
+                || has_twr_shape(body)
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            has_twr_shape(body)
+                || catches.iter().any(|clause| has_twr_shape(&clause.body))
+                || finally_
+                    .as_ref()
+                    .is_some_and(|finally_| has_twr_shape(finally_))
+        }
+        Stmt::Synchronized { body, .. } => has_twr_shape(body),
+        _ => false,
+    }
+}
+
+/// Multi-resource javac output is a chain of nested try layers. Its join
+/// points can carry materialized local-phi copies of a resource slot (and a
+/// cast between the resource and a reused catch-parameter slot). Those copies
+/// are dead in Java (`VarInfo` has neither LVT range nor name) and would both
+/// look like reads outside the folded segment and stop the output compiling
+/// when a layer stays desugared. Remove the dead pure-copy chains before the
+/// closure check; preserve stores of catch parameters (the A-form primary
+/// store is recognized through its slot by `match_primary_catch`).
+fn cleanup_dead_phi_chains(root: &mut Stmt, vars: &VarTable) {
+    let mut protected = BTreeSet::new();
+    collect_catch_param_writes(root, &mut protected);
+    for _ in 0..MAX_WALK {
+        let mut reads = BTreeMap::new();
+        let mut writes = BTreeMap::new();
+        for_each_local_use(
+            root,
+            &mut |local| bump(&mut reads, local, 1),
+            &mut |local| bump(&mut writes, local, 1),
+        );
+        if !remove_dead_copies(root, &reads, &writes, &protected, vars) {
+            break;
+        }
+    }
+}
+
+fn collect_catch_param_writes(stmt: &Stmt, protected: &mut BTreeSet<LocalId>) {
+    match stmt {
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            for clause in catches {
+                collect_writes_from_param(&clause.body, clause.param, protected);
+                collect_catch_param_writes(&clause.body, protected);
+            }
+            collect_catch_param_writes(body, protected);
+            if let Some(finally_) = finally_ {
+                collect_catch_param_writes(finally_, protected);
+            }
+        }
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_catch_param_writes(stmt, protected);
+            }
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_catch_param_writes(then_, protected);
+            if let Some(else_) = else_ {
+                collect_catch_param_writes(else_, protected);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for stmt in &case.body {
+                    collect_catch_param_writes(stmt, protected);
+                }
+            }
+            if let Some(default) = default {
+                collect_catch_param_writes(default, protected);
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => collect_catch_param_writes(body, protected),
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                collect_catch_param_writes(stmt, protected);
+            }
+            collect_catch_param_writes(body, protected);
+        }
+        _ => {}
+    }
+}
+
+fn collect_writes_from_param(stmt: &Stmt, param: LocalId, protected: &mut BTreeSet<LocalId>) {
+    match stmt {
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                collect_writes_from_param(stmt, param, protected);
+            }
+        }
+        Stmt::VarDecl {
+            local,
+            init: Some(init),
+            ..
+        } => {
+            if as_local(init) == Some(param) {
+                protected.insert(*local);
+            }
+        }
+        Stmt::Assign {
+            target: LValue::Local(local),
+            value,
+            ..
+        } => {
+            if as_local(value) == Some(param) {
+                protected.insert(*local);
+            }
+        }
+        Stmt::If { then_, else_, .. } => {
+            collect_writes_from_param(then_, param, protected);
+            if let Some(else_) = else_ {
+                collect_writes_from_param(else_, param, protected);
+            }
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            collect_writes_from_param(body, param, protected);
+            for clause in catches {
+                collect_writes_from_param(&clause.body, param, protected);
+            }
+            if let Some(finally_) = finally_ {
+                collect_writes_from_param(finally_, param, protected);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn removable_dead_copy(
+    stmt: &Stmt,
+    reads: &BTreeMap<LocalId, i32>,
+    protected: &BTreeSet<LocalId>,
+    vars: &VarTable,
+) -> bool {
+    let (target, _) = match stmt {
+        Stmt::VarDecl {
+            local,
+            init: Some(init),
+            ..
+        } => {
+            if !is_local_copy_expr(init) {
+                return false;
+            }
+            (*local, false)
+        }
+        Stmt::VarDecl { init: None, .. } => return false,
+        Stmt::Assign {
+            target: LValue::Local(local),
+            op: None,
+            value,
+        } if is_local_copy_expr(value) => (*local, false),
+        _ => return false,
+    };
+    if protected.contains(&target) || reads.get(&target).copied().unwrap_or(0) > 0 {
+        return false;
+    }
+    let internal = vars
+        .get(target)
+        .is_none_or(|info| info.range.is_none() && info.name.is_none());
+    internal
+}
+
+fn remove_dead_copies(
+    stmt: &mut Stmt,
+    reads: &BTreeMap<LocalId, i32>,
+    writes: &BTreeMap<LocalId, i32>,
+    protected: &BTreeSet<LocalId>,
+    vars: &VarTable,
+) -> bool {
+    let mut changed = false;
+    match stmt {
+        Stmt::Seq(stmts) => {
+            let mut index = 0;
+            while index < stmts.len() {
+                if remove_dead_copies(&mut stmts[index], reads, writes, protected, vars) {
+                    changed = true;
+                }
+                let bare_dead = matches!(&stmts[index], Stmt::VarDecl { local, init: None, .. }
+                    if vars.get(*local).is_some_and(|info| info.synthetic)
+                        && !protected.contains(local)
+                        && reads.get(local).copied().unwrap_or(0) == 0
+                        && writes.get(local).copied().unwrap_or(0) <= 1);
+                if bare_dead || removable_dead_copy(&stmts[index], reads, protected, vars) {
+                    stmts.remove(index);
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+        Stmt::If { then_, else_, .. } => {
+            changed |= remove_dead_copies(then_, reads, writes, protected, vars);
+            if let Some(else_) = else_ {
+                changed |= remove_dead_copies(else_, reads, writes, protected, vars);
+            }
+        }
+        Stmt::Switch { cases, default, .. } => {
+            for case in cases {
+                let mut index = 0;
+                while index < case.body.len() {
+                    if remove_dead_copies(&mut case.body[index], reads, writes, protected, vars) {
+                        changed = true;
+                    }
+                    let bare_dead = matches!(&case.body[index], Stmt::VarDecl { local, init: None, .. }
+                        if vars.get(*local).is_some_and(|info| info.synthetic)
+                            && !protected.contains(local)
+                            && reads.get(local).copied().unwrap_or(0) == 0
+                            && writes.get(local).copied().unwrap_or(0) <= 1);
+                    if bare_dead || removable_dead_copy(&case.body[index], reads, protected, vars) {
+                        case.body.remove(index);
+                        changed = true;
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            if let Some(default) = default {
+                changed |= remove_dead_copies(default, reads, writes, protected, vars);
+            }
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Labeled { body, .. }
+        | Stmt::Synchronized { body, .. } => {
+            changed |= remove_dead_copies(body, reads, writes, protected, vars);
+        }
+        Stmt::For {
+            init, update, body, ..
+        } => {
+            for stmt in init.iter_mut().chain(update.iter_mut()) {
+                changed |= remove_dead_copies(stmt, reads, writes, protected, vars);
+            }
+            changed |= remove_dead_copies(body, reads, writes, protected, vars);
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            changed |= remove_dead_copies(body, reads, writes, protected, vars);
+            for clause in catches {
+                changed |= remove_dead_copies(&mut clause.body, reads, writes, protected, vars);
+            }
+            if let Some(finally_) = finally_ {
+                changed |= remove_dead_copies(finally_, reads, writes, protected, vars);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn bump(map: &mut BTreeMap<LocalId, i32>, local: LocalId, delta: i32) {
+    let entry = map.entry(local).or_insert(0);
+    *entry += delta;
+}
+
+fn adjust_stmt_uses(state: &mut FoldState, stmt: &Stmt, delta: i32) {
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for_each_local_use(stmt, &mut |local| reads.push(local), &mut |local| {
+        writes.push(local)
+    });
+    for local in reads {
+        bump(&mut state.reads, local, delta);
+    }
+    for local in writes {
+        bump(&mut state.writes, local, delta);
+    }
+}
+
+fn for_each_local_use(
+    stmt: &Stmt,
+    on_read: &mut impl FnMut(LocalId),
+    on_write: &mut impl FnMut(LocalId),
+) {
+    match stmt {
+        Stmt::LocalClass(_) => {}
+        Stmt::Seq(stmts) => {
+            for stmt in stmts {
+                for_each_local_use(stmt, on_read, on_write);
+            }
+        }
+        Stmt::VarDecl { local, init, .. } => {
+            on_write(*local);
+            if let Some(init) = init {
+                for_each_expr_use(init, on_read);
+            }
+        }
+        Stmt::Assign { target, op, value } => {
+            for_each_lvalue_use(target, *op, on_read, on_write);
+            for_each_expr_use(value, on_read);
+        }
+        Stmt::CtorCall { args, .. } => {
+            for arg in args {
+                for_each_expr_use(arg, on_read);
+            }
+        }
+        Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
+            for_each_expr_use(expr, on_read)
+        }
+        Stmt::Assert { cond, detail } => {
+            for_each_expr_use(cond, on_read);
+            if let Some(detail) = detail {
+                for_each_expr_use(detail, on_read);
+            }
+        }
+        Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => for_each_expr_use(expr, on_read),
+        Stmt::Synchronized { lock, body } => {
+            for_each_expr_use(lock, on_read);
+            for_each_local_use(body, on_read, on_write);
+        }
+        Stmt::If { cond, then_, else_ } => {
+            for_each_expr_use(cond, on_read);
+            for_each_local_use(then_, on_read, on_write);
+            if let Some(else_) = else_ {
+                for_each_local_use(else_, on_read, on_write);
+            }
+        }
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+        } => {
+            for_each_expr_use(selector, on_read);
+            for case in cases {
+                for stmt in &case.body {
+                    for_each_local_use(stmt, on_read, on_write);
+                }
+            }
+            if let Some(default) = default {
+                for_each_local_use(default, on_read, on_write);
+            }
+        }
+        Stmt::While { cond, body } => {
+            for_each_expr_use(cond, on_read);
+            for_each_local_use(body, on_read, on_write);
+        }
+        Stmt::DoWhile { body, cond } => {
+            for_each_local_use(body, on_read, on_write);
+            for_each_expr_use(cond, on_read);
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                for_each_local_use(stmt, on_read, on_write);
+            }
+            if let Some(cond) = cond {
+                for_each_expr_use(cond, on_read);
+            }
+            for_each_local_use(body, on_read, on_write);
+        }
+        Stmt::ForEach {
+            local,
+            iterable,
+            body,
+            ..
+        } => {
+            on_write(*local);
+            for_each_expr_use(iterable, on_read);
+            for_each_local_use(body, on_read, on_write);
+        }
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally_,
+        } => {
+            for resource in resources {
+                on_write(resource.local);
+                for_each_expr_use(&resource.init, on_read);
+            }
+            for_each_local_use(body, on_read, on_write);
+            for clause in catches {
+                on_write(clause.param);
+                for_each_local_use(&clause.body, on_read, on_write);
+            }
+            if let Some(finally_) = finally_ {
+                for_each_local_use(finally_, on_read, on_write);
+            }
+        }
+        Stmt::Labeled { body, .. } => for_each_local_use(body, on_read, on_write),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Empty => {}
+    }
+}
+
+fn for_each_lvalue_use(
+    target: &LValue,
+    op: Option<crate::model::BinOpKind>,
+    on_read: &mut impl FnMut(LocalId),
+    on_write: &mut impl FnMut(LocalId),
+) {
+    match target {
+        LValue::Local(local) => {
+            if op.is_some() {
+                on_read(*local);
+            }
+            on_write(*local);
+        }
+        LValue::Field { target, .. } => {
+            if let Some(target) = target {
+                for_each_expr_use(target, on_read);
+            }
+        }
+        LValue::Array { array, index } => {
+            for_each_expr_use(array, on_read);
+            for_each_expr_use(index, on_read);
+        }
+    }
+}
+
+fn for_each_expr_use(expr: &Expr, on_read: &mut impl FnMut(LocalId)) {
+    match &expr.kind {
+        ExprKind::Local(local) => on_read(*local),
+        ExprKind::Const(_)
+        | ExprKind::New(_)
+        | ExprKind::OuterThis { .. }
+        | ExprKind::Capture { .. } => {}
+        ExprKind::FieldGet { target, .. } => {
+            if let Some(target) = target {
+                for_each_expr_use(target, on_read);
+            }
+        }
+        ExprKind::ArrayLoad { array, index } => {
+            for_each_expr_use(array, on_read);
+            for_each_expr_use(index, on_read);
+        }
+        ExprKind::Invoke { args, .. } => {
+            for arg in args {
+                for_each_expr_use(arg, on_read);
+            }
+        }
+        ExprKind::NewArray { dims, .. } => {
+            for dim in dims {
+                for_each_expr_use(dim, on_read);
+            }
+        }
+        ExprKind::ArrayInit { values, .. } => {
+            for value in values {
+                for_each_expr_use(value, on_read);
+            }
+        }
+        ExprKind::Lambda { captures, .. } => {
+            for capture in captures {
+                for_each_expr_use(capture, on_read);
+            }
+        }
+        ExprKind::MethodRef { receiver, .. } => {
+            if let Some(receiver) = receiver {
+                for_each_expr_use(receiver, on_read);
+            }
+        }
+        ExprKind::Cast { value, .. }
+        | ExprKind::UnOp { value, .. }
+        | ExprKind::InstanceOf { value, .. }
+        | ExprKind::Length(value) => for_each_expr_use(value, on_read),
+        ExprKind::BinOp { lhs, rhs, .. } => {
+            for_each_expr_use(lhs, on_read);
+            for_each_expr_use(rhs, on_read);
+        }
+        ExprKind::Ternary { cond, then_, else_ } => {
+            for_each_expr_use(cond, on_read);
+            for_each_expr_use(then_, on_read);
+            for_each_expr_use(else_, on_read);
+        }
+        ExprKind::NewAnon { args, .. } => {
+            for arg in args {
+                for_each_expr_use(arg, on_read);
+            }
+        }
+    }
+}
+
+fn count_stmt_reads(stmt: &Stmt, local: LocalId) -> i32 {
+    let mut count = 0;
+    for_each_local_use(
+        stmt,
+        &mut |used| {
+            if used == local {
+                count += 1;
+            }
+        },
+        &mut |_| {},
+    );
+    count
+}
+
+fn count_stmt_writes(stmt: &Stmt, local: LocalId) -> i32 {
+    let mut count = 0;
+    for_each_local_use(stmt, &mut |_| {}, &mut |used| {
+        if used == local {
+            count += 1;
+        }
+    });
+    count
+}
+
+fn count_reads_in_range(list: &[Stmt], start: usize, end: usize, local: LocalId) -> i32 {
+    list[start..end]
+        .iter()
+        .map(|stmt| count_stmt_reads(stmt, local))
+        .sum()
+}
+
+fn count_writes_in_range(list: &[Stmt], start: usize, end: usize, local: LocalId) -> i32 {
+    list[start..end]
+        .iter()
+        .map(|stmt| count_stmt_writes(stmt, local))
+        .sum()
+}
+
+fn stmt_reads_local(stmt: &Stmt, local: LocalId) -> bool {
+    count_stmt_reads(stmt, local) > 0
+}
+
+fn expr_uses_local(expr: &Expr, local: LocalId) -> bool {
+    let mut found = false;
+    for_each_expr_use(expr, &mut |used| {
+        if used == local {
+            found = true;
+        }
+    });
+    found
+}
+
+fn shape_reads_closed(shape: &Shape, list: &[Stmt], index: usize, state: &FoldState) -> bool {
+    let end = index + shape.consumed;
+    let resource = shape.resource;
+    let reads_total = *state.reads.get(&resource).unwrap_or(&0);
+    let reads_inside = count_reads_in_range(list, index, end, resource);
+    let writes_total = *state.writes.get(&resource).unwrap_or(&0);
+    let writes_inside = count_writes_in_range(list, index, end, resource);
+    if reads_total != reads_inside || writes_total != writes_inside {
+        return false;
+    }
+    if count_stmt_writes(&shape.body, resource) > 0 || expr_uses_local(&shape.init, resource) {
+        return false;
+    }
+    if shape
+        .prefix
+        .iter()
+        .any(|stmt| count_stmt_reads(stmt, resource) > 0 || count_stmt_writes(stmt, resource) > 0)
+    {
+        return false;
+    }
+    if let Some(primary) = shape.primary {
+        let reads_total = *state.reads.get(&primary).unwrap_or(&0);
+        let reads_inside = count_reads_in_range(list, index, end, primary);
+        let writes_total = *state.writes.get(&primary).unwrap_or(&0);
+        let writes_inside = count_writes_in_range(list, index, end, primary);
+        if reads_total != reads_inside || writes_total != writes_inside {
+            return false;
+        }
+        if stmt_reads_local(&shape.body, primary)
+            || count_stmt_writes(&shape.body, primary) > 0
+            || expr_uses_local(&shape.init, primary)
+        {
+            return false;
+        }
+        if shape
+            .prefix
+            .iter()
+            .any(|stmt| count_stmt_reads(stmt, primary) > 0 || count_stmt_writes(stmt, primary) > 0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Fold one statement list, outer resource first: after each fold the list is
+/// rescanned so a nested prelude can line up with its own resource try.
+fn fold_list(stmts: &mut Vec<Stmt>, vars: &VarTable, stats: &mut PassStats, state: &mut FoldState) {
     for _ in 0..MAX_WALK {
         let mut index = 0;
         let mut folded = false;
@@ -121,8 +853,23 @@ fn fold_list(stmts: &mut Vec<Stmt>, stats: &mut PassStats) {
                 index += 1;
                 continue;
             };
+            if !shape_reads_closed(&shape, stmts, index, state) {
+                stats.skipped = stats.skipped.saturating_add(1);
+                index += 1;
+                continue;
+            }
             let consumed = shape.consumed;
-            stmts.splice(index..index + consumed, std::iter::once(shape.into_try()));
+            let had_trailing = shape.trailing;
+            let removed: Vec<Stmt> = stmts.drain(index..index + consumed).collect();
+            for stmt in &removed {
+                adjust_stmt_uses(state, stmt, -1);
+            }
+            let replacement = shape.into_try();
+            adjust_stmt_uses(state, &replacement, 1);
+            stmts.insert(index, replacement);
+            if had_trailing {
+                cleanup_trailing(stmts, index, vars, state);
+            }
             stats.changed = true;
             stats.rewritten = stats.rewritten.saturating_add(1);
             folded = true;
@@ -132,12 +879,96 @@ fn fold_list(stmts: &mut Vec<Stmt>, stats: &mut PassStats) {
             break;
         }
     }
-    // A javac TWR whose fold missed leaves two `Throwable` clauses, which Java
-    // rejects ("exception already caught"). Merging them into one catch-all
-    // keeps the desugared semantics: store `primary`, run the close stub,
-    // rethrow.
-    for stmt in stmts.iter_mut() {
-        merge_unfused(stmt);
+}
+
+fn is_local_copy_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Local(_) | ExprKind::Const(_) => true,
+        ExprKind::Cast { value, .. } => is_local_copy_expr(value),
+        _ => false,
+    }
+}
+
+fn is_glue_statement(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::VarDecl {
+            init: Some(init), ..
+        } => is_local_copy_expr(init),
+        Stmt::Assign {
+            target: LValue::Local(_),
+            op: None,
+            value,
+        } => is_local_copy_expr(value),
+        _ => false,
+    }
+}
+
+fn pure_local_write_target(stmt: &Stmt) -> Option<LocalId> {
+    match stmt {
+        Stmt::VarDecl {
+            local,
+            init: Some(init),
+            ..
+        } if is_local_copy_expr(init) => Some(*local),
+        Stmt::Assign {
+            target: LValue::Local(local),
+            op: None,
+            value,
+        } if is_local_copy_expr(value) => Some(*local),
+        _ => None,
+    }
+}
+
+/// Drop the dead phi-carry statements and hoisted synthetic declarations
+/// around a folded trailing close stub. They only fed the removed close stub
+/// and would otherwise reference the gone resource local or a removed temp.
+fn cleanup_trailing(stmts: &mut Vec<Stmt>, index: usize, vars: &VarTable, state: &mut FoldState) {
+    let mut end = index + 1;
+    while end < stmts.len() && pure_local_write_target(&stmts[end]).is_some() {
+        end += 1;
+    }
+    loop {
+        let mut removed_any = false;
+        let mut pos = index + 1;
+        while pos < end {
+            let Some(target) = pure_local_write_target(&stmts[pos]) else {
+                pos += 1;
+                continue;
+            };
+            let internal = vars
+                .get(target)
+                .is_none_or(|info| info.range.is_none() && info.name.is_none());
+            if !internal || state.reads.get(&target).copied().unwrap_or(0) > 0 {
+                pos += 1;
+                continue;
+            }
+            let removed = stmts.remove(pos);
+            adjust_stmt_uses(state, &removed, -1);
+            end -= 1;
+            removed_any = true;
+        }
+        if !removed_any {
+            break;
+        }
+    }
+    let mut pos = 0;
+    while pos < stmts.len() {
+        let dead_synthetic = match &stmts[pos] {
+            Stmt::VarDecl {
+                local, init: None, ..
+            } => {
+                vars.get(*local).is_some_and(|info| info.synthetic)
+                    && state.reads.get(local).copied().unwrap_or(0) == 0
+                    && state.writes.get(local).copied().unwrap_or(0) <= 1
+            }
+            _ => false,
+        };
+        if dead_synthetic {
+            let removed = stmts.remove(pos);
+            adjust_stmt_uses(state, &removed, -1);
+        } else {
+            pos += 1;
+        }
     }
 }
 
@@ -398,6 +1229,12 @@ fn rename_local(stmt: &mut Stmt, from: LocalId, to: LocalId) {
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             rename_local_expr(expr, from, to)
         }
+        Stmt::Assert { cond, detail } => {
+            rename_local_expr(cond, from, to);
+            if let Some(detail) = detail {
+                rename_local_expr(detail, from, to);
+            }
+        }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => rename_local_expr(expr, from, to),
         Stmt::Synchronized { lock, body } => {
             rename_local_expr(lock, from, to);
@@ -559,52 +1396,9 @@ fn is_twr_candidate(list: &[Stmt], index: usize) -> bool {
     }
 }
 
-/// `Try { body: [.., r = init, primary = null, resource-try] }` with the
-/// resource try running to the end of the body flattens into
-/// `Try { resources, body, catches }`: the user's catches stay attached to the
-/// flattened statement (ADR 0009), instead of nesting one more level.
-fn fold_outer(resources: &mut Vec<Resource>, body: &mut Box<Stmt>, catches: &mut [Catch]) {
-    if catches.is_empty() || !resources.is_empty() {
-        return;
-    }
-    let Stmt::Seq(stmts) = body.as_mut() else {
-        return;
-    };
-    let mut found: Option<(usize, Shape)> = None;
-    for index in 0..stmts.len() {
-        let Some(shape) = match_at(stmts, index) else {
-            continue;
-        };
-        if shape.consumed != stmts.len() - index {
-            continue;
-        }
-        found = Some((index, shape));
-        break;
-    }
-    let Some((index, shape)) = found else {
-        return;
-    };
-    let Shape {
-        resource,
-        ty,
-        init,
-        body: inner_body,
-        prefix: shape_prefix,
-        ..
-    } = shape;
-    let mut prefix: Vec<Stmt> = stmts.drain(..index).collect();
-    prefix.extend(shape_prefix);
-    prefix.push(inner_body);
-    **body = Stmt::Seq(prefix);
-    resources.push(Resource {
-        local: resource,
-        ty,
-        init,
-    });
-}
-
 struct Shape {
     resource: LocalId,
+    primary: Option<LocalId>,
     ty: TypeVarId,
     init: Expr,
     body: Stmt,
@@ -613,6 +1407,9 @@ struct Shape {
     /// try (bare declarations and `empty`). They must stay before the folded
     /// try, so they ride along in the replacement sequence.
     prefix: Vec<Stmt>,
+    /// A trailing close stub after the try was consumed (multi-resource
+    /// outer layers put the normal-path close after their try).
+    trailing: bool,
 }
 
 impl Shape {
@@ -673,20 +1470,43 @@ fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
             let mut clean = body.as_ref().clone();
             let mut stripped = Stub::default();
             strip_stubs(&mut clean, resource, primary, &mut stripped, 0);
-            if !(stripped.close || catch_stub.close) || !(stripped.suppress || catch_stub.suppress)
+            // Multi-resource layers put the normal-path close stub after the
+            // try in the enclosing Seq, possibly behind phi-carry copies.
+            let mut trailing = Stub::default();
+            let mut trailing_index = None;
+            let mut scan = third_index + 1;
+            while list.get(scan).is_some_and(is_glue_statement) {
+                scan += 1;
+            }
+            if let Some(candidate) = list.get(scan) {
+                if let Some(candidate_stub) = stub(candidate, resource, primary, None) {
+                    if candidate_stub.close {
+                        trailing = candidate_stub;
+                        trailing_index = Some(scan);
+                    }
+                }
+            }
+            if !(stripped.close || catch_stub.close || trailing.close)
+                || !(stripped.suppress || catch_stub.suppress || trailing.suppress)
             {
                 return None;
             }
             if !no_other_close(&clean, resource) {
                 return None;
             }
+            let consumed = match trailing_index {
+                Some(end) => end - index + 1,
+                None => consumed,
+            };
             Some(Shape {
                 resource,
+                primary: Some(primary),
                 ty,
                 init,
                 body: clean,
                 consumed,
                 prefix,
+                trailing: trailing_index.is_some(),
             })
         }
         // Empty body: javac emits no protected try at all, only the close.
@@ -697,11 +1517,13 @@ fn match_form_a(list: &[Stmt], index: usize) -> Option<Shape> {
             }
             Some(Shape {
                 resource,
+                primary: Some(primary),
                 ty,
                 init,
                 body: Stmt::Seq(Vec::new()),
                 consumed,
                 prefix,
+                trailing: false,
             })
         }
     }
@@ -760,11 +1582,13 @@ fn match_form_b(list: &[Stmt], index: usize) -> Option<Shape> {
         }
         return Some(Shape {
             resource,
+            primary: None,
             ty,
             init,
             body: clean,
             consumed,
             prefix,
+            trailing: false,
         });
     }
     // Empty body: only the close stub follows the assignment.
@@ -774,11 +1598,13 @@ fn match_form_b(list: &[Stmt], index: usize) -> Option<Shape> {
     }
     Some(Shape {
         resource,
+        primary: None,
         ty,
         init,
         body: Stmt::Seq(Vec::new()),
         consumed,
         prefix,
+        trailing: false,
     })
 }
 
@@ -827,6 +1653,14 @@ fn stub(
             kind: ExprKind::Local(used),
             ..
         }) if Some(*used) == throw_param => Some(Stub::default()),
+        Stmt::VarDecl {
+            init: Some(init), ..
+        } if is_local_copy_expr(init) => Some(Stub::default()),
+        Stmt::Assign {
+            target: LValue::Local(_),
+            op: None,
+            value,
+        } if is_local_copy_expr(value) => Some(Stub::default()),
         Stmt::If { cond, then_, else_ } => {
             if !(is_null_test(cond, resource) || is_null_test(cond, primary)) {
                 return None;
@@ -1127,6 +1961,12 @@ fn walk_calls(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
         }
         Stmt::Expr(expr) | Stmt::Return(Some(expr)) | Stmt::Throw(expr) => {
             walk_expr_calls(expr, visit)
+        }
+        Stmt::Assert { cond, detail } => {
+            walk_expr_calls(cond, visit);
+            if let Some(detail) = detail {
+                walk_expr_calls(detail, visit);
+            }
         }
         Stmt::MonitorEnter(expr) | Stmt::MonitorExit(expr) => walk_expr_calls(expr, visit),
         Stmt::Synchronized { lock, body } => {
@@ -1468,5 +2308,68 @@ mod tests {
                 .any(|stmt| matches!(stmt, Stmt::VarDecl { .. })),
             "the primary declaration stays: {items:?}"
         );
+    }
+
+    #[test]
+    fn a_read_outside_the_folded_segment_prevents_folding() {
+        let mut body = form_a_body(true);
+        let resource = LocalId::new(1, 0);
+        let Stmt::Seq(items) = &mut body.root else {
+            panic!("root is not a seq");
+        };
+        items.push(Stmt::Expr(expr(ExprKind::Local(resource))));
+        let stats = run(&mut body);
+        assert!(!stats.changed, "a read outside the segment blocks folding");
+        assert_eq!(stats.rewritten, 0);
+        assert_eq!(stats.skipped, 1);
+        let Stmt::Seq(items) = &body.root else {
+            panic!("root is not a seq");
+        };
+        assert!(
+            items
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::VarDecl { local, .. } if *local == resource)),
+            "the resource declaration stays: {items:?}"
+        );
+        assert!(
+            items.iter().all(|stmt| !matches!(
+                stmt,
+                Stmt::Try { resources, .. } if !resources.is_empty()
+            )),
+            "no resource try may be synthesized: {items:?}"
+        );
+    }
+
+    #[test]
+    fn adjacent_resource_layers_merge_to_a_fixpoint() {
+        let resource = |slot: u16, init: LocalId| Resource {
+            local: LocalId::new(slot, 0),
+            ty: TypeVarId(0),
+            init: expr(ExprKind::Local(init)),
+        };
+        let outer = resource(1, LocalId::new(0, 0));
+        let middle = resource(2, LocalId::new(0, 0));
+        let inner = resource(3, LocalId::new(0, 0));
+        let mut resources = vec![outer];
+        let mut body = Box::new(Stmt::Try {
+            resources: vec![middle],
+            body: Box::new(Stmt::Seq(vec![Stmt::Try {
+                resources: vec![inner],
+                body: Box::new(Stmt::Empty),
+                catches: Vec::new(),
+                finally_: None,
+            }])),
+            catches: Vec::new(),
+            finally_: None,
+        });
+        merge_resources_from_body(&mut resources, &mut body);
+        assert_eq!(
+            resources
+                .iter()
+                .map(|resource| resource.local.slot)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(matches!(*body, Stmt::Empty));
     }
 }

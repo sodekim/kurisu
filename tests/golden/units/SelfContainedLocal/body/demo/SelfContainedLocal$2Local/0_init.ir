@@ -1,0 +1,10 @@
+body <init> (demo.SelfContainedLocal, int) -> void access=-
+  seq
+    ctor-call super
+    assign field virtual demo.SelfContainedLocal.2Local.this$0 : demo.SelfContainedLocal
+      local x0.0  ty=demo.SelfContainedLocal.2Local  bci=0
+      local x1.0  ty=demo.SelfContainedLocal  bci=1
+    assign field virtual demo.SelfContainedLocal.2Local.val$x : int
+      local x0.0  ty=demo.SelfContainedLocal.2Local  bci=5
+      local x2.0  ty=int  bci=6
+    return

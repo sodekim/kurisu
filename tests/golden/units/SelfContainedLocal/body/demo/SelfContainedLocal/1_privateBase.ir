@@ -1,0 +1,8 @@
+body privateBase () -> int access=static
+  seq
+    decl x0.0 : demo.SelfContainedLocal.1Local
+      invoke special demo.SelfContainedLocal.1Local.<init>() -> void  ty=demo.SelfContainedLocal.1Local  bci=4
+        new demo.SelfContainedLocal.1Local  ty=demo.SelfContainedLocal.1Local  bci=0
+    return
+      invoke virtual demo.SelfContainedLocal.1Local.value() -> int  ty=int  bci=9
+        local x0.0  ty=demo.SelfContainedLocal.1Local  bci=8

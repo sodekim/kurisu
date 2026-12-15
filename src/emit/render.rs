@@ -96,7 +96,10 @@ fn render_class_inner(
         );
         if let Some(raw) = &class.signature {
             if let Ok(sig) = signature::parse_class(raw.as_str()) {
-                header.push_str(&signature::render_type_params(&sig.type_params));
+                header.push_str(&signature::render_type_params(
+                    &sig.type_params,
+                    &class_spelling(table),
+                ));
             }
         }
         header.push_str(" {");
@@ -154,16 +157,22 @@ fn render_class_inner(
             Ok(sig)
                 if signature::validate_class(&sig, class.super_.as_ref(), &class.interfaces) =>
             {
-                type_params = signature::render_type_params(&sig.type_params);
+                type_params =
+                    signature::render_type_params(&sig.type_params, &class_spelling(table));
                 class_params = sig.type_params.clone();
                 if !is_enum {
                     if let Some(super_) = &class.super_ {
                         if super_.as_str() != "java/lang/Object" {
-                            super_text = Some(signature::render_type(&sig.super_));
+                            super_text =
+                                Some(signature::render_type(&sig.super_, &class_spelling(table)));
                         }
                     }
                 }
-                interfaces_text = sig.interfaces.iter().map(signature::render_type).collect();
+                interfaces_text = sig
+                    .interfaces
+                    .iter()
+                    .map(|ty| signature::render_type(ty, &class_spelling(table)))
+                    .collect();
             }
             Ok(_) => diags.push(DiagError::new(
                 Stage::Emit,
@@ -244,7 +253,13 @@ fn render_class_inner(
             }
         }
     }
-    for field in &class.fields {
+    // ADR 0029 §5 / spec §6.1: compute the static initializer first, into a
+    // temporary line buffer and a temporary diagnostic buffer. On failure drop
+    // both, clone the field table and default every blank final; the output
+    // order stays fields-then-block, so the rollback is invisible in the text.
+    let rollback = static_init_with_rollback(class, table, indent + 1, &class_params, captures);
+    let fields = rollback.dropped_fields.as_deref().unwrap_or(&class.fields);
+    for field in fields {
         if simple_enum && field.info.flags.contains(AccessFlags::ENUM) {
             continue;
         }
@@ -253,16 +268,10 @@ fn render_class_inner(
         diags.extend(field_diags);
         members.push(field_lines);
     }
-    if let Some(static_init) = &class.static_init {
-        let (init_lines, init_diags) = render_static_init(
-            static_init,
-            class,
-            table,
-            indent + 1,
-            None,
-            &class_params,
-            captures,
-        )?;
+    if let Some(diag) = rollback.drop_diag {
+        diags.push(diag);
+    }
+    if let Some((init_lines, init_diags)) = rollback.output {
         diags.extend(init_diags);
         members.push(init_lines);
     }
@@ -378,10 +387,18 @@ fn render_constant_body_members_inner(
     diags: &mut Vec<DiagError>,
 ) -> Result<Vec<Vec<String>>, DiagError> {
     let mut members: Vec<Vec<String>> = Vec::new();
-    for field in &class.fields {
+    // A constant body's members are rendered in classfile order (fields,
+    // instance initializer, static initializer), so the block is computed
+    // first and rolled back exactly like the class path (ADR 0029 §5).
+    let rollback = static_init_with_rollback(class, table, indent, &[], None);
+    let fields = rollback.dropped_fields.as_deref().unwrap_or(&class.fields);
+    for field in fields {
         let (lines, field_diags) = render_field(field, class, table, indent, &[], None)?;
         diags.extend(field_diags);
         members.push(lines);
+    }
+    if let Some(diag) = rollback.drop_diag {
+        diags.push(diag);
     }
     if let Some(initializer) = &class.initializer {
         let mut lines = vec![format!("{}{{", "    ".repeat(indent))];
@@ -399,9 +416,7 @@ fn render_constant_body_members_inner(
         lines.push(format!("{}}}", "    ".repeat(indent)));
         members.push(lines);
     }
-    if let Some(static_init) = &class.static_init {
-        let (lines, init_diags) =
-            render_static_init(static_init, class, table, indent, None, &[], None)?;
+    if let Some((lines, init_diags)) = rollback.output {
         diags.extend(init_diags);
         members.push(lines);
     }
@@ -475,8 +490,15 @@ fn source_simple_name(class: &ClassDecl) -> String {
     }
     match &class.inner_name {
         Some(name) => name.to_string(),
-        None => class.name.top_level_simple_name().to_string(),
+        // ADR 0033 §2: the declared name is the binary simple name.
+        None => class.name.binary_simple_name().to_string(),
     }
+}
+
+/// ADR 0033 §3: signature rendering takes the unit's spelling function as a
+/// closure, so `model` never depends on `emit`.
+fn class_spelling(table: &NameTable) -> impl Fn(&ClassRef) -> String + '_ {
+    move |class| table.class_name(class)
 }
 
 /// Java 8 local classes may be `final`/`abstract`, but never carry a
@@ -556,11 +578,11 @@ fn render_field(
         line.push_str(&mods.join(" "));
         line.push(' ');
     }
-    let mut rendered = table.type_name(&field.info.desc);
+    let mut rendered = table.checked_type_name(&field.info.desc)?;
     if let Some(raw) = &field.info.signature {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &field.info.desc, class_params) => {
-                rendered = signature::render_type(&sig);
+                rendered = signature::render_type(&sig, &class_spelling(table));
             }
             Ok(_) => diags.push(DiagError::new(
                 Stage::Emit,
@@ -601,6 +623,61 @@ fn render_field(
     }
     line.push(';');
     Ok((vec![line], diags))
+}
+
+/// The rollback state of one class-level static initializer (ADR 0029 §5):
+/// rendered lines on success, or defaulted fields plus the single
+/// `StaticInitDropped` diagnostic on failure.
+struct StaticInitRollback {
+    output: Option<(Vec<String>, Vec<DiagError>)>,
+    dropped_fields: Option<Vec<FieldDecl>>,
+    drop_diag: Option<DiagError>,
+}
+
+fn static_init_with_rollback(
+    class: &ClassDecl,
+    table: &NameTable,
+    indent: usize,
+    class_params: &[signature::TypeParam],
+    captures: Option<&CaptureMap<'_>>,
+) -> StaticInitRollback {
+    let mut rollback = StaticInitRollback {
+        output: None,
+        dropped_fields: None,
+        drop_diag: None,
+    };
+    let Some(static_init) = &class.static_init else {
+        return rollback;
+    };
+    match render_static_init(
+        static_init,
+        class,
+        table,
+        indent,
+        None,
+        class_params,
+        captures,
+    ) {
+        Ok(rendered) => rollback.output = Some(rendered),
+        Err(error) => {
+            let mut fields = class.fields.clone();
+            let defaulted = super::default_blank_static_finals(&mut fields);
+            rollback.dropped_fields = Some(fields);
+            rollback.drop_diag = Some(
+                DiagError::new(
+                    Stage::Emit,
+                    DiagCode::StaticInitDropped,
+                    format!(
+                        "the static initializer of {} could not be rendered ({}); dropped the block and default-initialized {defaulted} blank final field(s)",
+                        class.name.source_name(),
+                        error.message
+                    ),
+                )
+                .for_class(class.name.clone()),
+            );
+        }
+    }
+    rollback
 }
 
 fn render_static_init(
@@ -772,8 +849,12 @@ fn method_signature(
         match signature::parse_method(raw.as_str()) {
             Ok(sig) if signature::validate_method(&sig, &visible_desc, class_params) => {
                 let mut line = pad.clone();
+                line.push_str(&method_annotation_prefix(method, &pad));
                 line.push_str(&method_modifiers(method, class));
-                line.push_str(&signature::render_type_params(&sig.type_params));
+                line.push_str(&signature::render_type_params(
+                    &sig.type_params,
+                    &class_spelling(table),
+                ));
                 // A constructor omits its return type; every other method,
                 // including a void one, must spell it. Otherwise a generic
                 // `void add(T)` signature becomes `add(T)`.
@@ -784,7 +865,7 @@ fn method_signature(
                         signature::TypeSig::Primitive(crate::model::Primitive::Void)
                     )
                 {
-                    line.push_str(&signature::render_type(&sig.ret));
+                    line.push_str(&signature::render_type(&sig.ret, &class_spelling(table)));
                     line.push(' ');
                 }
                 line.push_str(&name);
@@ -816,7 +897,10 @@ fn method_signature(
                         .map(|class| table.class_name(class))
                         .collect()
                 } else {
-                    sig.throws.iter().map(signature::render_type).collect()
+                    sig.throws
+                        .iter()
+                        .map(|ty| signature::render_type(ty, &class_spelling(table)))
+                        .collect()
                 };
                 if !throws.is_empty() {
                     line.push_str(" throws ");
@@ -865,15 +949,16 @@ fn render_params_with_types(
     let varargs = method.info.flags.contains(AccessFlags::VARARGS);
     let last = method.info.desc.params.len().saturating_sub(1);
     for (index, param) in method.info.desc.params.iter().enumerate() {
+        let param_slot = descriptor_param_slot(method, index, slot);
         if index >= visible {
-            let name = param_name(method, slot, index)?;
+            let name = param_name(method, param_slot, index)?;
             let signature_index = index.saturating_sub(signature_offset);
             let mut text = if index < signature_offset {
-                table.type_name(param)
+                table.checked_type_name(param)?
             } else {
                 match types.get(signature_index) {
-                    Some(ty) => signature::render_type(ty),
-                    None => table.type_name(param),
+                    Some(ty) => signature::render_type(ty, &class_spelling(table)),
+                    None => table.checked_type_name(param)?,
                 }
             };
             if varargs
@@ -882,7 +967,10 @@ fn render_params_with_types(
                 && index >= signature_offset
             {
                 if let Some(signature::TypeSig::Array(elem)) = types.get(signature_index) {
-                    text = format!("{}...", signature::render_type(elem));
+                    text = format!(
+                        "{}...",
+                        signature::render_type(elem, &class_spelling(table))
+                    );
                 } else {
                     text.push_str("...");
                 }
@@ -901,17 +989,31 @@ fn visible_descriptor(desc: &MethodDescriptor, elided: usize) -> MethodDescripto
     }
 }
 
+/// The single `@Override` print site shared by `method_signature` and
+/// `method_signature_fallback` (and therefore by `render_method`). The caller
+/// has already emitted the leading indent; this adds the annotation line and
+/// the indent for the modifiers line that follows (ADR 0030 §5, spec §6.4).
+fn method_annotation_prefix(method: &MethodDecl, pad: &str) -> String {
+    if method.override_annotation {
+        format!("@Override\n{pad}")
+    } else {
+        String::new()
+    }
+}
+
 fn method_signature_fallback(
     method: &MethodDecl,
     class: &ClassDecl,
     table: &NameTable,
-    _indent: usize,
+    indent: usize,
 ) -> Result<String, DiagError> {
-    let mut line = method_modifiers(method, class);
+    let pad = "    ".repeat(indent);
+    let mut line = method_annotation_prefix(method, &pad);
+    line.push_str(&method_modifiers(method, class));
     if &*method.info.name == "<init>" {
         line.push_str(&source_simple_name(class));
     } else {
-        line.push_str(&table.type_name(&method.info.desc.ret));
+        line.push_str(&table.checked_type_name(&method.info.desc.ret)?);
         line.push(' ');
         line.push_str(&method.info.name);
     }
@@ -990,8 +1092,9 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
         .accessor_marker
         .then(|| method.info.desc.params.len().saturating_sub(1));
     for (index, param) in method.info.desc.params.iter().enumerate() {
+        let param_slot = descriptor_param_slot(method, index, slot);
         if index >= visible {
-            let name = param_name(method, slot, index)?;
+            let name = param_name(method, param_slot, index)?;
             // A kept accessor constructor's marker parameter is spelled
             // `Object` so the marker type never reaches the source.
             let ty = if Some(index) == marker {
@@ -999,18 +1102,30 @@ fn render_params(method: &MethodDecl, table: &NameTable) -> Result<String, DiagE
             } else {
                 param.clone()
             };
-            let mut text = format!("{} {name}", table.type_name(&ty));
+            let mut text = format!("{} {name}", table.checked_type_name(&ty)?);
             if method.info.flags.contains(AccessFlags::VARARGS)
                 && index + 1 == method.info.desc.params.len()
             {
                 let element = param.element_type().unwrap_or_else(|| param.clone());
-                text = format!("{}... {name}", table.type_name(&element));
+                text = format!("{}... {name}", table.checked_type_name(&element)?);
             }
             params.push(text);
         }
         slot = slot.saturating_add(param.slot_width());
     }
     Ok(params.join(", "))
+}
+
+/// The JVM slot a descriptor parameter is named from. A rewritten descriptor
+/// (local class capture folding) records the original slots in `param_slots`;
+/// otherwise the descriptor's own order derives them from `sequential`.
+fn descriptor_param_slot(method: &MethodDecl, index: usize, sequential: u16) -> u16 {
+    method
+        .param_slots
+        .as_ref()
+        .and_then(|slots| slots.get(index))
+        .copied()
+        .unwrap_or(sequential)
 }
 
 fn param_name(method: &MethodDecl, slot: u16, index: usize) -> Result<String, DiagError> {
@@ -1145,11 +1260,11 @@ fn render_local_type(
     name: &str,
 ) -> Result<String, DiagError> {
     let resolved = body.types.resolved(ty);
-    let mut rendered = table.type_name(&resolved);
+    let mut rendered = table.checked_type_name(&resolved)?;
     if let Some(raw) = body.types.get(ty).and_then(|var| var.signature.as_ref()) {
         match signature::parse_field(raw.as_str()) {
             Ok(sig) if signature::validate_field(&sig, &resolved, class_params) => {
-                rendered = signature::render_type(&sig);
+                rendered = signature::render_type(&sig, &class_spelling(table));
             }
             Ok(_) => diags.push(
                 DiagError::new(
@@ -1187,6 +1302,15 @@ fn render_stmt(
     class_params: &[signature::TypeParam],
 ) -> Result<(), DiagError> {
     let pad = "    ".repeat(indent);
+    // A `<clinit>` ends with the JVM's `return`, which has no statement form
+    // inside `static {}`. `render_static_init` skips a top-level one, but
+    // structure folds the terminal return into a branch when the method's last
+    // block is a merge point, so skip it wherever it lands. It is always the
+    // method's terminal instruction, so no statement can follow it in the same
+    // scope (ADR 0029 §1: the block keeps statement order, minus `return`).
+    if blank_static_finals.is_some() && matches!(stmt, Stmt::Return(None)) {
+        return Ok(());
+    }
     match stmt {
         Stmt::Seq(stmts) => {
             for stmt in stmts {
@@ -1480,22 +1604,16 @@ fn render_stmt(
             update,
             body: loop_body,
         } => {
-            let init = init
-                .iter()
-                .map(|stmt| {
-                    for_clause_text(
-                        stmt,
-                        body,
-                        class,
-                        table,
-                        blank_static_finals,
-                        diags,
-                        method_index,
-                        captures,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
+            let init = for_init_text(
+                init,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             let cond = match cond {
                 Some(cond) => expr_text(
                     cond,
@@ -1511,22 +1629,16 @@ fn render_stmt(
                 )?,
                 None => String::new(),
             };
-            let update = update
-                .iter()
-                .map(|stmt| {
-                    for_clause_text(
-                        stmt,
-                        body,
-                        class,
-                        table,
-                        blank_static_finals,
-                        diags,
-                        method_index,
-                        captures,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
+            let update = for_update_text(
+                update,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )?;
             out.push(format!("{pad}for ({init}; {cond}; {update}) {{"));
             render_stmt(
                 loop_body,
@@ -1667,7 +1779,7 @@ fn render_stmt(
                     )?;
                     declared.push(format!(
                         "{} {name} = {init}",
-                        table.type_name(&body.types.resolved(resource.ty))
+                        table.checked_type_name(&body.types.resolved(resource.ty))?
                     ));
                 }
                 header = format!(" ({})", declared.join("; "));
@@ -1805,6 +1917,42 @@ fn render_stmt(
             out.push(format!("{pad}throw {};", init_expr(&text, &pad)));
             Ok(())
         }
+        Stmt::Assert { cond, detail } => {
+            let cond = expr_text(
+                cond,
+                &body.types,
+                Some(&body.vars),
+                captures,
+                class,
+                table,
+                &TypeRef::boolean(),
+                PREC_TERNARY,
+                diags,
+                method_index,
+            )?;
+            let cond = init_expr(&cond, &pad);
+            match detail {
+                Some(detail) => {
+                    let expected = body.types.resolved(detail.ty);
+                    let detail = expr_text(
+                        detail,
+                        &body.types,
+                        Some(&body.vars),
+                        captures,
+                        class,
+                        table,
+                        &expected,
+                        PREC_TERNARY,
+                        diags,
+                        method_index,
+                    )?;
+                    let detail = init_expr(&detail, &pad);
+                    out.push(format!("{pad}assert {cond} : {detail};"));
+                }
+                None => out.push(format!("{pad}assert {cond};")),
+            }
+            Ok(())
+        }
         Stmt::LocalClass(class) => {
             let map = class_capture_map(class);
             render_class(class, table, indent, out, diags, Some(&map))
@@ -1868,8 +2016,74 @@ fn stmt_completes(stmt: &Stmt) -> bool {
                 stmt_completes(body) || catches.iter().any(|clause| stmt_completes(&clause.body))
             }
         },
+        Stmt::Switch { cases, default, .. } => switch_completes(cases, default.as_deref()),
         Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
         _ => true,
+    }
+}
+
+/// JLS 14.21 for a rendered `switch`: without a `default` it can be skipped;
+/// with one it completes normally only when some label path reaches the end
+/// of the switch or an exiting `break`. A non-falling case whose body
+/// completes normally gets a `break;` from the renderer, so it exits too.
+fn switch_completes(cases: &[crate::ir::body::SwitchCase], default: Option<&Stmt>) -> bool {
+    let has_default = default.is_some() || cases.iter().any(|case| case.is_default);
+    if !has_default {
+        return true;
+    }
+    let default_exits = default.is_some_and(stmt_exits_switch_normally);
+    let mut any = default_exits;
+    let mut next = default_exits;
+    for (index, case) in cases.iter().enumerate().rev() {
+        let exits = if case.falls_through {
+            if index + 1 == cases.len() {
+                default.is_none_or(|_| default_exits)
+            } else {
+                next
+            }
+        } else {
+            case.body.last().is_none_or(stmt_exits_switch_normally)
+                || case.body.iter().any(stmt_has_switch_break)
+        };
+        any |= exits;
+        next = exits;
+    }
+    any
+}
+
+/// The statement ends by leaving the switch: either it completes normally
+/// (the renderer appends a `break;` when the case does not fall through) or
+/// an explicit `break` inside it exits this switch.
+fn stmt_exits_switch_normally(stmt: &Stmt) -> bool {
+    stmt_completes(stmt) || stmt_has_switch_break(stmt)
+}
+
+/// A `break` in `stmt` that targets the enclosing switch. Breaks caught by a
+/// nested loop or switch are not counted; labeled breaks are left out.
+fn stmt_has_switch_break(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Break(None) => true,
+        Stmt::Break(Some(_)) => false,
+        Stmt::Seq(stmts) => stmts.iter().any(stmt_has_switch_break),
+        Stmt::If { then_, else_, .. } => {
+            stmt_has_switch_break(then_) || else_.as_deref().is_some_and(stmt_has_switch_break)
+        }
+        Stmt::Try {
+            body,
+            catches,
+            finally_,
+            ..
+        } => {
+            stmt_has_switch_break(body)
+                || catches
+                    .iter()
+                    .any(|clause| stmt_has_switch_break(&clause.body))
+                || finally_.as_deref().is_some_and(stmt_has_switch_break)
+        }
+        Stmt::Synchronized { body, .. } | Stmt::Labeled { body, .. } => stmt_has_switch_break(body),
+        // A break inside a nested loop/switch/local class targets that
+        // construct (or another method), not this switch.
+        _ => false,
     }
 }
 
@@ -1902,7 +2116,142 @@ fn assign_text(target: &str, op: Option<BinOpKind>, value: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn for_clause_text(
+fn for_init_text(
+    init: &[Stmt],
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    if init.is_empty() {
+        return Ok(String::new());
+    }
+    let declarations = init
+        .iter()
+        .filter(|stmt| matches!(stmt, Stmt::VarDecl { .. }))
+        .count();
+    if declarations == init.len() {
+        // One `LocalVariableDeclaration` (JLS 8 §14.4): a single type followed
+        // by the declarator list, so the type is printed exactly once. Two
+        // different types have no source form and must not be merged.
+        let ty = match init.first() {
+            Some(Stmt::VarDecl { ty, .. }) => body.types.resolved(*ty),
+            _ => TypeRef::Unknown,
+        };
+        let uniform = init.iter().all(|stmt| {
+            matches!(stmt, Stmt::VarDecl { ty: other, .. } if body.types.resolved(*other) == ty)
+        });
+        if !uniform {
+            return Err(for_clause_error(
+                "for initializer declares more than one type",
+            ));
+        }
+        let mut text = table.checked_type_name(&ty)?;
+        let declarators = init
+            .iter()
+            .map(|stmt| {
+                for_declarator_text(stmt, body, class, table, diags, method_index, captures)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        text.push(' ');
+        text.push_str(&declarators.join(", "));
+        return Ok(text);
+    }
+    if declarations == 0 {
+        let clauses = init
+            .iter()
+            .map(|stmt| {
+                for_expr_clause_text(
+                    stmt,
+                    body,
+                    class,
+                    table,
+                    blank_static_finals,
+                    diags,
+                    method_index,
+                    captures,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(clauses.join(", "));
+    }
+    Err(for_clause_error(
+        "for initializer mixes declarations and expressions",
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn for_update_text(
+    update: &[Stmt],
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    blank_static_finals: Option<&BTreeSet<&str>>,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    let clauses = update
+        .iter()
+        .map(|stmt| {
+            for_expr_clause_text(
+                stmt,
+                body,
+                class,
+                table,
+                blank_static_finals,
+                diags,
+                method_index,
+                captures,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(clauses.join(", "))
+}
+
+fn for_clause_error(message: &str) -> DiagError {
+    DiagError::new(Stage::Emit, DiagCode::Unrepresentable, message)
+}
+
+/// One declarator of a `for` header: `name` or `name = init`.
+#[allow(clippy::too_many_arguments)]
+fn for_declarator_text(
+    stmt: &Stmt,
+    body: &Body,
+    class: &ClassDecl,
+    table: &NameTable,
+    diags: &mut Vec<DiagError>,
+    method_index: Option<usize>,
+    captures: Option<&CaptureMap<'_>>,
+) -> Result<String, DiagError> {
+    let Stmt::VarDecl { local, ty, init } = stmt else {
+        return Err(for_clause_error("not a declarator"));
+    };
+    let name = local_name(body, *local)?;
+    let Some(init) = init else {
+        return Ok(name);
+    };
+    let value = expr_text(
+        init,
+        &body.types,
+        Some(&body.vars),
+        captures,
+        class,
+        table,
+        &body.types.resolved(*ty),
+        PREC_TERNARY,
+        diags,
+        method_index,
+    )?;
+    Ok(format!("{name} = {value}"))
+}
+
+/// One entry of a `ForInit`/`ForUpdate` expression list.
+#[allow(clippy::too_many_arguments)]
+fn for_expr_clause_text(
     stmt: &Stmt,
     body: &Body,
     class: &ClassDecl,
@@ -1913,27 +2262,9 @@ fn for_clause_text(
     captures: Option<&CaptureMap<'_>>,
 ) -> Result<String, DiagError> {
     match stmt {
-        Stmt::VarDecl { local, ty, init } => {
-            let name = local_name(body, *local)?;
-            let mut text = format!("{} {name}", table.type_name(&body.types.resolved(*ty)));
-            if let Some(init) = init {
-                let value = expr_text(
-                    init,
-                    &body.types,
-                    Some(&body.vars),
-                    captures,
-                    class,
-                    table,
-                    &body.types.resolved(*ty),
-                    PREC_TERNARY,
-                    diags,
-                    method_index,
-                )?;
-                text.push_str(" = ");
-                text.push_str(&value);
-            }
-            Ok(text)
-        }
+        Stmt::VarDecl { .. } => Err(for_clause_error(
+            "declaration cannot be rendered in an expression list",
+        )),
         Stmt::Assign { target, op, value } => {
             let target = lvalue_text(
                 target,
@@ -1971,9 +2302,7 @@ fn for_clause_text(
             diags,
             method_index,
         ),
-        _ => Err(DiagError::new(
-            Stage::Emit,
-            DiagCode::Unrepresentable,
+        _ => Err(for_clause_error(
             "statement cannot be rendered in a for clause",
         )),
     }
@@ -2033,7 +2362,7 @@ fn lvalue_text(
                 class,
                 table,
                 &body.types.resolved(array.ty),
-                PREC_POSTFIX,
+                array_operand_precedence(array),
                 diags,
                 method_index,
             )?;
@@ -2092,6 +2421,21 @@ const PREC_MUL: u8 = 12;
 const PREC_UNARY: u8 = 14;
 const PREC_POSTFIX: u8 = 15;
 const PREC_ATOM: u8 = 16;
+
+/// The minimum precedence of an array-access operand.
+///
+/// `new T[n]` is an array creation, not a primary: JLS 8 §15.10.1 puts `Dims`
+/// before the trailing brackets, so `new byte[1][]` followed by `[0]` would read
+/// `new byte[1][][0]` and be rejected. `(new byte[1][])[0]` is the legal form.
+/// `new T[]{...}[i]` (`ArrayInit`) and `new int[3].length` are primaries and
+/// stay unparenthesized (ADR 0031 decision two).
+fn array_operand_precedence(array: &Expr) -> u8 {
+    if matches!(array.kind, ExprKind::NewArray { .. }) {
+        PREC_ATOM
+    } else {
+        PREC_POSTFIX
+    }
+}
 
 /// The enclosing class at `level` (0 = top-level) of a member-nested binary
 /// name. `nest` only emits `OuterThis` for member classes, whose binary names
@@ -2262,6 +2606,13 @@ fn expr_text_inner(
         )
     };
     match &expr.kind {
+        ExprKind::Const(Constant::Class(ty)) => {
+            // ADR 0033 §3: a class literal is a *source type name*, so it goes
+            // through the name table, not through the constant-pool literal
+            // (`Constant::java_literal` keeps the dotted dump spelling).
+            let text = table.checked_type_name(ty)?;
+            Ok((format!("{text}.class"), PREC_ATOM))
+        }
         ExprKind::Const(constant) => {
             let text = format_constant(constant).ok_or_else(|| {
                 DiagError::new(
@@ -2352,7 +2703,7 @@ fn expr_text_inner(
             }
         }
         ExprKind::ArrayLoad { array, index } => {
-            let array = child(array, PREC_POSTFIX, diags)?;
+            let array = child(array, array_operand_precedence(array), diags)?;
             let index = child(index, PREC_TERNARY, diags)?;
             Ok((format!("{array}[{index}]"), PREC_POSTFIX))
         }
@@ -2435,7 +2786,7 @@ fn expr_text_inner(
         ExprKind::New(class) => Ok((format!("new {}()", table.class_name(class)), PREC_POSTFIX)),
         ExprKind::NewArray { elem, dims } => {
             let (base, rank) = array_base_rank(elem);
-            let mut text = format!("new {}", table.type_name(base));
+            let mut text = format!("new {}", table.checked_type_name(base)?);
             for dim in dims {
                 text.push('[');
                 text.push_str(&child(dim, PREC_TERNARY, diags)?);
@@ -2455,7 +2806,7 @@ fn expr_text_inner(
             Ok((
                 format!(
                     "new {}[] {{ {} }}",
-                    table.type_name(base),
+                    table.checked_type_name(base)?,
                     values.join(", ")
                 ),
                 PREC_POSTFIX,
@@ -2463,7 +2814,10 @@ fn expr_text_inner(
         }
         ExprKind::Cast { value, to } => {
             let value = child(value, PREC_UNARY, diags)?;
-            Ok((format!("({}) {value}", table.type_name(to)), PREC_UNARY))
+            Ok((
+                format!("({}) {value}", table.checked_type_name(to)?),
+                PREC_UNARY,
+            ))
         }
         ExprKind::BinOp { op, lhs, rhs } => {
             let precedence = binop_precedence(*op);
@@ -2482,7 +2836,7 @@ fn expr_text_inner(
         ExprKind::InstanceOf { value, ty } => {
             let value = child(value, PREC_REL, diags)?;
             Ok((
-                format!("{value} instanceof {}", table.type_name(ty)),
+                format!("{value} instanceof {}", table.checked_type_name(ty)?),
                 PREC_REL,
             ))
         }
@@ -2859,8 +3213,8 @@ fn render_anonymous_lambda(
         .params
         .iter()
         .zip(&argument_names)
-        .map(|(ty, name)| format!("{} {name}", table.type_name(ty)))
-        .collect::<Vec<_>>()
+        .map(|(ty, name)| Ok(format!("{} {name}", table.checked_type_name(ty)?)))
+        .collect::<Result<Vec<_>, DiagError>>()?
         .join(", ");
     let mut preamble = Vec::with_capacity(params.len());
     for (index, local) in params.iter().enumerate() {
@@ -2890,10 +3244,10 @@ fn render_anonymous_lambda(
         &[],
     )?;
 
-    let mut text = format!("new {}() {{\n", table.type_name(target));
+    let mut text = format!("new {}() {{\n", table.checked_type_name(target)?);
     text.push_str(&format!(
         "    public {} {}({parameters}) {{\n",
-        table.type_name(&anon.desc.ret),
+        table.checked_type_name(&anon.desc.ret)?,
         anon.name
     ));
     for line in preamble {
@@ -2957,3 +3311,728 @@ impl RootFirst for Stmt {
 
 #[allow(dead_code)]
 fn _class_ref(_: &ClassRef) {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ir::table::VarInfo;
+    use crate::ir::unit::{ClassKind, MethodId};
+    use crate::ir::value::LocalId;
+    use crate::model::{ClassFile, MethodInfo};
+
+    fn ctx() -> ClassFile {
+        ClassFile {
+            major: 52,
+            access: AccessFlags::PUBLIC,
+            signature: None,
+            this_class: ClassRef::new("T"),
+            super_class: Some(ClassRef::new("java/lang/Object")),
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            inner_classes: Vec::new(),
+            enclosing: None,
+            source_file: None,
+        }
+    }
+
+    fn unit_with(body: Body) -> Unit {
+        let method = MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::STATIC,
+                name: Arc::from("f"),
+                desc: MethodDescriptor::parse("()V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(body),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            override_annotation: false,
+            stub: None,
+            param_slots: None,
+        };
+        Unit {
+            package: None,
+            root: ClassDecl {
+                name: ClassRef::new("T"),
+                kind: ClassKind::TopLevel,
+                inner_name: None,
+                standalone: false,
+                captures: Vec::new(),
+                initializer: None,
+                flags: AccessFlags::PUBLIC,
+                super_: Some(ClassRef::new("java/lang/Object")),
+                interfaces: Vec::new(),
+                signature: None,
+                fields: Vec::new(),
+                methods: vec![method],
+                static_init: None,
+                inner: Vec::new(),
+                enum_constants: Vec::new(),
+            },
+            diags: Vec::new(),
+        }
+    }
+
+    fn field(
+        flags: AccessFlags,
+        name: &str,
+        desc: TypeRef,
+        constant: Option<Constant>,
+    ) -> FieldDecl {
+        FieldDecl {
+            info: Arc::new(crate::model::FieldInfo {
+                flags,
+                name: Arc::from(name),
+                desc,
+                signature: None,
+                constant,
+            }),
+            init: None,
+        }
+    }
+
+    /// `static { monitor_enter(1); }`: the renderer refuses a bare monitor
+    /// (`SyncUnpaired`), which is the shortest deterministic static-initializer
+    /// rendering failure.
+    fn unprintable_static_init() -> Body {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        Body {
+            root: Stmt::Seq(vec![
+                Stmt::MonitorEnter(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        }
+    }
+
+    fn render_test_unit() -> Unit {
+        let mut unit = unit_with(body(Stmt::Empty));
+        unit.root.fields = vec![
+            field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "COMPUTED",
+                TypeRef::int(),
+                None,
+            ),
+            field(
+                AccessFlags::STATIC | AccessFlags::FINAL,
+                "TAG",
+                TypeRef::Class(ClassRef::new("java/lang/String")),
+                None,
+            ),
+            field(AccessFlags::STATIC, "flow", TypeRef::int(), None),
+        ];
+        unit
+    }
+
+    fn local(local: LocalId, ty: crate::ir::table::TypeVarId) -> Expr {
+        Expr::new(ExprKind::Local(local), ty, 0)
+    }
+
+    fn decl(local: LocalId, ty: crate::ir::table::TypeVarId, init: Option<Expr>) -> Stmt {
+        Stmt::VarDecl { local, ty, init }
+    }
+
+    fn assign(target: LocalId, value: Expr) -> Stmt {
+        Stmt::Assign {
+            target: LValue::Local(target),
+            op: None,
+            value,
+        }
+    }
+
+    fn body(root: Stmt) -> Body {
+        Body {
+            root,
+            types: TypeTable::default(),
+            vars: VarTable::default(),
+        }
+    }
+
+    /// Names come from the `names` pass (ADR 0006); a body under test declares
+    /// its own so the renderer can print them.
+    fn named(mut body: Body, locals: &[(LocalId, &str)]) -> Body {
+        for (local, name) in locals {
+            let ty = body.types.add_resolved(TypeRef::int());
+            body.vars.insert(VarInfo {
+                local: *local,
+                name: Some(Arc::from(*name)),
+                ty,
+                decl_bci: Some(0),
+                range: None,
+                is_param: false,
+                is_this: false,
+                synthetic: false,
+            });
+        }
+        body
+    }
+
+    /// `ForInit` is optional: an empty list prints nothing between the
+    /// parentheses (`for (; cond; update)`).
+    #[test]
+    fn an_empty_initializer_prints_nothing() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: Vec::new(),
+            cond: Some(Expr::new(
+                ExprKind::BinOp {
+                    op: BinOpKind::Lt,
+                    lhs: Box::new(local(i, int)),
+                    rhs: Box::new(Expr::new(ExprKind::Const(Constant::Int(3)), int, 0)),
+                },
+                int,
+                0,
+            )),
+            update: vec![assign(
+                i,
+                Expr::new(
+                    ExprKind::BinOp {
+                        op: BinOpKind::Add,
+                        lhs: Box::new(local(i, int)),
+                        rhs: Box::new(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+                    },
+                    int,
+                    0,
+                ),
+            )],
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("for (; i < 3;"),
+            "expected an empty initializer, got:\n{}",
+            output.source
+        );
+    }
+
+    /// JLS 8 §14.4: one `LocalVariableDeclaration` prints its type once and
+    /// then the declarator list; a declarator may omit the initializer.
+    #[test]
+    fn one_type_covers_every_declarator() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        let j = LocalId::new(2, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                decl(j, int, None),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i"), (j, "j")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("for (int i = 0, j; ; ) {"),
+            "expected one type for the declarator list, got:\n{}",
+            output.source
+        );
+    }
+
+    /// A header mixing a declaration and an expression has no legal source
+    /// form: the method degrades, it never prints the mix.
+    #[test]
+    fn a_mixed_initializer_is_a_method_placeholder() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                assign(i, Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            output.source.contains("UnsupportedOperationException"),
+            "the method body must be a placeholder:\n{}",
+            output.source
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    /// Two declared types cannot share one header; the second declaration is
+    /// the violation, not a reason to print `int i = 0, long k = 1L`.
+    #[test]
+    fn two_declared_types_are_a_method_placeholder() {
+        use crate::model::Primitive;
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let long = body.types.add_resolved(TypeRef::Primitive(Primitive::Long));
+        let i = LocalId::new(1, 0);
+        let k = LocalId::new(2, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: vec![
+                decl(
+                    i,
+                    int,
+                    Some(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                ),
+                decl(
+                    k,
+                    long,
+                    Some(Expr::new(ExprKind::Const(Constant::Long(1)), long, 0)),
+                ),
+            ],
+            cond: None,
+            update: Vec::new(),
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i"), (k, "k")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    fn new_array(
+        elem: TypeRef,
+        dims: Vec<i32>,
+        ty: crate::ir::table::TypeVarId,
+        int: crate::ir::table::TypeVarId,
+    ) -> Expr {
+        Expr::new(
+            ExprKind::NewArray {
+                elem,
+                dims: dims
+                    .into_iter()
+                    .map(|dim| Expr::new(ExprKind::Const(Constant::Int(dim)), int, 0))
+                    .collect(),
+            },
+            ty,
+            0,
+        )
+    }
+
+    /// JLS 8 §15.10.1: `new T[n]` is not a primary, so an array access on it
+    /// needs parentheses. `new byte[1][]` + `[0]` would read `new byte[1][][0]`.
+    #[test]
+    fn a_new_array_operand_is_parenthesized() {
+        use crate::model::Primitive;
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let byte_1 = TypeRef::Array(Box::new(TypeRef::Primitive(Primitive::Byte)), 1);
+        let byte_2 = TypeRef::Array(Box::new(TypeRef::Primitive(Primitive::Byte)), 2);
+        let byte_1_ty = types.add_resolved(byte_1.clone());
+        let byte_2_ty = types.add_resolved(byte_2.clone());
+        let p = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![
+            Stmt::VarDecl {
+                local: p,
+                ty: byte_1_ty,
+                init: None,
+            },
+            Stmt::Assign {
+                target: LValue::Array {
+                    array: Box::new(new_array(byte_2, vec![1], byte_2_ty, int)),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                op: None,
+                value: local(p, byte_1_ty),
+            },
+        ]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(p, "p")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("(new byte[1][])[0] = p;"),
+            "expected a parenthesized array creation, got:\n{}",
+            output.source
+        );
+    }
+
+    /// The read form takes the same rule.
+    #[test]
+    fn a_new_array_read_operand_is_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1 = TypeRef::Array(Box::new(TypeRef::int()), 1);
+        let int_1_ty = types.add_resolved(int_1);
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::ArrayLoad {
+                    array: Box::new(new_array(
+                        TypeRef::Array(Box::new(TypeRef::int()), 1),
+                        vec![3],
+                        int_1_ty,
+                        int,
+                    )),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("int v = (new int[3])[0];"),
+            "expected a parenthesized array creation, got:\n{}",
+            output.source
+        );
+    }
+
+    /// An array initializer is a primary: no parentheses (ADR 0031 §二).
+    #[test]
+    fn an_array_initializer_operand_is_not_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1_ty = types.add_resolved(TypeRef::Array(Box::new(TypeRef::int()), 1));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::ArrayLoad {
+                    array: Box::new(Expr::new(
+                        ExprKind::ArrayInit {
+                            elem: TypeRef::Array(Box::new(TypeRef::int()), 1),
+                            values: vec![
+                                Expr::new(ExprKind::Const(Constant::Int(1)), int, 0),
+                                Expr::new(ExprKind::Const(Constant::Int(2)), int, 0),
+                            ],
+                        },
+                        int_1_ty,
+                        0,
+                    )),
+                    index: Box::new(Expr::new(ExprKind::Const(Constant::Int(0)), int, 0)),
+                },
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("new int[] { 1, 2 }[0]"),
+            "an initializer is a primary and needs no parentheses, got:\n{}",
+            output.source
+        );
+    }
+
+    /// `.length` binds tighter than a creation already does.
+    #[test]
+    fn a_length_on_a_new_array_is_not_parenthesized() {
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        let int_1_ty = types.add_resolved(TypeRef::Array(Box::new(TypeRef::int()), 1));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: int,
+            init: Some(Expr::new(
+                ExprKind::Length(Box::new(new_array(
+                    TypeRef::Array(Box::new(TypeRef::int()), 1),
+                    vec![3],
+                    int_1_ty,
+                    int,
+                ))),
+                int,
+                0,
+            )),
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "v")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output.source.contains("new int[3].length"),
+            "a creation is a primary for `.length`, got:\n{}",
+            output.source
+        );
+    }
+
+    /// A `TypeRef::Class` that still carries a descriptor is an internal
+    /// invariant violation: release degrades the method, it never prints `[I`.
+    #[test]
+    fn a_descriptor_type_name_is_a_method_placeholder() {
+        let mut types = TypeTable::default();
+        let descriptor = types.add_resolved(TypeRef::Class(ClassRef::new("[I")));
+        let v = LocalId::new(1, 0);
+        let root = Stmt::Seq(vec![Stmt::VarDecl {
+            local: v,
+            ty: descriptor,
+            init: None,
+        }]);
+        let mut body = body(root);
+        body.types = types;
+        let unit = unit_with(named(body, &[(v, "a")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("[I"),
+            "a descriptor must never be printed:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("UnsupportedOperationException"),
+            "the method body must be a placeholder:\n{}",
+            output.source
+        );
+    }
+
+    /// `ForUpdate` is a `StatementExpressionList`: a declaration there is not
+    /// a statement.
+    #[test]
+    fn a_declaration_in_the_update_is_a_method_placeholder() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let i = LocalId::new(1, 0);
+        body.root = Stmt::Seq(vec![Stmt::For {
+            init: Vec::new(),
+            cond: Some(Expr::new(ExprKind::Const(Constant::Int(1)), int, 0)),
+            update: vec![decl(i, int, None)],
+            body: Box::new(Stmt::Seq(Vec::new())),
+        }]);
+        let unit = unit_with(named(body, &[(i, "i")]));
+        let output = render(&unit, &ctx()).expect("render");
+        assert!(
+            output
+                .diags
+                .iter()
+                .any(|diag| diag.code == DiagCode::Unrepresentable),
+            "expected Unrepresentable, got {:?}",
+            output.diags
+        );
+        assert!(
+            !output.source.contains("for ("),
+            "no illegal header may be printed:\n{}",
+            output.source
+        );
+    }
+
+    /// ADR 0029 §5 / spec §6.1: a `static {}` that fails while rendering is
+    /// not a class-level failure. Both scratch buffers are dropped, the field
+    /// table is cloned with the blank finals defaulted, and the class is
+    /// written field-first — the block never reaches the output.
+    #[test]
+    fn a_static_initializer_that_fails_to_render_is_dropped() {
+        let mut unit = render_test_unit();
+        unit.root.static_init = Some(unprintable_static_init());
+        let output = render(&unit, &ctx()).expect("the class is written");
+        assert!(
+            !output.source.contains("static {"),
+            "the dropped block must not be printed:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static final int COMPUTED = 0;"),
+            "the blank final gets the JVM default:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static final String TAG = null;"),
+            "every reference blank final is defaulted:\n{}",
+            output.source
+        );
+        assert!(
+            output.source.contains("static int flow;"),
+            "a non-final static keeps its blank declaration:\n{}",
+            output.source
+        );
+        let dropped: Vec<&DiagError> = output
+            .diags
+            .iter()
+            .filter(|diag| diag.code == DiagCode::StaticInitDropped)
+            .collect();
+        assert_eq!(dropped.len(), 1, "one root cause, one diagnostic");
+        assert_eq!(dropped[0].stage, Stage::Emit);
+        assert_eq!(
+            dropped[0].owner(),
+            Some(&ClassRef::new("T")),
+            "render diagnostics name the declaration they belong to"
+        );
+        assert!(
+            dropped[0].message.contains("default-initialized 2"),
+            "the message counts the defaulted fields: {}",
+            dropped[0].message
+        );
+        assert!(
+            !output.source.contains("SyncUnpaired") && !output.source.contains("monitor operation"),
+            "the failed buffer is discarded, not printed:\n{}",
+            output.source
+        );
+    }
+
+    /// Spec §6.1: the block still renders after the fields in the output, even
+    /// though it is computed first.
+    #[test]
+    fn fields_render_before_the_static_block() {
+        let mut unit = render_test_unit();
+        let mut types = TypeTable::default();
+        let int = types.add_resolved(TypeRef::int());
+        unit.root.static_init = Some(Body {
+            root: Stmt::Seq(vec![
+                Stmt::Assign {
+                    op: None,
+                    target: LValue::Field {
+                        target: None,
+                        owner: ClassRef::new("T"),
+                        name: Arc::from("COMPUTED"),
+                        desc: TypeRef::int(),
+                        is_static: true,
+                    },
+                    value: Expr::new(ExprKind::Const(Constant::Int(3)), int, 0),
+                },
+                Stmt::Return(None),
+            ]),
+            types,
+            vars: VarTable::default(),
+        });
+        let output = render(&unit, &ctx()).expect("render");
+        let field_line = output
+            .source
+            .find("static final int COMPUTED;")
+            .expect("the blank final keeps a blank declaration");
+        let block = output
+            .source
+            .find("static {")
+            .expect("the block survives a printable body");
+        assert!(
+            field_line < block,
+            "fields precede the block:\n{}",
+            output.source
+        );
+        assert!(
+            !output.source.contains("COMPUTED = 0"),
+            "a printable block keeps the write:\n{}",
+            output.source
+        );
+    }
+
+    /// A rewritten local-class constructor descriptor keeps the original
+    /// slots: the visible parameter must take its name from the mapped slot,
+    /// not from the sequential `slot = 1` position that belonged to a dropped
+    /// capture parameter.
+    #[test]
+    fn render_params_follows_the_original_slot_mapping() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        for (slot, name) in [(1u16, "this$0"), (2u16, "value")] {
+            body.vars.insert(VarInfo {
+                local: LocalId::new(slot, 0),
+                name: Some(Arc::from(name)),
+                ty: int,
+                decl_bci: None,
+                range: None,
+                is_param: true,
+                is_this: false,
+                synthetic: false,
+            });
+        }
+        let mut unit = unit_with(body);
+        unit.root.methods[0] = MethodDecl {
+            id: MethodId(0),
+            info: Arc::new(MethodInfo {
+                flags: AccessFlags::empty(),
+                name: Arc::from("<init>"),
+                desc: MethodDescriptor::parse("(I)V").expect("descriptor"),
+                signature: None,
+                exceptions: Vec::new(),
+                code: None,
+            }),
+            body: Some(unit.root.methods[0].body.take().expect("body")),
+            elided_params: 0,
+            enum_header: false,
+            accessor_marker: false,
+            override_annotation: false,
+            stub: None,
+            param_slots: Some(vec![2]),
+        };
+        let table = NameTable::new(&unit);
+        let rendered = render_params(&unit.root.methods[0], &table).expect("render params");
+        assert_eq!(rendered, "int value");
+    }
+
+    /// A switch whose every path returns cannot complete normally (JLS
+    /// 14.21), so a case ending in it must not get a `break;` on an
+    /// unreachable position.
+    #[test]
+    fn a_nested_switch_that_always_returns_does_not_complete_normally() {
+        let mut body = body(Stmt::Seq(Vec::new()));
+        let int = body.types.add_resolved(TypeRef::int());
+        let selector = Expr::new(ExprKind::Local(LocalId::new(1, 0)), int, 0);
+        let ret = |value: i32| {
+            Stmt::Return(Some(Expr::new(
+                ExprKind::Const(Constant::Int(value)),
+                int,
+                0,
+            )))
+        };
+        let inner = Stmt::Switch {
+            selector,
+            cases: vec![crate::ir::body::SwitchCase {
+                keys: vec![crate::ir::body::SwitchKey::Int(5)],
+                body: vec![ret(50)],
+                is_default: false,
+                falls_through: false,
+            }],
+            default: Some(Box::new(ret(51))),
+        };
+        assert!(!stmt_completes(&inner));
+    }
+}

@@ -13,7 +13,7 @@ public enum EnumBodyStatic {
     },
     PLAIN;
 
-    static final java.util.Map<java.lang.String, java.lang.String> LABELS;
+    static final java.util.Map<String, String> LABELS;
 
     static {
         LABELS = (java.util.Map) new java.util.HashMap();

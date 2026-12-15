@@ -106,9 +106,11 @@ pub(crate) enum ValueOp {
     /// `effects = WRITES` so the dead-value rule never drops it and so no
     /// other expression moves across the definition point.
     LocalPut(LocalId),
-    /// An enclosing instance (`X.this`). `level` is the host-chain level
-    /// (`this$k`'s `k`), 0 being the top-level class. Produced only by
-    /// `nest`; never represents `this` itself.
+    /// An enclosing instance (`X.this`). `level` is the host-chain index
+    /// (0 = the outermost class), **not** `this$k`'s `k`: that `k` is the
+    /// immediate host's instance level, where a `static` nesting level does
+    /// not advance the count (ADR 0034 §1). Produced only by `nest`; never
+    /// represents `this` itself.
     OuterThis {
         level: u32,
     },

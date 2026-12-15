@@ -14,7 +14,7 @@ public class ForEach {
         return sum;
     }
 
-    static int listSum(java.util.List<java.lang.Integer> values) {
+    static int listSum(java.util.List<Integer> values) {
         int sum = 0;
         for (int value : values) {
             sum += value;
@@ -34,7 +34,7 @@ public class ForEach {
         java.io.PrintStream t0 = System.out;
         int[] t1 = new int[] { 1, 2, 3 };
         t0.println(ForEach.arraySum(t1));
-        java.util.List<java.lang.Integer> values = (java.util.List) new java.util.ArrayList();
+        java.util.List<Integer> values = (java.util.List) new java.util.ArrayList();
         boolean t2 = values.add(Integer.valueOf(4));
         boolean t3 = values.add(Integer.valueOf(5));
         boolean t4 = values.add(Integer.valueOf(6));
