@@ -1,0 +1,10 @@
+body toString () -> java.lang.String access=public
+  seq
+    return
+      binop add  ty=java.lang.String  bci=8
+        binop add  ty=java.lang.String  bci=8
+          invoke special java.lang.Object.toString() -> java.lang.String  ty=java.lang.String  bci=8
+            local x0.0  ty=demo.InvokeSpecial  bci=7
+          const "#"  ty=java.lang.String  bci=14
+        fieldget virtual demo.InvokeSpecial.total : int  ty=int  bci=20
+          local x0.0  ty=demo.InvokeSpecial  bci=19

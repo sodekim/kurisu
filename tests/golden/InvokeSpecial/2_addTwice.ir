@@ -1,0 +1,12 @@
+body addTwice (int, int) -> int access=private
+  seq
+    decl x3.0 : int
+      invoke special demo.InvokeSpecial.add(int) -> int  ty=int  bci=2
+        local x0.0  ty=demo.InvokeSpecial  bci=0
+        local x1.0  ty=int  bci=1
+    return
+      binop add  ty=int  bci=10
+        local x3.0  ty=int  bci=2
+        invoke special demo.InvokeSpecial.add(int) -> int  ty=int  bci=7
+          local x0.0  ty=demo.InvokeSpecial  bci=5
+          local x2.0  ty=int  bci=6

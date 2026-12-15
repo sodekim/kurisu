@@ -1,0 +1,8 @@
+body add (int) -> int access=private
+  seq
+    assign field virtual demo.InvokeSpecial.total : int op=add
+      local x0.0  ty=demo.InvokeSpecial  bci=0
+      local x1.0  ty=int  bci=5
+    return
+      fieldget virtual demo.InvokeSpecial.total : int  ty=int  bci=11
+        local x0.0  ty=demo.InvokeSpecial  bci=10

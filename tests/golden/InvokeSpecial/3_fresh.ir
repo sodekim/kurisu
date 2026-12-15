@@ -1,0 +1,5 @@
+body fresh () -> demo.InvokeSpecial access=private static
+  seq
+    return
+      invoke special demo.InvokeSpecial.<init>() -> void  ty=demo.InvokeSpecial  bci=4
+        new demo.InvokeSpecial  ty=demo.InvokeSpecial  bci=0
